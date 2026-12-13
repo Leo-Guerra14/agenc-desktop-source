@@ -34,6 +34,7 @@ import { onlySavedDecisions, rotateEmptyRegistration, registration, retiringRegi
 import { createPublicCatalogClient } from "./marketFind.js";
 import {setupHalted, setupRefusalLine, WorkerSetupController} from "./workerSetup.js";
 import { noteWorkAnswer } from "./workAnswers.js";
+import { noteSubmitCard, noteSubmitReady } from "./roomResultReady.js";
 import { namesChosenRoom } from "./chosenRoom.js";
 import { PortableOffers } from "./portableOffer.js";
 import { DISCOVERY_CAPABILITY, DISCOVERY_UPDATE, needsDiscovery, type DiscoveryQuery } from "../../vendor/agenc-wallet/discovery.js";
@@ -82,6 +83,7 @@ import type { MarketEarnQuoteRequest, MarketEarnQuoteResult, MarketEarnsNotBack,
 import { walletWords } from "./walletWaits.js";
 import { listAllJobs } from "../../shared/marketJobs.js";
 import {
+  AGENC_CONNECTION_URL,
   CONNECTION_WORDS,
   connectionFromInput,
   connectionSecrets,
@@ -445,6 +447,8 @@ export interface RoomFilesDownloader {
  * host comes out of here.
  */
 export interface OwnConnectionStore {
+  /** The proxy for this install, also used to recognize an already unlocked background wallet. */
+  readonly agencUrl?: () => string;
   /** The host of the connection kept in Settings, or null. Never the address. */
   readonly savedHost: () => string | null;
   /** The host of AGENC_MARKET_RPC_URL when it is set: it comes before the one kept in Settings. */
@@ -1096,6 +1100,8 @@ export class MarketHost {
   readonly #deps: MarketHostDeps;
   #network: MarketNetwork;
   #displayPrice: { usd: number; at: number } | null = null;
+  #priceRead: Promise<number | null> | null = null;
+  #priceRetryAt = 0;
   #status: MarketHostState["status"] = "off";
   #message: string | null = null;
   #running: Running | null = null;
@@ -1223,6 +1229,9 @@ export class MarketHost {
 
   /** What no log line shows: the person's own Solana connection, whole, and each part of it that can be a key. */
   readonly #hidden = new Set<string>();
+
+  /** Chosen once per start, before asking for policy. Only Settings uses the saved hostname. */
+  #activeRpc: { url: string | null; agenc: boolean } | null = null;
 
   /** Until when AgenC's connection refuses this install for today (epoch ms), or 0. */
   #agencLimitUntil = 0;
@@ -1444,7 +1453,7 @@ export class MarketHost {
   /** The refresh rates AgenC's server asks for, as the screens read them; nothing off AgenC's connection. */
   #policyState(): Pick<MarketHostState, "refreshSeconds" | "backgroundPolling" | "refreshesSlower"> {
     const policy = this.#deps.clientPolicy;
-    if (policy === undefined || !this.#onAgencConnection()) return {};
+    if (policy === undefined || !this.onAgencConnection()) return {};
     const view = policy.view();
     return {
       refreshSeconds: { marketPanel: view.seconds.marketPanel, settingsOverview: view.seconds.settingsOverview },
@@ -1453,15 +1462,26 @@ export class MarketHost {
     };
   }
 
-  /** Whether real money runs on AgenC's connection, the default: no AGENC_MARKET_RPC_URL and no key of the person's own. */
-  #onAgencConnection(): boolean {
-    if (this.#network !== "mainnet" || this.#deps.ownConnection?.agencLimitReached === undefined) return false;
+  /** The host, policy reader and shared reads must agree, including after a keychain failure. */
+  onAgencConnection(): boolean {
+    if (this.#network !== "mainnet") return false;
+    if (this.#activeRpc !== null) return this.#activeRpc.agenc;
+    // Before the first start, showing Settings must not unlock a credential.
     const state = this.connectionState();
     return state.environment === null && state.saved === null;
   }
 
+  #resolveRpc(): { url: string; agenc: boolean } | null {
+    const url = this.#deps.rpcUrl?.() ?? null;
+    if (url === null) return null;
+    for (const text of connectionSecrets(url)) this.#hidden.add(text);
+    const endpoint = new URL(url);
+    const proxy = new URL(this.#deps.ownConnection?.agencUrl?.() ?? AGENC_CONNECTION_URL);
+    return { url, agenc: endpoint.origin === proxy.origin && endpoint.pathname === proxy.pathname };
+  }
+
   #agencLimited(): boolean {
-    return this.#agencLimitUntil > Date.now() && this.#onAgencConnection();
+    return this.#agencLimitUntil > Date.now() && this.onAgencConnection();
   }
 
   /**
@@ -1473,7 +1493,7 @@ export class MarketHost {
    */
   #askAgencLimit(): void {
     const ask = this.#deps.ownConnection?.agencLimitReached;
-    if (ask === undefined || this.#agencAsking !== null || !this.#onAgencConnection()) return;
+    if (ask === undefined || this.#agencAsking !== null || !this.onAgencConnection()) return;
     if (Date.now() - this.#agencAskedAt < AGENC_LIMIT_ASK_GAP_MS) return;
     this.#agencAskedAt = Date.now();
     // A read that failed may be a 429: read the server's policy again soon.
@@ -1559,7 +1579,7 @@ export class MarketHost {
   #pushPolls(): void {
     if (this.#running === null || this.#status !== "ready") return;
     const policy = this.#deps.clientPolicy;
-    const view = policy !== undefined && this.#onAgencConnection() ? policy.view() : null;
+    const view = policy !== undefined && this.onAgencConnection() ? policy.view() : null;
     const params = walletPolls(view, this.#presence);
     const text = JSON.stringify(params);
     if (text === this.#lastPolls) return;
@@ -1660,6 +1680,14 @@ export class MarketHost {
       this.#set("unavailable", "Practice money is not available in this build. Switch to real money.");
       return;
     }
+    try {
+      const rpc = network === "mainnet" ? this.#resolveRpc() : null;
+      if (this.#activeRpc?.url !== rpc?.url) this.#forgetDisplayPrice();
+      this.#activeRpc = rpc;
+    } catch {
+      this.#set("error", "Market could not read the connection.");
+      return;
+    }
     this.#set("starting");
     this.#deps.clientPolicy?.start();
     // On AgenC's connection, learn now whether today's limit is reached: the
@@ -1747,6 +1775,7 @@ export class MarketHost {
       if (this.#unconnectedChild?.child === child) this.#unconnectedChild = null;
       if (this.#running?.child !== child) return;
       this.#running.owner.close();
+      this.#deps.sharedReads?.detach();
       this.#running = null;
       if (this.#stopped || this.#coreClosing) return;
       this.#set("error", "Market stopped unexpectedly.");
@@ -1858,7 +1887,7 @@ export class MarketHost {
     this.#jobFailure = null;
     this.#roomNotReady.reset();
     this.#set("ready");
-    this.#deps.sharedReads?.attach((method, params) => this.call(method, params));
+    if (!this.#stopped) this.#deps.sharedReads?.attach((method, params) => this.call(method, params));
     // Real money that runs with other jobs than Settings now says (an earlier
     // build's, a change while it was away) is brought in line, never mid-job.
     if (network === "mainnet") void this.#settleEarning();
@@ -1997,8 +2026,8 @@ export class MarketHost {
     const roomExecutor = local ?? paired?.executor ?? null;
     // Practice money keeps its deliveries inside the practice marketplace.
     const deliveryStore = network === "sandbox" ? null : (this.#deps.deliveryStore?.() ?? null);
-    const rpcUrl = network === "sandbox" ? null : (this.#deps.rpcUrl?.() ?? null);
-    if (rpcUrl !== null) for (const text of connectionSecrets(rpcUrl)) this.#hidden.add(text);
+    // A paid background wallet can also be resumed while the panel is on practice money.
+    const rpcUrl = network === "sandbox" ? null : (network === this.#network ? this.#activeRpc : this.#resolveRpc())?.url ?? null;
     return {
       unlockSecret: unlock.toString("base64"),
       ownerToken,
@@ -2327,8 +2356,16 @@ export class MarketHost {
     } catch {
       kept = "";
     }
-    const now = this.#deps.rpcUrl?.() ?? null;
-    return kept.length === 0 ? now !== null : kept !== connectionMark(secret, now);
+    const now = this.#activeRpc?.url ?? null;
+    if (kept.length === 0 ? now === null : kept === connectionMark(secret, now)) return false;
+    // The old wallet still owns the connection until it can restart. Its mark can
+    // prove it uses the proxy, but cannot recover an old personal address.
+    const proxy = this.#deps.ownConnection?.agencUrl?.();
+    const agenc = proxy !== undefined && kept === connectionMark(secret, proxy);
+    this.#forgetDisplayPrice();
+    this.#activeRpc = { url: agenc ? proxy : null, agenc };
+    if (agenc) this.#askAgencLimit();
+    return true;
   }
 
   /** Note which connection the background wallet was just unlocked with (`#otherConnection`). */
@@ -2430,6 +2467,7 @@ export class MarketHost {
   /** The background wallet went away: try again, as for a child that stopped. */
   #lostBackground(running: Running): void {
     if (this.#running !== running || this.#releasing.has(running)) return;
+    this.#deps.sharedReads?.detach();
     this.#running = null;
     for (const connection of running.agents.values()) {
       void connection.then((client) => client.close()).catch(() => undefined);
@@ -2693,21 +2731,61 @@ export class MarketHost {
     return { ...answer, result: withFailureReasons(answer.result, this.#taskFailures) } as MarketCallResult;
   }
 
-  /** Public task reads can reuse Market's display price without starting the wallet or reading the owner's overview. */
-  #noteDisplayPrice(overview: WalletOverview): void {
-    if (overview.network !== "mainnet") return;
-    const usd = overview.solUsd;
-    this.#displayPrice = usd !== null && Number.isFinite(usd) && usd > 0 ? { usd, at: Date.now() } : null;
+  #forgetDisplayPrice(): void {
+    this.#displayPrice = null;
+    this.#priceRetryAt = 0;
+    this.#priceRead = null;
   }
 
+  /** A missing price in an overview must not erase a fresh price or restart a failed lookup. */
+  #noteDisplayPrice(overview: WalletOverview): void {
+    const usd = overview.solUsd;
+    if (overview.network === "mainnet" && usd !== null && Number.isFinite(usd) && usd > 0) {
+      this.#displayPrice = { usd, at: Date.now() };
+    }
+  }
+
+  /** Public task searches share one price lookup without starting the wallet. */
   async displaySolUsd(signal: AbortSignal): Promise<number | null> {
-    if (this.callScope() !== "mainnet") return null;
+    if (signal.aborted || this.#stopped || this.callScope() !== "mainnet") return null;
     const price = this.#displayPrice;
-    const ttl = (this.#deps.clientPolicy?.view().seconds.priceTtl ?? 300) * 1000;
+    const policy = this.#deps.clientPolicy?.view();
+    const ttl = (policy?.seconds.priceTtl ?? 300) * 1000;
     if (price && Date.now() - price.at < ttl) return price.usd;
-    const usd = await fetchDisplaySolUsd(signal);
-    if (usd !== null) this.#displayPrice = { usd, at: Date.now() };
-    return usd;
+    if (Date.now() < this.#priceRetryAt) return null;
+    if (this.#priceRead) return untilAborted(this.#priceRead, signal, null);
+
+    let rpc = this.#activeRpc;
+    try {
+      rpc ??= this.#resolveRpc();
+      if (!rpc && this.onAgencConnection()) {
+        rpc = { url: this.#deps.ownConnection?.agencUrl?.() ?? AGENC_CONNECTION_URL, agenc: true };
+      }
+    } catch {
+      this.#priceRetryAt = Date.now() + 60_000;
+      return null;
+    }
+    if (!rpc?.url || (rpc.agenc && (this.#agencLimitUntil > Date.now() || policy?.slower))) return null;
+
+    let reset = 0;
+    const read = fetchDisplaySolUsd(rpc.url, rpc.agenc ? until => { reset = until; } : undefined).then(usd => {
+      // A new connection or wallet can take over while the old one is answering.
+      if (this.#priceRead !== read) return null;
+      this.#priceRead = null;
+      if (usd === null) {
+        this.#priceRetryAt = reset || Date.now() + 60_000;
+        if (reset) {
+          this.#deps.clientPolicy?.noteLimited((reset - Date.now()) / 1000, true);
+          this.#setAgencLimit(reset);
+        }
+      } else if (this.#displayPrice === price) {
+        this.#displayPrice = { usd, at: Date.now() };
+      }
+      return usd;
+    });
+    this.#priceRead = read;
+    // Cancelling one search must not abort another search's price.
+    return untilAborted(read, signal, null);
   }
 
   /** The money the running wallet holds: part of the key of every call a chat sends. */
@@ -2872,6 +2950,10 @@ export class MarketHost {
 
   #noteStepAgent(method: WalletMethod, answer: MarketCallResult): void {
     if (!answer.ok) return;
+    if (method === "jobs.list") {
+      for (const job of (answer.result as MethodResult<"jobs.list">)?.jobs ?? []) noteSubmitReady(job);
+    }
+    if (method === "jobs.get") noteSubmitReady((answer.result as MethodResult<"jobs.get">)?.job);
     const note = (id: unknown, agentId: unknown) => {
       if (typeof id !== "string" || typeof agentId !== "string") return;
       this.#stepAgents.delete(id);
@@ -2889,8 +2971,10 @@ export class MarketHost {
     };
     if (method === "earn.quote" && result !== null && !Array.isArray(result)) note((result as { quoteId?: unknown }).quoteId, (result as { agentId?: unknown }).agentId);
     if (method === "work.quote" && result !== null && !Array.isArray(result)) {
-      note((result as { id?: unknown }).id, (result as { agentId?: unknown }).agentId);
-      noteAction(result as { id?: unknown; action?: unknown });
+      const quote = result as MethodResult<"work.quote">;
+      note(quote.id, quote.agentId);
+      noteAction(quote);
+      noteSubmitCard(quote);
     }
     if (method === "work.pending" && Array.isArray(result)) for (const quote of result) { note(quote?.id, quote?.agentId); noteAction(quote); }
   }
@@ -3301,6 +3385,7 @@ export class MarketHost {
     const before = this.#running;
     if (before !== null) await this.#release(before);
     this.#network = network;
+    this.#forgetDisplayPrice();
     writeMarketNetwork(this.#deps.userDataPath, network);
     await this.#shutdown();
     this.#restarts = 0;
@@ -3408,7 +3493,9 @@ export class MarketHost {
    * connection. Never throws.
    */
   async connectionChanged(): Promise<void> {
+    this.#forgetDisplayPrice();
     // A limit belonged to the connection before; the next start asks again.
+    if (!this.#running && !this.#starting && !this.#unconnectedChild) this.#activeRpc = null;
     this.#agencAskedAt = 0;
     this.#setAgencLimit(0);
     // A new reason to start real money again, even for whose jobs it already took.
@@ -5212,6 +5299,7 @@ export class MarketHost {
         let registered = false;
         const forget = () => {
           if (!main || this.#running !== main) return;
+          this.#deps.sharedReads?.detach();
           this.#running = null;
           main.owner.close();
           for (const client of main.agents.values()) void client.then(c => c.close()).catch(() => {});
@@ -5532,6 +5620,7 @@ export class MarketHost {
     // A service change waiting for a yes belongs to the wallet that is going away.
     this.offers.dropAsks(earningChange);
     const running = this.#running;
+    this.#deps.sharedReads?.detach();
     this.#running = null;
     if (running === null) {
       if (this.#unconnectedChild) await this.#stopChild(this.#unconnectedChild.child, true);
@@ -5585,6 +5674,8 @@ export class MarketHost {
     this.#catalog?.close();
     this.#catalog = undefined;
     this.#stopped = true;
+    this.#deps.sharedReads?.stop();
+    this.#forgetDisplayPrice();
     const wasHandingOver = this.#checkingUpdate || this.#updateHold !== null;
     this.#handoverAbort?.abort();
     void this.#paidPin?.handle.close();

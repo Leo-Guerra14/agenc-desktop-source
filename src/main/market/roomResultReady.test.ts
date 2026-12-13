@@ -404,7 +404,59 @@ describe("money review 14: the next held job after a claim that ended, and event
     expect(workerOfJob("earn_a1_task1")).toBeNull();
   });
 
-  it("reads the held job at once when the wallet says the agent's job changed, in the slow lane too (0.1.23)", async () => {
+  it("keeps a stream of worker job events to six held reads an hour after the budget", async () => {
+    vi.useFakeTimers();
+    const task = "35uvArfpQ1bqv1yDdV3wq9ZQq2C8a4x8dVnq7mW5r7C4";
+    const state = { held: { task, canSubmit: false }, pending: [] as ReturnType<typeof quote>[] };
+    const { call, calls } = wallet(state);
+    const watch = createRoomResultWatch({ call, cards: new ChatCards(), answers: new WorkAnswers(), now: () => Date.now() });
+    try {
+      await watch.check();
+      await vi.advanceTimersByTimeAsync((ROOM_RESULT_READS - 1) * ROOM_RESULT_GAP_MS);
+      expect(calls.filter(m => m === "work.list")).toHaveLength(ROOM_RESULT_READS);
+      for (let t = 0; t < 3_600_000; t += EVENT_LOOK_GAP_MS) {
+        watch.onEvent({ type: "job", jobId: `earn_a1_${task}` });
+        await vi.advanceTimersByTimeAsync(EVENT_LOOK_GAP_MS);
+      }
+      expect(calls.filter(m => m === "work.list").length).toBeLessThanOrEqual(ROOM_RESULT_READS + 6);
+      // The event check may land just after the hour.
+      await vi.advanceTimersByTimeAsync(EVENT_SETTLE_MS);
+      expect(calls.filter(m => m === "work.list")).toHaveLength(ROOM_RESULT_READS + 6);
+      // The next slow read verifies a new job. Its timer returns to the normal pace.
+      state.held = { task: "task2", canSubmit: false };
+      await vi.advanceTimersByTimeAsync(ROOM_RESULT_SLOW_MS);
+      state.held.canSubmit = true;
+      await vi.advanceTimersByTimeAsync(ROOM_RESULT_GAP_MS);
+      expect(call).toHaveBeenCalledWith("work.quote", { agentId: "a1", task: "task2", action: "submit" });
+    } finally { watch.dispose(); vi.useRealTimers(); }
+  });
+
+  it("keeps a failed Submit until its matching event and the minimum read gap", async () => {
+    vi.useFakeTimers();
+    const task = "35uvArfpQ1bqv1yDdV3wq9ZQq2C8a4x8dVnq7mW5r7C4";
+    const state = { held: { task, canSubmit: false }, pending: [] as ReturnType<typeof quote>[] };
+    const { call, calls } = wallet(state);
+    const answers = new WorkAnswers();
+    const watch = createRoomResultWatch({ call, cards: new ChatCards(), answers });
+    try {
+      await watch.check();
+      await vi.advanceTimersByTimeAsync((ROOM_RESULT_READS - 1) * ROOM_RESULT_GAP_MS);
+      state.pending = [quote("work_failed", "submit", task)];
+      await watch.check();
+      state.pending = [];
+      state.held.canSubmit = true;
+      answers.answered("work_failed", true, "The submission did not go through.");
+      await watch.check(); // The approval event came before the job event.
+      watch.onEvent({ type: "job", jobId: `earn_a1_${task}` });
+      await vi.advanceTimersByTimeAsync(ROOM_RESULT_GAP_MS - 1);
+      expect(calls.filter(m => m === "work.list")).toHaveLength(ROOM_RESULT_READS);
+      await vi.advanceTimersByTimeAsync(EVENT_SETTLE_MS + 1);
+      expect(calls.filter(m => m === "work.list")).toHaveLength(ROOM_RESULT_READS + 1);
+      expect(call).toHaveBeenCalledWith("work.quote", { agentId: "a1", task, action: "submit" });
+    } finally { watch.dispose(); vi.useRealTimers(); }
+  });
+
+  it("restores a confirmed failed Submit promptly even after the budget (0.1.23)", async () => {
     // On mainnet a yes on the Submit card was signed and sent, and the network never confirmed it. The wallet settles
     // that by itself once its blockhash ran out unlanded, and says so with a job event: its Submit comes back then,
     // not at the slow lane's next read ten minutes on.
@@ -414,7 +466,8 @@ describe("money review 14: the next held job after a claim that ended, and event
       const state = { held: { task, canSubmit: false }, pending: [] as ReturnType<typeof quote>[], earn: { state: "working", enabled: true } };
       const { call, calls } = wallet(state);
       let clock = 1_000_000;
-      const watch = createRoomResultWatch({ call, cards: new ChatCards(), answers: new WorkAnswers(), now: () => clock, everyMs: 3_600_000 });
+      const answers = new WorkAnswers();
+      const watch = createRoomResultWatch({ call, cards: new ChatCards(), answers, now: () => clock, everyMs: 3_600_000 });
       // Its budget spent: from here the slow lane reads it once every ten minutes.
       for (let i = 0; i < ROOM_RESULT_READS + 1; i += 1) { clock += ROOM_RESULT_GAP_MS; await watch.check(); }
       const lists = calls.filter(m => m === "work.list").length;
@@ -426,7 +479,11 @@ describe("money review 14: the next held job after a claim that ended, and event
       watch.onEvent({ type: "overview" } as never);
       await vi.advanceTimersByTimeAsync(EVENT_LOOK_GAP_MS);
       expect(calls.filter(m => m === "work.list").length).toBe(lists);
-      // The agent's own job event reads it now, and the Submit card is asked for.
+      // A Submit the person approved has now failed. The outcome verifies the transition.
+      state.pending = [quote("work_failed", "submit", task)];
+      await watch.check();
+      state.pending = [];
+      answers.answered("work_failed", true, "The submission did not go through.");
       clock += EVENT_LOOK_GAP_MS;
       watch.onEvent({ type: "job", jobId: `earn_a1_${task}` } as never);
       await vi.advanceTimersByTimeAsync(EVENT_LOOK_GAP_MS);

@@ -1,12 +1,12 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_POLL_SECONDS, type PolicyView } from "./clientPolicy.js";
 import { fileSwitch, SharedReadsLink, sharedReadsFile } from "./sharedReadsLink.js";
 
 const dirs: string[] = [];
-afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+afterEach(() => { vi.useRealTimers(); for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 const dir = () => { const made = mkdtempSync(path.join(tmpdir(), "shared-reads-")); dirs.push(made); return made; };
 
 function harness(over: { offered?: boolean; baseUrl?: string | null; on?: boolean; agenc?: boolean } = {}) {
@@ -27,6 +27,7 @@ function harness(over: { offered?: boolean; baseUrl?: string | null; on?: boolea
   const call = async (_m: "shared.set", params: { enabled: boolean; baseUrl: string | null }) => {
     if (failing) throw new Error("unknown method");
     sent.push(params);
+    return { ok: true as const, result: params };
   };
   return {
     link, sent, call,
@@ -75,15 +76,79 @@ describe("shared reads reach the wallet only when the server offers them and the
     expect(h.link.state()).toEqual({ enabled: true, offered: false });
   });
 
-  it("keeps trying when the wallet is older and has no such call", async () => {
+  it("retries a resolved refusal with backoff and remembers only the first success", async () => {
+    vi.useFakeTimers();
+    const h = harness();
+    const call = vi.fn().mockResolvedValueOnce({ ok: false, error: { code: "NETWORK" } })
+      .mockResolvedValueOnce({ ok: false, error: { code: "INTERNAL", retryable: true } })
+      .mockResolvedValue({ ok: true });
+    h.link.attach(call);
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(call).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(call).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(call).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(call).toHaveBeenCalledTimes(3);
+    h.offer(true);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(call).toHaveBeenCalledTimes(3);
+    h.link.stop();
+  });
+
+  it("bounds retries and cancels them on a new setting or disconnection", async () => {
+    vi.useFakeTimers();
+    const h = harness();
+    const call = vi.fn().mockResolvedValue({ ok: false, error: { code: "NETWORK" } });
+    h.link.attach(call);
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    expect(call).toHaveBeenCalledTimes(4);
+    h.link.setEnabled(false);
+    await vi.advanceTimersByTimeAsync(100);
+    h.link.setEnabled(true);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(call).toHaveBeenCalledTimes(6);
+    h.link.detach();
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    expect(call).toHaveBeenCalledTimes(6);
+    h.link.attach(call.mockResolvedValue({ ok: false, error: { code: "UNSUPPORTED", retryable: false } }));
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    expect(call).toHaveBeenCalledTimes(7);
+    h.link.stop();
+  });
+
+  it("sends the latest setting after a slow write and ignores replies from a detached wallet", async () => {
+    vi.useFakeTimers();
+    const h = harness();
+    let finish!: (value: { ok: boolean }) => void;
+    const slow = () => new Promise(resolve => { finish = resolve; });
+    const first = vi.fn().mockImplementationOnce(slow).mockImplementationOnce(slow);
+    h.link.attach(first);
+    h.link.setEnabled(false);
+    expect(first).toHaveBeenCalledTimes(1);
+    finish({ ok: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(first).toHaveBeenLastCalledWith("shared.set", { enabled: false, baseUrl: null });
+    const next = vi.fn().mockResolvedValueOnce({ ok: false, error: { code: "NETWORK" } }).mockResolvedValue({ ok: true });
+    h.link.attach(next);
+    finish({ ok: true });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(next).toHaveBeenCalledTimes(2);
+    h.link.stop();
+  });
+
+  it("backs off a rejected call even if the same policy arrives again", async () => {
+    vi.useFakeTimers();
     const h = harness();
     h.fail(true);
     h.link.attach(h.call);
-    await settle();
-    expect(h.sent).toEqual([]);
+    await vi.advanceTimersByTimeAsync(0);
     h.fail(false);
     h.offer(true);
-    await settle();
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(h.sent).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
     expect(h.sent).toHaveLength(1);
   });
 

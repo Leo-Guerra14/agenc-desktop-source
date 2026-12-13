@@ -6,11 +6,11 @@
   "ship": true,
   "source": {
     "repository": "tetsuo-ai/agenc-protocol",
-    "commit": "ab7a1e5571af7092f8254125fcf56dc2f59c07fd"
+    "commit": "8d638a5f06cc52f7a277806ae94775d0fa3df224"
   },
   "bundle": {
-    "sha256": "2c093c95bd94f554572350c7358fe4dcd9279e857eefcbc840a18d607dc2bf7b",
-    "bytes": 6684183
+    "sha256": "05084d786762f042edbafb260b2b5e546393b7d1de18a752d0e5ed0df81f8c1e",
+    "bytes": 6713095
   },
   "client": {
     "business-manifest.ts": "73121e99854e841c5d593e2f18048f360ae0e2df2e7eac4632bb8979293c8117",
@@ -42,7 +42,7 @@
     "task-review.ts": "ccd97a21e81cb557682a29c297addb96c18856feeb471182edf6e91a5a7b8d38",
     "tool-input.ts": "dcf018d30e9df1b124f78381614dff477cbe5da7898dfd6b341fb087181695d7",
     "tools.ts": "1653339405e3acc0df3c04400aae93160bdeb923df9f61387147fbadf0b7d5a2",
-    "types.ts": "126365324cb16b7e8fa93a3d2e13a8fa13f0a013b4139259597dfa9a5522162c",
+    "types.ts": "55851ee67b812f0279dca42160e302df49ed236fbc1dcd8bb43a7558fdd2ad95",
     "unlock.ts": "9ca35b4b8979289121039836223f765f94e741d00c388546b0c8052dd937dd17",
     "windows-pipe.ts": "411fd7de8f76c858d0402e832783b805f0b49fbfe7a0bd2d1278c532d8aefe9a"
   }

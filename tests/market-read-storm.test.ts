@@ -23,8 +23,9 @@
  * fail or come back loading keep the rules above. On mainnet that read goes to the public catalog, not the wallet,
  * and costs one Solana request a time (agenc-protocol `hire-list-fresh.e2e.test.ts`).
  */
+import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mountCountedMarket, type Counter, type MarketPlace } from "./helpers/market-read-counter.js";
+import { deliveredJob, mountCountedMarket, type Counter, type MarketPlace } from "./helpers/market-read-counter.js";
 import { TERMS_UNREAD } from "../src/renderer/src/components/market/approveBlocked.js";
 import { BACKOFF_MAX_MS, backoffMs, READ_GAP_MS, rereadMs } from "../src/renderer/src/components/market/readPace.js";
 
@@ -81,6 +82,54 @@ describe("the pace of a repeated read", () => {
 });
 
 describe("Market's wallet requests a minute (0.1.20 D4)", () => {
+  it("uses only one round of three retries for unread terms and still allows Try again", async () => {
+    const market = await mountCountedMarket("slow");
+    await market.go("jobs");
+    await market.advance(25 * MINUTE);
+    // Initial terms and history, then at 10, 30 and 70 s. Neither timer nor panel refresh starts another round.
+    expect(market.calls()["jobs.reviewRecord"]).toBe(8);
+    expect(market.text()).not.toContain(TERMS_UNREAD);
+    market.mood("answers");
+    await market.press("Try again", "#market-place-jobs");
+    expect(market.calls()["jobs.reviewRecord"]).toBe(10);
+    expect(market.text()).not.toContain("Current costs and deadlines are unavailable.");
+    await market.unmount();
+  }, 60_000);
+
+  it("gives a revised delivery its own retries without refilling them on timestamp changes", async () => {
+    const job = deliveredJob();
+    const market = await mountCountedMarket("slow", { job });
+    for (let i = 0; i < 6; i++) {
+      job.updatedAt += MINUTE;
+      await market.advance(MINUTE);
+    }
+    expect(market.calls()["jobs.reviewRecord"]).toBe(8);
+    job.result = { ...job.result!, hash: "revised" };
+    await market.advance(4 * MINUTE);
+    expect(market.calls()["jobs.reviewRecord"]).toBe(16);
+    await market.unmount();
+  }, 60_000);
+
+  it("parks a due review while hidden or out of quota and resumes once with the remaining budget", async () => {
+    const market = await mountCountedMarket("slow");
+    const limit = (on: boolean) => act(async () => {
+      (market.dom.window as unknown as { __mockMarketAgencLimit(on: boolean): void }).__mockMarketAgencLimit(on);
+    });
+    await market.setVisible(false);
+    await market.advance(MINUTE);
+    expect(market.calls()["jobs.reviewRecord"]).toBe(2);
+    await limit(true);
+    await market.setVisible(true);
+    await market.advance(3 * MINUTE);
+    expect(market.calls()["jobs.reviewRecord"]).toBe(2);
+    await limit(false);
+    await market.advance(10_000);
+    expect(market.calls()["jobs.reviewRecord"]).toBe(4);
+    await market.advance(2 * MINUTE);
+    expect(market.calls()["jobs.reviewRecord"]).toBe(8);
+    await market.unmount();
+  }, 60_000);
+
   for (const place of ["home", "hire", "jobs"] as MarketPlace[]) {
     it(`${place}: reads that succeed keep their pace`, async () => {
       const market = await openOn(place, "answers");
@@ -107,11 +156,11 @@ describe("Market's wallet requests a minute (0.1.20 D4)", () => {
       await market.advance(6 * MINUTE);
       expect(await perMinute(market, 2)).toBeLessThanOrEqual(SLOW_LATER);
       expect(market.maxInFlight()).toBe(1);
-      expect(market.text()).toContain(TERMS_UNREAD);
+      expect(market.text()).toContain("Current costs and deadlines are unavailable.");
       market.mood("answers");
       await market.advance(BACKOFF_MAX_MS + 5_000);
-      // The payment terms were read: the card no longer says they could not be.
-      expect(market.text()).not.toContain(TERMS_UNREAD);
+      // The list recovers. Only the person can retry this delivery after its three tries.
+      expect(market.text()).toContain("Current costs and deadlines are unavailable.");
       expect(await perMinute(market, 2)).toBe(NORMAL);
     }, 60_000);
   }

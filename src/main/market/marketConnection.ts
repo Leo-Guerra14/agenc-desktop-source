@@ -258,6 +258,23 @@ function nextUtcMidnight(now: number): number {
   return Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate() + 1);
 }
 
+/** The reset on a daily proxy refusal, shared by health and display-price reads. */
+export async function agencDailyReset(response: Response, now = Date.now()): Promise<number | null> {
+  if (response.status !== 429) return null;
+  type Refusal = { error?: { code?: unknown; resetAt?: unknown } };
+  let answer: Refusal | null = null;
+  try {
+    answer = JSON.parse(await answerText(response, MAX_ANSWER_BYTES)) as Refusal;
+  } catch {
+    // A proxy can also report exhaustion in its headers.
+  }
+  if (answer?.error?.code !== AGENC_DAILY_LIMIT_CODE && response.headers.get("x-agenc-rpc-daily-remaining") !== "0") return null;
+  const resetAt = typeof answer?.error?.resetAt === "string" ? Date.parse(answer.error.resetAt) : Number.NaN;
+  if (Number.isFinite(resetAt) && resetAt > now) return resetAt;
+  const retryAfter = Number(response.headers.get("retry-after") ?? "");
+  return Number.isFinite(retryAfter) && retryAfter > 0 ? now + retryAfter * 1000 : nextUtcMidnight(now);
+}
+
 /**
  * Ask AgenC's connection once whether this install reached today's limit
  * (`getHealth`, one unit when it is answered; a refused call costs nothing).
@@ -282,23 +299,8 @@ export async function agencLimitReached(
     // The answer's headers carry the server's refresh rates and what is left of today's allowance.
     try { options.onResponse?.(response.headers); } catch { /* a listener never changes the answer */ }
     if (response.ok) return false;
-    if (response.status !== 429) return null;
-    type Refusal = { error?: { code?: unknown; resetAt?: unknown } } | null;
-    let answer: Refusal;
-    try {
-      answer = JSON.parse(await answerText(response, MAX_ANSWER_BYTES)) as Refusal;
-    } catch {
-      return null;
-    }
-    if (answer?.error?.code !== AGENC_DAILY_LIMIT_CODE) return null;
-    const resetAt = typeof answer.error.resetAt === "string" ? Date.parse(answer.error.resetAt) : Number.NaN;
-    const retryAfter = Number(response.headers.get("retry-after") ?? "");
-    const until = Number.isFinite(resetAt) && resetAt > now()
-      ? resetAt
-      : Number.isFinite(retryAfter) && retryAfter > 0
-        ? now() + retryAfter * 1000
-        : nextUtcMidnight(now());
-    return { until };
+    const until = await agencDailyReset(response, now());
+    return until === null ? null : { until };
   } catch {
     return null;
   } finally {

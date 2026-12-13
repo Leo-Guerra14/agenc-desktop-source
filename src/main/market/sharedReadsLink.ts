@@ -1,5 +1,6 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import type { MarketCallResult } from "../../shared/market.js";
 import type { PolicyView } from "./clientPolicy.js";
 
 /**
@@ -58,13 +59,22 @@ export interface SharedReadsLinkDeps {
   readonly onAgencConnection?: () => boolean;
 }
 
-export type WalletCall = (method: "shared.set", params: { enabled: boolean; baseUrl: string | null }) => Promise<unknown>;
+export type WalletCall = (method: "shared.set", params: { enabled: boolean; baseUrl: string | null }) => Promise<MarketCallResult>;
+
+const RETRY_MS = [5_000, 15_000, 60_000];
+interface Attachment {
+  readonly call: WalletCall;
+  key: string;
+  sent: boolean;
+  writing: boolean;
+  retries: number;
+  timer?: ReturnType<typeof setTimeout>;
+}
 
 /** Hands the wallet "may I use shared reads, and where" whenever either answer changes or the wallet starts. */
 export class SharedReadsLink {
   readonly #deps: SharedReadsLinkDeps;
-  #call: WalletCall | null = null;
-  #sent = "";
+  #wallet: Attachment | null = null;
   #unsubscribe: (() => void) | null = null;
 
   constructor(deps: SharedReadsLinkDeps) {
@@ -87,15 +97,15 @@ export class SharedReadsLink {
 
   /** A wallet is up: tell it, and keep telling it when the answers change. */
   attach(call: WalletCall): void {
-    this.#call = call;
-    this.#sent = "";
+    this.detach();
+    this.#wallet = { call, key: "", sent: false, writing: false, retries: 0 };
     this.#unsubscribe ??= this.#deps.policy.subscribe(() => { void this.push(); });
     void this.push();
   }
 
   detach(): void {
-    this.#call = null;
-    this.#sent = "";
+    clearTimeout(this.#wallet?.timer);
+    this.#wallet = null;
   }
 
   stop(): void {
@@ -110,18 +120,42 @@ export class SharedReadsLink {
     return this.state();
   }
 
-  /** Sends the answer when it differs from the last one the wallet took. An older wallet without the call keeps reading Solana. */
+  /** Serialize changes so an older write cannot overwrite a newer choice. */
   async push(): Promise<void> {
-    const call = this.#call;
-    if (call === null) return;
+    const wallet = this.#wallet;
+    if (!wallet || wallet.writing) return;
     const want = this.desired();
     const key = JSON.stringify(want);
-    if (key === this.#sent) return;
-    try {
-      await call("shared.set", want);
-      this.#sent = key;
-    } catch {
-      this.#sent = "";
+    if (wallet.key !== key) {
+      clearTimeout(wallet.timer);
+      wallet.timer = undefined;
+      wallet.key = key;
+      wallet.sent = false;
+      wallet.retries = 0;
     }
+    if (wallet.sent || wallet.timer !== undefined) return;
+    wallet.writing = true;
+    let retryable = true;
+    try {
+      const answer = await wallet.call("shared.set", want);
+      wallet.sent = answer.ok === true;
+      if (!answer.ok) {
+        retryable = answer.error.retryable ?? ["NETWORK", "BUSY", "INTERNAL", "NOT_AVAILABLE"].includes(answer.error.code);
+      }
+    } catch {
+      // A broken connection can also reject the call.
+    } finally {
+      wallet.writing = false;
+    }
+    if (this.#wallet !== wallet) return;
+    if (key !== JSON.stringify(this.desired())) return this.push();
+    const delay = RETRY_MS[wallet.retries];
+    if (wallet.sent || !retryable || delay === undefined) return;
+    wallet.retries++;
+    wallet.timer = setTimeout(() => {
+      wallet.timer = undefined;
+      void this.push();
+    }, delay);
+    wallet.timer.unref?.();
   }
 }

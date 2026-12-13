@@ -38,7 +38,7 @@ import { ReviewNeedsMoney } from "./ReviewNeedsMoney.js";
 import { ActionError, Stars, openWebAddress, useAction } from "./parts.js";
 import { DeliveryAddresses, DeliveryText } from "./DeliveryText.js";
 import { approveAndPayLabel } from "./plainWords.js";
-import { approveBlocked, TERMS_UNREAD, useTermsReread } from "./approveBlocked.js";
+import { approveBlocked, TERMS_UNREAD } from "./approveBlocked.js";
 import type { Money } from "../../../../vendor/agenc-wallet/types.js";
 import {
   disputeWarning,
@@ -490,7 +490,18 @@ export function DisputeOffer({ job, agentName, now, confirming, busy, canAsk = t
   );
 }
 
-function JobRow({ job, features, agentName, focused, onFocused, refresh, walletNames, payers = [], workAsks }: {
+/**
+ * What differs between an opened job's row in the list and the same job read whole (`jobs.get`), or null when they
+ * agree. A list read while the window rested can be older than the whole read (0.1.30: a delivered job's row still said
+ * "changes asked", so its card showed when the review closes but no Accept).
+ */
+export function staleRowKey(row: JobView, whole: JobView, state: WholeJobState): string | null {
+  if (state !== "whole" || whole === row || whole.id !== row.id) return null;
+  if (whole.status === row.status && whole.canApprove === row.canApprove) return null;
+  return `${row.id} ${row.status}>${whole.status} ${String(row.canApprove)}>${String(whole.canApprove)}`;
+}
+
+function JobRow({ job, features, agentName, focused, onFocused, refresh, recheckJobs, walletNames, payers = [], workAsks }: {
   features: readonly string[];
   /** The worker cards waiting for the person: a held job's Submit card says its result is ready. */
   readonly workAsks?: readonly WorkerQuote[];
@@ -502,6 +513,7 @@ function JobRow({ job, features, agentName, focused, onFocused, refresh, walletN
   readonly focused: boolean;
   readonly onFocused: () => void;
   readonly refresh: () => void;
+  readonly recheckJobs?: MarketData["recheckJobs"];
   /** The main balance and each agent's own money, so a short payer is named before the press. */
   readonly payers?: readonly ReviewPayer[];
 }) {
@@ -533,14 +545,10 @@ function JobRow({ job, features, agentName, focused, onFocused, refresh, walletN
   const [files, setFiles] = useState<File[]>([]);
   const [terms, setTerms] = useState<ReviewQuote | null>(null);
   const [references, setReferences] = useState<ReviewDraft["attachments"]>([]);
-  const { record, retry, showGaps, reading: termsReading } = useReviewRecord(job, open);
+  const { record, retry, showGaps, paused, reading: termsReading } = useReviewRecord(job, open);
   const paymentBlocked = job.canApprove && record?.quote?.canPay === false;
   // The seller's row reads a turn-down as soon as it shows the buyer's reason (rt16-b bug 2).
   const seen = sellerTurnDownView(job, record, now);
-  // Terms that could not be read (a slow or busy marketplace) are read again, so the delivery can be paid,
-  // and so an open decision can be sent, also after a send that failed (0.1.22 K).
-  const decisionWaits = (asking || turningDown || disputing) && (record === null || record?.termsAvailable === false);
-  useTermsReread(open && ((job.canApprove && record?.termsAvailable === false) || decisionWaits), record, retry);
   // 0.1.22 K: a decision the wallet knows was not sent. The job says so, and where the job still allows it,
   // its button opens it again with the same note and files.
   const unsent = unsentDecision(record);
@@ -558,6 +566,20 @@ function JobRow({ job, features, agentName, focused, onFocused, refresh, walletN
   // Opened, a row a list shortened is read whole: the request, the checks, the link and every file.
   const read = useWholeJob(job, open);
   const whole = read.job;
+  // Different stale list snapshots can disagree with the same delivery. Only a
+  // verified agreement or another delivery gives this row a new correction.
+  const reread = useRef<string | null>(null);
+  useEffect(() => {
+    if (!open || read.state !== "whole" || whole.id !== job.id) return;
+    if (staleRowKey(job, whole, read.state) === null) {
+      reread.current = null;
+      return;
+    }
+    const delivery = JSON.stringify([whole.task, whole.result?.hash, whole.autoApproveAt]);
+    if (reread.current === delivery) return;
+    reread.current = delivery;
+    recheckJobs?.(job.role);
+  }, [open, job, whole, read.state, recheckJobs]);
   // Approving or turning down judges the work: only with all of it on screen.
   const complete = read.state === "whole";
   const buying = job.role === "buying";
@@ -738,7 +760,7 @@ function JobRow({ job, features, agentName, focused, onFocused, refresh, walletN
           {record && <ReviewHistory jobId={job.id} record={record} retry={retry} showGaps={showGaps} again={tryAgain} />}
           {record === null && showGaps && <p role="status">Review details are unavailable. <button className="market-link" onClick={retry}>Try again</button></p>}
           {job.canApprove && plain && !record?.quote && termsReading && <p className="market-muted"><MarketTicker text="reading the costs" /></p>}
-          {job.canApprove && plain && record?.termsAvailable === false && !termsReading && <p className="market-muted" role="status">{TERMS_UNREAD}</p>}
+          {job.canApprove && plain && record?.termsAvailable === false && !paused && !termsReading && <p className="market-muted" role="status">{TERMS_UNREAD}</p>}
           {paymentBlocked && plain && <p className="market-muted" role="status">
             Payment is unavailable. <button type="button" className="market-link" disabled={action.busy} onClick={retry}>Check the delivery again</button>
           </p>}
@@ -759,7 +781,7 @@ function JobRow({ job, features, agentName, focused, onFocused, refresh, walletN
             {terms === null && (termsReading
               // The wallet may take up to 40 s for them on AgenC's connection (0.1.22 K): said on the ticker line.
               ? <p className="market-muted"><MarketTicker text="reading the costs" /></p>
-              : <p className="market-muted" role="status">{decisionTermsWords(record, decision)}</p>)}
+              : !(paused && !record?.termsAvailable) && <p className="market-muted" role="status">{decisionTermsWords(record, decision)}</p>)}
             {short !== null && <ReviewNeedsMoney short={short} refresh={() => { refresh(); retry(); }} />}
             {waitsForDelivery && <p className="market-muted" role="status">
               {unreadWaitLines(whole, now).join(" ")} <button type="button" className="market-link" disabled={action.busy} onClick={lookAgain}>Try again</button>
@@ -906,7 +928,7 @@ export function MarketJobs({ selectedTask, data, role, onRole, focusJobId, onFoc
     <ul className="market-jobs">
       {jobs.map((job) => (
         <JobRow features={data.overview.capabilities ?? []} key={job.id} job={job} agentName={names.get(job.agentId) ?? null} walletNames={walletNames}
-          focused={job.id === focusJobId} onFocused={onFocused} refresh={refresh} payers={payers} workAsks={data.workAsks} />
+          focused={job.id === focusJobId} onFocused={onFocused} refresh={refresh} recheckJobs={data.recheckJobs} payers={payers} workAsks={data.workAsks} />
       ))}
     </ul>
   );

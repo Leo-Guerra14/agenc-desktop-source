@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { badgeGapMs, createReadGate, shownReadDue } from "./readGate.js";
-import { forgetQuietTries, noteQuietTry, QUIET_REVIEW_RESTART_MS, quietTriesUsed } from "./components/market/JobReview.js";
+import { forgetQuietTries, noteQuietTry, quietTriesUsed } from "./components/market/JobReview.js";
 
 afterEach(() => { vi.useRealTimers(); forgetQuietTries(); });
 
@@ -137,15 +137,13 @@ describe("event reads for the badge (0.1.29)", () => {
 });
 
 describe("quiet review retries", () => {
-  it("are not restarted by updatedAt changes within 10 minutes", () => {
-    const key = "job1:quote1";
-    const t0 = 1_000_000;
-    for (let i = 0; i < 3; i++) noteQuietTry(key, t0 + i * 10_000);
-    expect(quietTriesUsed(key, t0 + 60_000)).toBe(3);
-    expect(quietTriesUsed(key, t0 + QUIET_REVIEW_RESTART_MS - 1)).toBe(3);
-    expect(quietTriesUsed(key, t0 + QUIET_REVIEW_RESTART_MS + 1)).toBe(0);
+  it("remain spent for the same delivery after ten minutes", () => {
+    vi.useFakeTimers();
+    for (let i = 0; i < 3; i++) noteQuietTry("job1:delivery1");
+    vi.advanceTimersByTime(3_600_000);
+    expect(quietTriesUsed("job1:delivery1")).toBe(3);
   });
-  it("are kept apart by job and quote", () => {
+  it("are kept apart by job and delivery", () => {
     noteQuietTry("a:q1"); noteQuietTry("a:q1"); noteQuietTry("a:q1");
     expect(quietTriesUsed("a:q2")).toBe(0);
     expect(quietTriesUsed("b:q1")).toBe(0);

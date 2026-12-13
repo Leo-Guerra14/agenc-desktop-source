@@ -6,7 +6,7 @@
  * main process, which asks the wallet service as the wallet's owner.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MARKET_EARNING_SETTINGS_EVENT, type MarketHostState, type MarketNetwork, type MarketOfferAsk } from "../../shared/market.js";
 import { timelineEnabled } from "./timeline.js";
 import { formatUsd } from "../../vendor/agenc-wallet/format.js";
@@ -25,7 +25,7 @@ import type {
 import { APPROVAL_REQUIRED, fundingApprovalText, STILL_SAVING, type MarketEarnsNotBack } from "../../shared/market.js";
 import { listAllJobs } from "../../shared/marketJobs.js";
 import { noteMarketAnswer } from "./components/market/chatCardRecords.js";
-import { rereadMs } from "./components/market/readPace.js";
+import { READ_GAP_MS, rereadMs } from "./components/market/readPace.js";
 import { isWindowVisible, onWindowShown } from "./windowVisibility.js";
 import { marketPresence, onMarketScreenChange, watchMarketScreen } from "./marketPresence.js";
 import { badgeGapMs, createReadGate, decisionWatched, PERSON_READ_GAP_MS, shownReadDue, type ReadGate } from "./readGate.js";
@@ -121,6 +121,8 @@ export interface MarketData {
   readonly earnsNotBack?: readonly EarnsNotBackRow[];
   readonly buying: readonly JobView[];
   readonly working: readonly JobView[];
+  /** An open row disagrees with its details. The panel can recheck just this list. */
+  readonly recheckJobs?: (role: JobView["role"]) => void;
   readonly activity: readonly ActivityView[];
 }
 
@@ -290,6 +292,26 @@ let shownHost: MarketHostState | null = null;
 const unread: Pick<MarketPanelState, "data" | "loadError"> = { data: null, loadError: null };
 let shownRead = unread;
 
+function resting(): boolean {
+  return !isWindowVisible() || (shownHost?.backgroundPolling === false && !document.hasFocus());
+}
+
+/** Run one read when due. If the window is resting then, wait for it to come back without polling. */
+export function scheduleMarketRead(ms: number, read: () => void): () => void {
+  let offShown: (() => void) | undefined;
+  const run = () => {
+    if (resting()) {
+      offShown ??= onWindowShown(run);
+      return;
+    }
+    offShown?.();
+    offShown = undefined;
+    read();
+  };
+  const timer = setTimeout(run, Math.min(2_147_483_647, ms));
+  return () => { clearTimeout(timer); offShown?.(); };
+}
+
 /**
  * Set once Market was read before it was opened (`warmMarketPanel`): the
  * panel then opens on what was read and reads it again in place, with the
@@ -343,17 +365,17 @@ export function useMarketPanel(): MarketPanelState {
    * (review 30, MAJOR 4; review 32, MAJOR 1).
    */
   const lastRead = useRef(Number.NEGATIVE_INFINITY);
+  const lastFullRead = useRef(Number.NEGATIVE_INFINITY);
+  const recheckJobs = useRef<MarketData["recheckJobs"]>(undefined);
   /** Sets the panel's next timed read from when the last read ended (the effect below owns the timer). */
   const reschedule = useRef<(() => void) | null>(null);
   const network = useRef<MarketNetwork>(host.network);
   const ready = useRef(host.status === "ready");
-  /** How often the panel reads again, as AgenC's server asks (host state), and whether a window without focus reads. */
+  /** How often the panel reads again, as AgenC's server asks (host state). */
   const panelMs = useRef(panelReadMs(host));
-  const backgroundOff = useRef(host.backgroundPolling === false);
   const setHost = useCallback((state: MarketHostState) => {
     shownHost = state;
     panelMs.current = panelReadMs(state);
-    backgroundOff.current = state.backgroundPolling === false;
     if (network.current !== state.network) setRead(unread);
     network.current = state.network;
     ready.current = state.status === "ready";
@@ -392,8 +414,9 @@ export function useMarketPanel(): MarketPanelState {
   /** An event the person must see came during a read: the next read comes `PERSON_READ_GAP_MS` after it, not at the pace. */
   const soonNext = useRef(false);
   /** One panel read; `fresh` only when the person (or the window coming back) asks for figures right now. */
-  const refreshWith = useCallback((fresh: boolean) => {
+  const refreshWith = useCallback((fresh: boolean, jobsOnly?: JobView["role"]) => {
     if (reading.current) {
+      if (jobsOnly) return;
       again.current = true;
       if (fresh) againFresh.current = true;
       return;
@@ -402,8 +425,13 @@ export function useMarketPanel(): MarketPanelState {
     lastRead.current = Date.now();
     const requestedNetwork = network.current;
     const stillCurrent = () => alive.current && ready.current && network.current === requestedNetwork;
-    void readAll(fresh)
-      .then(
+    const request = jobsOnly
+      ? listJobs(jobsOnly).then(({ jobs }) => {
+          if (!stillCurrent()) return;
+          setRead(last => last.data?.overview.network === requestedNetwork
+            ? { ...last, data: { ...last.data, [jobsOnly]: jobs } } : last);
+        }, () => { failures.current++; })
+      : readAll(fresh).then(
         (next) => {
           // The wallet answers offline when the network did not answer it: the same back-off as a failure.
           failures.current = next.overview.offline === true ? failures.current + 1 : 0;
@@ -420,21 +448,22 @@ export function useMarketPanel(): MarketPanelState {
             readOffers();
           }
         },
-      )
-      .finally(() => {
-        reading.current = false;
-        // The pace runs from the end too, as the timer's does: an event just after a slow read is not read at once
-        // because the read began long ago (review 32, MAJOR 1).
-        lastRead.current = Date.now();
-        if (again.current && alive.current) {
-          again.current = false;
-          const wanted = againFresh.current;
-          againFresh.current = false;
-          refreshWith(wanted);
-          return;
-        }
-        reschedule.current?.();
-      });
+      );
+    void request.finally(() => {
+      reading.current = false;
+      // The pace runs from the end too, as the timer's does: an event just after a slow read is not read at once
+      // because the read began long ago (review 32, MAJOR 1).
+      lastRead.current = Date.now();
+      if (!jobsOnly) lastFullRead.current = lastRead.current;
+      if (again.current && alive.current) {
+        again.current = false;
+        const wanted = againFresh.current;
+        againFresh.current = false;
+        refreshWith(wanted);
+        return;
+      }
+      reschedule.current?.();
+    });
   }, []);
   /** What a screen calls: the person's own action or the Refresh button, so the figures are never 60 s old. */
   const refresh = useCallback(() => refreshWith(true), [refreshWith]);
@@ -458,8 +487,12 @@ export function useMarketPanel(): MarketPanelState {
     // reads the key from the keychain), so only Try again does that, never this timer.
     let tick: ReturnType<typeof setTimeout> | null = null;
     let due = Number.POSITIVE_INFINITY;
-    const arm = (ms: number): void => {
+    let correction: JobView["role"] | undefined;
+    const canCorrect = () => ready.current && !reading.current && !failures.current &&
+      !shownHost?.agencLimitReached && !shownHost?.refreshesSlower;
+    const arm = (ms: number, jobsOnly?: JobView["role"]): void => {
       if (tick !== null) clearTimeout(tick);
+      correction = jobsOnly;
       due = Date.now() + ms;
       tick = setTimeout(() => {
         tick = null;
@@ -470,14 +503,16 @@ export function useMarketPanel(): MarketPanelState {
           sleeping = true;
           return;
         }
-        if (ready.current) refreshWith(false);
+        if (correction) {
+          if (canCorrect()) refreshWith(false, correction);
+          else if (!reading.current) next();
+        } else if (ready.current) refreshWith(false);
         else next();
       }, ms);
     };
     let sleeping = false;
-    const resting = (): boolean => !isWindowVisible() || (backgroundOff.current && !document.hasFocus());
     const offShown = onWindowShown(() => {
-      if (!alive.current) return;
+      if (!alive.current || resting()) return;
       // Back on screen: one read when the timer slept or the last read is old, then the usual pace.
       if (!shownReadDue(Date.now(), lastRead.current, sleeping, rereadMs(panelMs.current, failures.current))) return;
       sleeping = false;
@@ -491,7 +526,17 @@ export function useMarketPanel(): MarketPanelState {
         arm(Math.max(150, lastRead.current + PERSON_READ_GAP_MS - Date.now()));
         return;
       }
-      arm(rereadMs(panelMs.current, failures.current));
+      const pace = rereadMs(panelMs.current, failures.current);
+      // A list correction leaves the regular panel read due at its original time, subject to the gap.
+      const elapsed = lastRead.current === lastFullRead.current ? 0 : lastRead.current - lastFullRead.current;
+      arm(Math.max(READ_GAP_MS, pace - elapsed));
+    };
+    // Share the panel timer and single flight. A pending full read always wins a tie.
+    recheckJobs.current = role => {
+      if (!canCorrect()) return;
+      const now = Date.now();
+      const at = Math.max(now, lastRead.current + READ_GAP_MS);
+      if (at < due) arm(at - now, role);
     };
     // The wallet says something changed: the same timer reads sooner, never a second one (review 30, MAJOR 4). An
     // earning agent's job events came every few seconds, each a whole panel read 150 ms later, failures or not.
@@ -515,6 +560,8 @@ export function useMarketPanel(): MarketPanelState {
         return;
       }
       if (soon) {
+        // Even a timer due in the next 150 ms must include the new approval.
+        correction = undefined;
         const at = Math.max(Date.now() + 150, lastRead.current + PERSON_READ_GAP_MS);
         if (at < due) arm(at - Date.now());
         return;
@@ -530,6 +577,7 @@ export function useMarketPanel(): MarketPanelState {
     next();
     return () => {
       reschedule.current = null;
+      recheckJobs.current = undefined;
       alive.current = false;
       stopWatching();
       offState();
@@ -552,7 +600,9 @@ export function useMarketPanel(): MarketPanelState {
     setHost(await window.agenc.marketRetry());
   }, [setHost]);
 
-  return { host, ...read, refresh, setNetwork, retry };
+  // Keep the callback local to this mount, out of the cached panel snapshot.
+  const data = useMemo(() => read.data && { ...read.data, recheckJobs: (role: JobView["role"]) => recheckJobs.current?.(role) }, [read.data]);
+  return { host, data, loadError: read.loadError, refresh, setNetwork, retry };
 }
 
 /**

@@ -1,6 +1,3 @@
-import { useEffect, useRef } from "react";
-import { rereadMs } from "./readPace.js";
-
 /** Said on a delivered job whose payment terms the wallet could not read yet. */
 export const TERMS_UNREAD = "The payment terms could not be read yet. Market reads them again soon.";
 
@@ -31,26 +28,4 @@ export function approveBlocked(
     return { text: "The delivery changed since it was shown. Read it again, then approve.", reread: true };
   }
   return null;
-}
-
-/**
- * Reads unread payment terms again after each read that came back without them: 10 s after the first,
- * then longer each time, up to 2 minutes (`rereadMs`), back to the start once they are read (0.1.20 D4).
- * Once every 5 s, two wallet requests each, was the largest share of the request storm of 2026-11-30.
- */
-export function useTermsReread(on: boolean, read: unknown, retry: () => void): void {
-  const tries = useRef(0);
-  useEffect(() => {
-    if (!on) {
-      tries.current = 0;
-      return;
-    }
-    const timer = setTimeout(() => {
-      tries.current++;
-      retry();
-    }, rereadMs(0, tries.current + 1));
-    return () => clearTimeout(timer);
-  // retry is a new function every render; the timer follows each read.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [on, read]);
 }

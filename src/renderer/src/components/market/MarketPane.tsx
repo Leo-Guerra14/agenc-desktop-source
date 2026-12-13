@@ -24,6 +24,7 @@ import { decideOfferAsk, marketCall, marketMessage, useMarketPanel, type MarketD
 import { MarketHire, useServices } from "./MarketHire.js";
 import { MarketHome, type MarketProject } from "./MarketHome.js";
 import { MarketIcon } from "./MarketIcon.js";
+import { ReviewLimit } from "./JobReview.js";
 import { MarketJobs, isOpenJob } from "./MarketJobs.js";
 import { MarketTicker } from "./MarketTicker.js";
 import { noteMarketAnswer } from "./chatCardRecords.js";
@@ -273,8 +274,10 @@ export function MarketPane({ projects = [] }: { readonly projects?: readonly Mar
       )}
 
       {host.status === "ready" && data !== null ? (
-        <Ready selection={selection} key={host.network} data={data} offline={offline} practice={practice} practiceAvailable={host.practiceAvailable} chatAgentId={host.agentId} projects={projects} agentPlaces={host.places ?? NO_PLACES}
-          onNotice={setNotice} refresh={refresh} />
+        <ReviewLimit.Provider value={host.agencLimitReached === true || host.refreshesSlower === true}>
+          <Ready selection={selection} key={host.network} data={data} offline={offline} practice={practice} practiceAvailable={host.practiceAvailable} chatAgentId={host.agentId} projects={projects} agentPlaces={host.places ?? NO_PLACES}
+            onNotice={setNotice} refresh={refresh} />
+        </ReviewLimit.Provider>
       ) : host.status === "unavailable" ? (
         <Notice title="Market is not available here">
           <p>{host.message && marketMessage(host.message)}</p>

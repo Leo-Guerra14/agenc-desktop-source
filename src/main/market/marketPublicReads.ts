@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AGENC_CONNECTION_URL } from "./marketConnection.js";
+import { agencDailyReset } from "./marketConnection.js";
 
 export async function readPublicJson(response: Response, maxBytes: number): Promise<unknown> {
   if (!response.body) throw new Error("Missing page");
@@ -31,17 +31,23 @@ const priceAccount = z.object({ result: z.object({ value: z.object({
   data: z.tuple([z.string(), z.literal("base64")]),
 }) }) });
 
-/** A display-only quote through AgenC's public RPC. Every request reads the same public account. */
-export async function fetchDisplaySolUsd(signal: AbortSignal): Promise<number | null> {
+/** One public account on the connection Market chose. Callers share this read's own timeout. */
+export async function fetchDisplaySolUsd(url: string, onLimit?: (until: number) => void): Promise<number | null> {
   try {
-    const response = await fetch(AGENC_CONNECTION_URL, {
+    const response = await fetch(url, {
       method: "POST", redirect: "error", credentials: "omit",
-      signal: AbortSignal.any([signal, AbortSignal.timeout(3_000)]),
+      signal: AbortSignal.timeout(3_000),
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getAccountInfo",
         params: [SOL_USD_ACCOUNT, { encoding: "base64", commitment: "confirmed" }] }),
     });
-    if (!response.ok) { await response.body?.cancel(); return null; }
+    if (!response.ok) {
+      if (onLimit && response.status === 429) {
+        const until = await agencDailyReset(response);
+        if (until !== null) onLimit(until);
+      } else await response.body?.cancel();
+      return null;
+    }
     const { result } = priceAccount.parse(await readPublicJson(response, 4096));
     const data = Buffer.from(result.value.data[0], "base64");
     // Pyth PriceUpdateV2 with full verification. The price message starts at byte 41.

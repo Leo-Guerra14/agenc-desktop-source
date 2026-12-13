@@ -19,7 +19,7 @@
 
 import { jobTitle } from "../../shared/jobTitle.js";
 import type { WalletEvent } from "../../vendor/agenc-wallet/protocol.js";
-import type { AgentView, WorkerQuote, WorkerJobView } from "../../vendor/agenc-wallet/types.js";
+import type { AgentView, JobView, WorkerQuote, WorkerJobView } from "../../vendor/agenc-wallet/types.js";
 import type { ChatCards } from "./chatCards.js";
 import type { WorkAnswers } from "./workAnswers.js";
 import { workFigures } from "./workFigures.js";
@@ -40,22 +40,29 @@ export interface RoomResultWatchDeps {
 interface RaisedCard { readonly task: string; readonly result: string | null; readonly expiresAt: number }
 
 /**
- * The Submit cards the agents' own `market_work` submit calls made, noted when they are made (money
- * review 11): a no the person gives before the watch next looks is still the person's no to that result.
+ * The panel and chat can both make a Submit card and answer it between two looks.
  */
 const submitCardsMade = new Map<string, RaisedCard>();
 export function noteSubmitCard(quote: { readonly id: string; readonly action: string; readonly expiresAt: number; readonly job: { readonly task: string; readonly resultHash?: string | null } },
   made: Map<string, RaisedCard> = submitCardsMade): void {
-  if (quote.action !== "submit" || typeof quote.id !== "string") return;
+  if (quote.action !== "submit" || typeof quote.id !== "string" || !quote.job?.task) return;
   made.set(quote.id, { task: quote.job.task, result: quote.job.resultHash ?? null, expiresAt: quote.expiresAt });
   while (made.size > 200) made.delete(made.keys().next().value!);
+}
+
+// The notifier and panel already read the worker's row. A job event alone cannot tell
+// whether an unconfirmed submission is still being sent or can be tried again.
+const readyListeners = new Set<(job: JobView) => void>();
+export function noteSubmitReady(job: JobView): void {
+  if (job?.role !== "working" || job.status !== "working" || !job.resultReady || job.sending) return;
+  for (const listener of readyListeners) listener(job);
 }
 
 /** How often a held job is looked at while its room works. */
 export const ROOM_RESULT_EVERY_MS = 20_000;
 /**
- * Every read of a held job asks the network about ten things (money review 2), and AgenC's
- * connection allows 120 a minute and 20,000 a day. So each held job has a fixed budget of reads,
+ * Every read of a held job asks the network about ten things (money review 2).
+ * Each held job has a fixed budget of reads,
  * whatever asks for them (this watch's timer, a wallet event): at most one every
  * ROOM_RESULT_GAP_MS, and ROOM_RESULT_READS in all, about 50 minutes of looking, which covers a
  * room's run of up to 15 minutes tried three times. A job whose result never becomes ready here
@@ -103,13 +110,12 @@ export function createRoomResultWatch(deps: RoomResultWatchDeps) {
   /** Jobs whose Submit card the person declined: not asked again. */
   const declined = new Set<string>();
   /** Each agent's held job: which one, since when this watch reads it, and when it last did. */
-  const reads = new Map<string, { task: string | null; used: number; last: number; enabled?: boolean; endsAt?: number }>();
-  /**
-   * Agents the wallet said one of their own jobs changed for (a "job" event, `earn_<agent>_<task>`): the next look
-   * reads the held job then, in the slow lane too, at most once every ROOM_RESULT_GAP_MS (0.1.23: a step the
-   * network never confirmed is settled by the wallet with such an event, and its Submit should come back then).
-   */
-  const due = new Set<string>();
+  const reads = new Map<string, {
+    task: string | null; used: number; last: number; enabled?: boolean; endsAt?: number;
+    // The failed answer and the job event may arrive in either order. Keep
+    // both until the next allowed read, then consume them together.
+    failedSubmit?: "failed" | "unconfirmed" | "ready"; changed?: boolean;
+  }>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let queue: Promise<void> = Promise.resolve();
   let again = false;
@@ -149,32 +155,35 @@ export function createRoomResultWatch(deps: RoomResultWatchDeps) {
       if (quote.action === "claim" && chat !== undefined) claimChats.set(quote.job.task, chat);
       if (quote.action === "claim") claimsSeen.set(quote.id, quote.agentId);
     }
-    // A Take card that left the list may have given its agent a new held job (money review 14): that
-    // agent is read in this look, also where its last held job's claim had ended.
+    // A Take card that left the list may mean a new job after an expired claim.
+    // It cannot restore spent reads or shorten the minimum gap.
     for (const [id, agentId] of claimsSeen) {
       if (pending.some(quote => quote.id === id)) continue;
       claimsSeen.delete(id);
       const read = reads.get(agentId);
-      if (read !== undefined) { read.endsAt = undefined; read.last = -Infinity; }
+      if (read !== undefined && read.used < ROOM_RESULT_READS) read.endsAt = undefined;
     }
     // A card this watch raised that left the list: only the person's own no stops it (money review 7).
     // The wallet also takes a card off the list on a yes, before the yes is sent and recorded (money
     // review 9): with no answer recorded yet the card keeps its place until it has one or runs out, so
     // no second card is raised for the same result meanwhile. A yes that failed is asked again; a result
     // sent back for a correction comes back with a new hash, and is asked about once more.
+    const failedSubmits = new Set<string>();
     for (const [id, entry] of raised) {
       if (pending.some(quote => quote.id === id)) continue;
       const outcome = deps.answers.outcome(id);
       if (outcome === "declined") { declined.add(declinedKey(entry.task, entry.result)); raised.delete(id); continue; }
+      if (outcome === "failed") failedSubmits.add(entry.task);
       if (outcome !== undefined || entry.expiresAt <= clock) raised.delete(id);
     }
     /** When the soonest held job may be read again, for the watch's own timer. */
     let nextRead = Infinity;
     for (const agent of overview.agents ?? []) {
-      const changed = due.delete(agent.id);
       if (agent.earn?.heldChosenJob !== true) { reads.delete(agent.id); continue; }
       const pendingSubmit = pending.find(quote => quote.agentId === agent.id && quote.action === "submit");
       if (pendingSubmit !== undefined) {
+        const read = reads.get(agent.id);
+        if (read) { read.failedSubmit = undefined; read.changed = false; }
         // The agent's own submit card waits already: it is drawn in the chat that took the job. It is
         // kept with the watch's own cards (money review 10), so the person's no to it is not asked again.
         if (!raised.has(pendingSubmit.id)) raised.set(pendingSubmit.id, { task: pendingSubmit.job.task, result: pendingSubmit.job.resultHash ?? null, expiresAt: pendingSubmit.expiresAt });
@@ -192,28 +201,40 @@ export function createRoomResultWatch(deps: RoomResultWatchDeps) {
       // until a read shows the new job.
       const ended = read.endsAt !== undefined && clock > read.endsAt;
       const slow = ended || read.used >= ROOM_RESULT_READS;
-      const gap = slow ? ROOM_RESULT_SLOW_MS : ROOM_RESULT_GAP_MS;
-      // The wallet said this agent's job changed: read it now, unless it was read within the gap.
-      if (changed && clock - read.last >= ROOM_RESULT_GAP_MS) read.last = -Infinity;
+      if (read.task !== null && failedSubmits.has(read.task)) read.failedSubmit = "failed";
+      const verify = (read.changed && read.failedSubmit === "failed") || read.failedSubmit === "ready";
+      const gap = slow && !verify ? ROOM_RESULT_SLOW_MS : ROOM_RESULT_GAP_MS;
       if (clock - read.last < gap) { nextRead = Math.min(nextRead, read.last + gap); continue; }
       read.last = clock;
+      read.changed = false;
+      // An unsuccessful yes can still land. If this check finds no result, wait
+      // for one positive readiness signal, never another stream of job events.
+      if (verify) read.failedSubmit = read.failedSubmit === "failed" ? "unconfirmed" : undefined;
       if (!slow) read.used += 1;
-      const again = clock + (slow || read.used >= ROOM_RESULT_READS ? ROOM_RESULT_SLOW_MS : ROOM_RESULT_GAP_MS);
+      let again = clock + (slow || read.used >= ROOM_RESULT_READS ? ROOM_RESULT_SLOW_MS : ROOM_RESULT_GAP_MS);
       const page = await result<{ readonly held: WorkerJobView | null }>("work.list", { agentId: agent.id });
       // A read that failed, or no held view while the overview says a job is held: read again in its turn.
       if (page === null || page.held === null) { nextRead = Math.min(nextRead, again); continue; }
       const held = page.held;
       // Another job held since: its own budget (also learnt in the slow lane).
-      if (read.task !== held.task) { if (read.task !== null) read.used = 1; read.task = held.task; read.endsAt = undefined; }
+      if (read.task !== held.task) {
+        if (read.task !== null) { read.used = 1; again = clock + ROOM_RESULT_GAP_MS; }
+        read.task = held.task;
+        read.endsAt = undefined;
+        read.changed = false;
+        read.failedSubmit = undefined;
+      }
       const ends = held.expiresAt ?? held.deadline;
       if (typeof ends === "number" && ends > 0) read.endsAt = ends > 1e12 ? ends : ends * 1000;
       if (held.cleanup) continue;
       if (!held.canSubmit) { if (!held.ownerDecision) nextRead = Math.min(nextRead, again); continue; }
+      read.failedSubmit = undefined;
       if (declined.has(declinedKey(held.task, held.resultHash ?? null))) continue;
       // A card for this result is still out, or its answer is still on its way: never a second one.
       if ([...raised.values()].some(entry => entry.task === held.task && entry.result === (held.resultHash ?? null))) continue;
       const quote = await result<WorkerQuote>("work.quote", { agentId: agent.id, task: held.task, action: "submit" });
       if (quote === null) { nextRead = Math.min(nextRead, again); continue; }
+      made.delete(quote.id); // The host also saw this call. The watch tracks it directly.
       raised.set(quote.id, { task: held.task, result: held.resultHash ?? null, expiresAt: quote.expiresAt });
       deps.cards.note(quote.id, chatOfJob(held.task));
       deps.answers.asked(quote.id, agent.id, "submit", `Submit room result: ${jobTitle(quote.job.title)}`, quote.expiresAt, workFigures(quote)?.words);
@@ -237,8 +258,11 @@ export function createRoomResultWatch(deps: RoomResultWatchDeps) {
   let eventLook = -Infinity;
   const onEvent = (event: WalletEvent): void => {
     if (disposed) return;
-    const worker = event.type === "job" ? workerOfJob(event.jobId) : null;
-    if (worker !== null && due.size < 64) due.add(worker);
+    if (event.type === "job") {
+      const worker = workerOfJob(event.jobId);
+      const read = worker === null ? undefined : reads.get(worker);
+      if (read?.task && event.jobId === `earn_${worker}_${read.task}`) read.changed = true;
+    }
     if (soon !== undefined) return;
     if (event.type !== "overview" && event.type !== "job" && !(event.type === "approval" && event.approvalId.startsWith("work_"))) return;
     const wait = Math.max(EVENT_SETTLE_MS, eventLook + EVENT_LOOK_GAP_MS - now());
@@ -246,9 +270,16 @@ export function createRoomResultWatch(deps: RoomResultWatchDeps) {
     soon.unref?.();
   };
 
+  const ready = (job: JobView): void => {
+    const read = reads.get(job.agentId);
+    if (read?.failedSubmit !== "unconfirmed" || read.task !== job.task) return;
+    read.failedSubmit = "ready";
+    onEvent({ type: "job", jobId: job.id });
+  };
+  readyListeners.add(ready);
   return {
     onEvent,
     check,
-    dispose(): void { disposed = true; clearTimeout(timer); clearTimeout(soon); },
+    dispose(): void { disposed = true; readyListeners.delete(ready); clearTimeout(timer); clearTimeout(soon); },
   };
 }

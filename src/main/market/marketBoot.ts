@@ -815,8 +815,8 @@ export function ownRpcUrl(
   try {
     const kept = saved();
     if (kept !== null) return kept;
-  } catch (error) {
-    log(`market: your own Solana connection could not be read, so AgenC's is used (${error instanceof Error ? error.message : "unknown"})`);
+  } catch {
+    log("market: your own Solana connection could not be read, so AgenC's is used");
   }
   return agenc();
 }
@@ -889,18 +889,12 @@ export function createMarketHost(options: {
   // The refresh rates AgenC's server asks for (GET /api/client-policy), read only on AgenC's own connection.
   const clientPolicy = new ClientPolicy({
     url: () => agencPolicyUrl(readOrCreateInstallId(userDataPath)),
-    enabled: () => {
-      const connection = host.connectionState();
-      return host.state.network === "mainnet" && connection.environment === null && connection.saved === null;
-    },
+    enabled: () => host.onAgencConnection(),
   });
   const sharedReads = new SharedReadsLink({
     policy: clientPolicy,
     switch: fileSwitch(sharedReadsFile(userDataPath)),
-    onAgencConnection: () => {
-      const connection = host.connectionState();
-      return host.state.network === "mainnet" && connection.environment === null && connection.saved === null;
-    },
+    onAgencConnection: () => host.onAgencConnection(),
   });
   reclaimAbandonedChecks(marketJobRoomsDir(userDataPath));
   const logins = hostLogins(marketJobRoomsDir(userDataPath), app.isPackaged, spawnPathEnv);
@@ -1165,6 +1159,7 @@ export function createMarketHost(options: {
     },
     rpcUrl: () => ownRpcUrl(process.env, () => loadSavedConnection(connectionStore()), options.log, agencUrl),
     ownConnection: {
+      agencUrl,
       savedHost: () => savedConnectionHost(userDataPath),
       environmentHost: () => {
         const url = marketRpcUrl(process.env);

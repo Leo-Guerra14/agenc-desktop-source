@@ -12,6 +12,10 @@ import { basename, dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { WalletEvent } from "../../vendor/agenc-wallet/protocol.js";
 import { WalletClientError } from "../../vendor/agenc-wallet/socket-client.js";
+import * as socketClient from "../../vendor/agenc-wallet/socket-client.js";
+import { createRoomResultWatch, EVENT_SETTLE_MS, ROOM_RESULT_GAP_MS, ROOM_RESULT_READS } from "./roomResultReady.js";
+import { ChatCards } from "./chatCards.js";
+import { workAnswers } from "./workAnswers.js";
 import { runMarketTool } from "../../vendor/agenc-wallet/tools.js";
 import { WALLET_CAPABILITIES, type WalletOverview } from "../../vendor/agenc-wallet/types.js";
 import { findOnPath } from "../../shared/commandLaunch.js";
@@ -166,6 +170,82 @@ async function switchTakeJobs(userDataPath: string, on: boolean): Promise<void> 
 }
 
 describe("wallet host", () => {
+  it.each(["between checks", "after an unconfirmed send"])("restores a failed panel Submit %s before the claim ends", async when => {
+    const userDataPath = mkdtempSync(join(tmpdir(), "panel-submit-"));
+    const file = join(userDataPath, "stand-in.mjs");
+    // Keep the host's usual startup and shutdown handshake. All calls go to the in-memory client below.
+    writeFileSync(file, `
+      import { writeSync, createReadStream } from "node:fs";
+      writeSync(1, JSON.stringify({ ready: true }) + "\\n");
+      createReadStream(null, { fd: 0 }).resume();
+    `);
+    const agentId = "a1";
+    const task = "35uvArfpQ1bqv1yDdV3wq9ZQq2C8a4x8dVnq7mW5r7C4";
+    const jobId = `earn_${agentId}_${task}`;
+    const held = { task, title: "Test", canSubmit: false, resultHash: null as string | null, expiresAt: 0 };
+    const id = when === "between checks" ? "work_panel" : "work_unconfirmed";
+    let pending = false, lists = 0, quotes = 0;
+    const card = () => ({ id: quotes === 1 ? id : "work_replacement", action: "submit", agentId,
+      job: { ...held }, expiresAt: Date.now() + 300_000, charge: { lamports: "0", usdCents: 0 } });
+    const call = async (method: string) => {
+      switch (method) {
+        case "overview": return { network: "sandbox", capabilities: WALLET_CAPABILITIES, agents: [
+          { id: agentId, scope: null, earn: { enabled: true, heldChosenJob: true } },
+        ] };
+        case "work.pending": return pending ? [card()] : [];
+        case "work.list": lists++; return { held: { ...held } };
+        case "work.quote": quotes++; pending = true; return card();
+        case "work.decide": pending = false; throw new WalletClientError("NETWORK", "Submission unconfirmed.");
+        case "jobs.list": return { jobs: [{ id: jobId, task, agentId, role: "working", status: "working",
+          ...(held.canSubmit ? { resultReady: true } : { sending: "submit" }) }] };
+        default: throw Error(method);
+      }
+    };
+    vi.spyOn(socketClient, "connectWallet").mockResolvedValue({ role: "owner", agentId: null, close() {}, call } as socketClient.WalletClient);
+    const lines: string[] = [];
+    const { host: market } = start({ userDataPath, log: line => lines.push(line), entry: { file, kind: "checkout" }, earningChoice: {
+      takeJobs: () => true, setTakeJobs() {}, environment: () => null, room: () => ({ available: true }),
+    } });
+    await market.setNetwork("sandbox");
+    expect(market.state.status, lines.join("\n") || market.state.message || "").toBe("ready");
+    vi.useFakeTimers();
+    const watch = createRoomResultWatch({
+      call: (method, params) => market.call(method as Parameters<MarketHost["call"]>[0], params),
+      cards: new ChatCards(), answers: workAnswers,
+    });
+    const jobEvent = async () => {
+      watch.onEvent({ type: "job", jobId });
+      // The notifier reads this job from the working list for each worker event.
+      await market.call("jobs.list", { role: "working" });
+      await vi.advanceTimersByTimeAsync(EVENT_SETTLE_MS);
+    };
+    try {
+      await watch.check();
+      await vi.advanceTimersByTimeAsync((ROOM_RESULT_READS - 1) * ROOM_RESULT_GAP_MS);
+      expect(lists).toBe(ROOM_RESULT_READS);
+      Object.assign(held, { canSubmit: true, resultHash: "result", expiresAt: Date.now() + 300_000 });
+      expect(await market.call("work.quote", { agentId, task, action: "submit" })).toMatchObject({ ok: true, result: { id } });
+      if (when === "after an unconfirmed send") await watch.check();
+      expect(await market.call("work.decide", { id, approve: true })).toMatchObject({ ok: false });
+      expect(workAnswers.outcome(id)).toBe("failed");
+      held.canSubmit = false;
+      if (when === "after an unconfirmed send") {
+        for (let i = 0; i < 3; i++) {
+          await vi.advanceTimersByTimeAsync(ROOM_RESULT_GAP_MS);
+          await jobEvent();
+        }
+        expect(quotes).toBe(1);
+        expect(lists).toBe(ROOM_RESULT_READS + 1);
+      }
+      await vi.advanceTimersByTimeAsync(90_000);
+      held.canSubmit = true;
+      await jobEvent();
+      expect(quotes).toBe(2);
+      expect(pending).toBe(true);
+      expect(lists).toBeLessThanOrEqual(ROOM_RESULT_READS + 2);
+    } finally { watch.dispose(); vi.useRealTimers(); }
+  }, 30_000);
+
   it("refreshes a missing or expired display price without starting a wallet", async () => {
     const { host: current, states } = start({ entry: null });
     const now = Date.now();
@@ -194,10 +274,61 @@ describe("wallet host", () => {
     expect(await quote()).toBe(100);
     clock.mockReturnValue(now + 901_000);
     expect(await quote()).toBeNull(); // The feed itself is too old.
+    expect(await quote()).toBeNull();
+    expect(read).toHaveBeenCalledTimes(3);
+    clock.mockReturnValue(now + 961_000);
     read.mockRejectedValueOnce(new Error("offline"));
     expect(await quote()).toBeNull();
     expect(read).toHaveBeenCalledTimes(4);
     expect(states).toEqual([]);
+  });
+
+  it("shares one display price read on the chosen RPC and backs off failures without starting the wallet", async () => {
+    const rpcUrl = "https://rpc.example.test/custom";
+    const { host: current, states } = start({ entry: null, rpcUrl });
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    let finish!: (response: Response) => void;
+    const read = vi.spyOn(globalThis, "fetch").mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    const first = new AbortController();
+    const second = new AbortController();
+    const one = current.displaySolUsd(first.signal);
+    const two = current.displaySolUsd(second.signal);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(read.mock.calls[0]?.[0]).toBe(rpcUrl);
+    first.abort();
+    expect(await one).toBeNull();
+    expect(read.mock.calls[0]?.[1]?.signal?.aborted).toBe(false);
+    finish(new Response(null, { status: 503 }));
+    expect(await two).toBeNull();
+    read.mockRejectedValue(new Error("offline"));
+    clock.mockReturnValue(now + 59_999);
+    expect(await current.displaySolUsd(second.signal)).toBeNull();
+    expect(read).toHaveBeenCalledTimes(1);
+    clock.mockReturnValue(now + 60_000);
+    expect(await current.displaySolUsd(first.signal)).toBeNull();
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(await current.displaySolUsd(second.signal)).toBeNull();
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(states).toEqual([]);
+  });
+
+  it("honors the proxy's daily price refusal until the UTC reset", async () => {
+    const rpcUrl = "https://marketplace.agenc.tech/api/rpc?client=desktop-0123456789abcdef0123456789abcdef";
+    const { host: current } = start({ entry: null, rpcUrl });
+    const now = Date.parse("2026-12-12T08:30:00Z");
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    const read = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      Response.json({ error: { code: "MARKETPLACE_RPC_DAILY_LIMIT_REACHED" } }, { status: 429 }));
+    const quote = () => current.displaySolUsd(new AbortController().signal);
+    expect(await quote()).toBeNull();
+    clock.mockReturnValue(Date.parse("2026-12-12T23:59:59Z"));
+    expect(await quote()).toBeNull();
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(read.mock.calls[0]?.[0]).toBe(rpcUrl);
+    clock.mockReturnValue(Date.parse("2026-12-13T00:00:00Z"));
+    expect(await quote()).toBeNull();
+    expect(read).toHaveBeenCalledTimes(2);
   });
 
   it("says the wallet is unavailable when this build does not carry it", async () => {

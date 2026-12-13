@@ -15,13 +15,15 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { findOnPath } from "../../shared/commandLaunch.js";
 import type { MarketHostState, MarketNetwork } from "../../shared/market.js";
+import { DEFAULT_POLL_SECONDS } from "./clientPolicy.js";
+import { SharedReadsLink } from "./sharedReadsLink.js";
 import { ownRpcUrl } from "./marketBoot.js";
 import { backgroundName, processManager, type BackgroundServiceManager } from "./marketBackground.js";
 import { agencConnectionUrl, agencLimitReached, CONNECTION_WORDS, MarketConnectionError, type ConnectionCheck } from "./marketConnection.js";
-import { connectionMark, MarketHost, type OwnConnectionStore } from "./marketHost.js";
+import { connectionMark, MarketHost, type ClientPolicyPort, type OwnConnectionStore } from "./marketHost.js";
 
 /** A made-up key of a Helius key's shape: never a real one. */
 const KEY = "0c7f3a52-9d41-4e8b-a6f0-1b2c3d4e5f60";
@@ -73,6 +75,8 @@ function settingsStore(options: { answer?: ConnectionCheck; environment?: string
 function start(options: {
   rpcUrl?: () => string | null;
   ownConnection?: OwnConnectionStore;
+  clientPolicy?: ClientPolicyPort;
+  sharedReads?: SharedReadsLink;
   entry?: { file: string; kind: "bundle" | "checkout" } | null;
   resolveNode?: () => string;
   secret?: Buffer;
@@ -92,6 +96,7 @@ function start(options: {
     earnExecutor: () => null,
     ...(options.rpcUrl !== undefined ? { rpcUrl: options.rpcUrl } : {}),
     ...(options.ownConnection !== undefined ? { ownConnection: options.ownConnection } : {}),
+    clientPolicy: options.clientPolicy, sharedReads: options.sharedReads,
     ...(options.background !== undefined ? { background: () => options.background! } : {}),
     ...(options.backgroundAllowed !== undefined ? { backgroundAllowed: options.backgroundAllowed } : {}),
     onState: (state) => states.push(state),
@@ -190,6 +195,87 @@ describe("Settings > Market's own Solana connection, in the host", () => {
       .toBe(agenc());
     expect(lines).toHaveLength(1);
     expect(lines[0]).toMatch(/could not be read, so AgenC's is used/);
+  });
+
+  it("uses proxy limits, pace and shared reads when a saved host is visible but its key is locked", async () => {
+    const settings = settingsStore();
+    settings.store.save(HELIUS);
+    const proxy = agencConnectionUrl("desktop-0123456789abcdef0123456789abcdef");
+    let locked = true;
+    let asks = 0;
+    let resolves = 0;
+    const policy: ClientPolicyPort = {
+      start() {}, stop() {}, noteLimited() {}, subscribe: () => () => {},
+      view: () => ({ seconds: { ...DEFAULT_POLL_SECONDS, marketPanel: 90 }, backgroundPolling: false,
+        sharedReads: { enabled: true, baseUrl: null }, slower: false }),
+    };
+    const sharedReads = new SharedReadsLink({
+      policy, switch: { enabled: () => true, set() {} }, onAgencConnection: () => host.onAgencConnection(),
+    });
+    const { host, states, lines } = start({
+      entry: { file: "/nowhere/service.mjs", kind: "bundle" }, clientPolicy: policy, sharedReads,
+      resolveNode: () => { throw new Error("stop after choosing the connection"); },
+      ownConnection: { ...settings.store, agencLimitReached: async () => { asks++; return { until: Date.now() + 60_000 }; } },
+      rpcUrl: () => ownRpcUrl({}, () => {
+        resolves++;
+        if (locked) throw new Error("locked");
+        return settings.kept();
+      }, () => {}, () => proxy),
+    });
+    await host.ensureStarted();
+    expect(host.connectionState().saved).toBe("mainnet.helius-rpc.com");
+    expect(host.state).toMatchObject({ agencLimitReached: true, backgroundPolling: false, refreshSeconds: { marketPanel: 90 } });
+    expect(sharedReads.desired().enabled).toBe(true);
+    expect(asks).toBe(1);
+    expect(resolves).toBe(1);
+    locked = false;
+    await host.retry();
+    expect(host.state.agencLimitReached).toBeUndefined();
+    expect(host.state.refreshSeconds).toBeUndefined();
+    expect(sharedReads.desired().enabled).toBe(false);
+    expect(asks).toBe(1);
+    expect(resolves).toBe(2);
+    expect(JSON.stringify({ states, lines })).not.toContain(KEY);
+    expect(JSON.stringify({ states, lines })).not.toContain(proxy);
+  });
+
+  it("distinguishes a daily price refusal from a short rate limit using the same rules as health", async () => {
+    const now = Date.parse("2026-12-12T08:30:00Z");
+    const check = (response: Response) => agencLimitReached("https://proxy.example.test", {
+      now: () => now, fetch: async () => response,
+    });
+    const daily = { code: "MARKETPLACE_RPC_DAILY_LIMIT_REACHED" };
+    const resetAt = "2026-12-13T00:00:00Z";
+    const busy = { status: 429, headers: { "retry-after": "5" } };
+    expect(await check(Response.json({ error: { code: "MARKETPLACE_RPC_RATE_LIMITED" } }, busy))).toBeNull();
+    expect(await check(Response.json({ error: daily }, busy))).toEqual({ until: now + 5_000 });
+    expect(await check(Response.json({ error: { ...daily, resetAt } }, busy))).toEqual({ until: Date.parse(resetAt) });
+    expect(await check(new Response("", { status: 429, headers: { "x-agenc-rpc-daily-remaining": "0" } })))
+      .toEqual({ until: Date.parse(resetAt) });
+  });
+
+  it("uses the active connection for prices and skips the proxy while today's allowance is spent", async () => {
+    const proxy = agencConnectionUrl("desktop-0123456789abcdef0123456789abcdef");
+    let selected = proxy;
+    const store = settingsStore();
+    const read = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("offline"));
+    const { host } = start({
+      entry: { file: "/nowhere/service.mjs", kind: "bundle" },
+      resolveNode: () => { throw new Error("stop after choosing the connection"); },
+      ownConnection: { ...store.store, agencLimitReached: async () => ({ until: Date.now() + 3_600_000 }) },
+      rpcUrl: () => selected,
+    });
+    const quote = () => host.displaySolUsd(new AbortController().signal);
+    await host.ensureStarted();
+    expect(host.state.agencLimitReached).toBe(true);
+    expect(await quote()).toBeNull();
+    expect(read).not.toHaveBeenCalled();
+    selected = HELIUS;
+    await host.retry();
+    selected = proxy; // A later config read must not change the active wallet's route.
+    expect(await quote()).toBeNull();
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(read.mock.calls[0]?.[0]).toBe(HELIUS);
   });
 
   it("never logs a connection the person pasted, kept or refused", async () => {
@@ -358,7 +444,7 @@ describe.skipIf(!live)("a new connection with the real wallet service (real mone
     const { host, states } = start({
       rpcUrl: () => url,
       secret: randomBytes(32),
-      ownConnection: { ...settingsStore().store, agencLimitReached: () => agencLimitReached(url) },
+      ownConnection: { ...settingsStore().store, agencUrl: () => url, agencLimitReached: () => agencLimitReached(url) },
     });
     const starting = host.ensureStarted();
     // Said while Market is still opening: the wallet's own reads wait out each refusal first.

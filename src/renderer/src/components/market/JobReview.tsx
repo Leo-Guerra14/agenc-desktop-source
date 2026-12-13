@@ -1,9 +1,9 @@
-import { useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useRef, useState } from "react";
 import type { JobView, Money } from "../../../../vendor/agenc-wallet/types.js";
 import type { ReviewAction, ReviewAttachment, ReviewQuote, ReviewRecord } from "../../../../vendor/agenc-wallet/reviews.js";
 import { formatSol } from "../../../../vendor/agenc-wallet/format.js";
 import { deliveryFileProblem, MAX_DELIVERY_FILE_BYTES } from "../../../../vendor/agenc-wallet/delivery-files.js";
-import { marketCall, marketDollars } from "../../market.js";
+import { marketCall, marketDollars, scheduleMarketRead } from "../../market.js";
 import { whenWords } from "./JobTerms.js";
 import { reviewPayerWords, type ReviewPayer } from "./reviewMoney.js";
 import { unsentDecision, unsentWords } from "./unsentDecision.js";
@@ -18,41 +18,45 @@ export const NO_REVIEW_YET: ReadonlySet<JobView["status"]> = new Set(["needs_app
 /** A read that came back partial is tried again this many times, quietly, before the job says so. */
 export const QUIET_REVIEW_RETRIES = 3;
 export const QUIET_REVIEW_RETRY_MS = 10_000;
-/** A job whose record keeps changing starts its quiet tries over at most this often. */
-export const QUIET_REVIEW_RESTART_MS = 600_000;
+/** Either the proxy or its policy has reported that today's reads are spent. */
+export const ReviewLimit = createContext(false);
 
-const quietRounds = new Map<string, { tries: number; startedAt: number }>();
+// Keep one budget across row remounts. A long list can have more than 500
+// open deliveries. Only inactive budgets may be evicted.
+const activeRounds = new Map<string, { users: number; tries: number }>();
+const inactiveRounds = new Map<string, number>();
 
-/**
- * The quiet tries a job and quote have used (0.1.29). They are kept by job id and quote id, not by the job's
- * `updatedAt`, so a job that changes again does not get three more tries: a spent round starts over only after
- * 10 minutes.
- */
-export function quietTriesUsed(retryKey: string, now = Date.now()): number {
-  const round = quietRounds.get(retryKey);
-  if (!round) return 0;
-  if (round.tries >= QUIET_REVIEW_RETRIES && now - round.startedAt >= QUIET_REVIEW_RESTART_MS) {
-    quietRounds.delete(retryKey);
-    return 0;
-  }
-  return round.tries;
+function rememberRound(key: string, tries: number): void {
+  inactiveRounds.delete(key);
+  if (tries > 0) inactiveRounds.set(key, tries);
+  if (inactiveRounds.size > 500) inactiveRounds.delete(inactiveRounds.keys().next().value!);
 }
 
-export function noteQuietTry(retryKey: string, now = Date.now()): number {
-  const round = quietRounds.get(retryKey) ?? { tries: 0, startedAt: now };
-  round.tries = Math.min(QUIET_REVIEW_RETRIES, round.tries + 1);
-  quietRounds.set(retryKey, round);
-  return round.tries;
+function retainRound(key: string): () => void {
+  const round = activeRounds.get(key) ?? { users: 0, tries: inactiveRounds.get(key) ?? 0 };
+  inactiveRounds.delete(key);
+  round.users++;
+  activeRounds.set(key, round);
+  return () => {
+    if (--round.users > 0) return;
+    activeRounds.delete(key);
+    rememberRound(key, round.tries);
+  };
 }
 
-export function spendQuietTries(retryKey: string, now = Date.now()): void {
-  const round = quietRounds.get(retryKey) ?? { tries: 0, startedAt: now };
-  round.tries = QUIET_REVIEW_RETRIES;
-  quietRounds.set(retryKey, round);
+export function quietTriesUsed(retryKey: string): number {
+  return activeRounds.get(retryKey)?.tries ?? inactiveRounds.get(retryKey) ?? 0;
+}
+
+export function noteQuietTry(retryKey: string): void {
+  const tries = Math.min(QUIET_REVIEW_RETRIES, quietTriesUsed(retryKey) + 1);
+  const round = activeRounds.get(retryKey);
+  if (round) round.tries = tries;
+  else rememberRound(retryKey, tries);
 }
 
 /** Test hook. */
-export function forgetQuietTries(): void { quietRounds.clear(); }
+export function forgetQuietTries(): void { activeRounds.clear(); inactiveRounds.clear(); }
 /**
  * The record a job shows: the terms read's costs with the history read's entries. The terms read waits for the
  * costs (REVIEW_TERMS_MS); the history read bounds them short and can come back without them. So everything that
@@ -70,35 +74,54 @@ export const reviewRecordWhole = (record: ReviewRecord | null | undefined) =>
   !!record && record.termsAvailable && record.historyAvailable;
 
 export function useReviewRecord(job: JobView, open: boolean) {
-  const key = JSON.stringify([job.id, job.status, job.updatedAt, job.reviewEndsAt, job.result?.hash]);
-  const [loaded, setLoaded] = useState<{ key: string; record: ReviewRecord | null; settled?: boolean } | null>(null);
+  const limited = useContext(ReviewLimit);
+  const retryKey = JSON.stringify([job.id, job.task, job.status, job.result?.hash]);
+  useEffect(() => open ? retainRound(retryKey) : undefined, [open, retryKey]);
+  // A new decision or deadline invalidates the displayed terms, even for an identical resubmission.
+  // It does not refill the delivery's budget or interrupt a read already in flight.
+  const key = JSON.stringify([job.reviewEndsAt, job.autoApproveAt, job.canApprove, job.canAskChanges, job.canRefund, job.canDispute]);
+  const [loaded, setLoaded] = useState<{ retryKey: string; key: string; updatedAt: number; record: ReviewRecord | null; settled?: boolean } | null>(null);
   const [attempt, setAttempt] = useState(0);
-  // The terms read in flight, if any: on AgenC's connection the wallet may take up to 40 s for them (0.1.22 K).
+  const [manualFor, setManualFor] = useState<string | null>(null);
   const [termsReading, setTermsReading] = useState<string | null>(null);
-  const [, bump] = useState(0);
-  const current = loaded?.key === key ? loaded : null;
-  const retryKey = `${job.id}:${current?.record?.quote?.id ?? ""}`;
+  const current = loaded?.retryKey === retryKey ? loaded : null;
+  const stale = current !== null && (current.key !== key || current.updatedAt !== job.updatedAt);
   const tries = quietTriesUsed(retryKey);
-  // A partial read is read again by itself, and its notes wait until those reads also come back partial.
+  const paused = limited || tries >= QUIET_REVIEW_RETRIES;
+  // Refresh a complete quote when the job changes. While a read is pending or partial,
+  // timestamp churn must not start more reads outside the retry budget.
+  const updatedAt = useRef(job.updatedAt);
   useEffect(() => {
-    if (!open || !current?.settled || reviewRecordWhole(current.record) || tries >= QUIET_REVIEW_RETRIES) return;
-    const timer = setTimeout(() => {
-      noteQuietTry(retryKey);
-      bump(n => n + 1);
+    if (updatedAt.current === job.updatedAt) return;
+    updatedAt.current = job.updatedAt;
+    if (open && !limited && current?.key === key && current.settled && reviewRecordWhole(current.record)) {
+      setLoaded(null);
       setAttempt(n => n + 1);
-    }, QUIET_REVIEW_RETRY_MS * 2 ** tries);
-    return () => clearTimeout(timer);
-  }, [open, current, tries, retryKey]);
+    }
+  }, [open, limited, job.updatedAt, current, key]);
+  useEffect(() => {
+    if (!open || limited || !current?.settled) return;
+    // History may finish after the row changed. Coalesce all such changes into one paced read.
+    // A partial reply still uses the original retry schedule, even if the row keeps changing.
+    const partial = !reviewRecordWhole(current.record);
+    if (partial ? paused : !stale) return;
+    return scheduleMarketRead(QUIET_REVIEW_RETRY_MS * 2 ** (partial ? tries : 0), () => {
+      if (partial) noteQuietTry(retryKey);
+      setAttempt(n => n + 1);
+    });
+  }, [open, limited, paused, current, stale, tries, retryKey]);
   useEffect(() => {
     if (!open || !job.task || (job.role === "buying" && NO_REVIEW_YET.has(job.status))) return;
     let current = true;
-    const reading = `${key}#${attempt}`;
+    const snapshot = { retryKey, key, updatedAt: job.updatedAt };
+    const reading = `${retryKey}#${attempt}`;
     setTermsReading(reading);
+    setLoaded(prev => prev?.settled ? { ...prev, settled: false } : prev);
     void (async () => {
       const terms = await marketCall("jobs.reviewRecord", { jobId: job.id, termsOnly: true })
         .finally(() => setTermsReading(now => now === reading ? null : now));
       if (!current) return;
-      setLoaded({ key, record: terms });
+      setLoaded({ ...snapshot, record: terms });
       const entries: ReviewRecord["entries"] = [];
       let before: string | undefined;
       const seen = new Set<string>();
@@ -108,25 +131,26 @@ export function useReviewRecord(job: JobView, open: boolean) {
         if (!current) return;
         entries.unshift(...page.entries);
         missing ||= page.historyIncomplete === true;
-        setLoaded({ key, record: recordWithHistory(terms, page, entries, missing) });
+        setLoaded({ ...snapshot, record: recordWithHistory(terms, page, entries, missing) });
         before = page.continuation;
         if (!before || seen.has(before)) break;
         seen.add(before);
       } while (current);
-      if (current) setLoaded(prev => prev?.key === key ? { ...prev, settled: true } : prev);
+      if (current) setLoaded(prev => prev && { ...prev, settled: true });
     })().catch(() => {
-      if (current) setLoaded(prev => prev?.key === key ? { ...prev, settled: true } : { key, record: null, settled: true });
+      if (current) setLoaded(prev => prev?.retryKey === retryKey && prev.key === key && prev.updatedAt === snapshot.updatedAt
+        ? { ...prev, settled: true } : { ...snapshot, record: null, settled: true });
     });
     return () => { current = false; };
-  }, [key, job.id, job.task, job.status, open, attempt]);
-  const record = current?.record;
+  }, [retryKey, job.id, job.task, job.status, open, attempt]);
+  const record = stale ? (paused && current.settled ? null : undefined) : current?.record;
   return {
     record,
     /** A read of the costs and deadlines is under way: the panel says so on its ticker line. */
     reading: open && termsReading !== null,
-    /** Whether the notes about a partial read may show: only after the quiet reads, and never while one runs. */
-    showGaps: !!current?.settled && tries >= QUIET_REVIEW_RETRIES,
-    retry: () => { spendQuietTries(retryKey); bump(n => n + 1); setAttempt(n => n + 1); },
+    paused,
+    showGaps: !!current?.settled && (paused || manualFor === retryKey),
+    retry: () => { setManualFor(retryKey); setAttempt(n => n + 1); },
   };
 }
 

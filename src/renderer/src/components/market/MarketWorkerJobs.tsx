@@ -6,7 +6,8 @@ import { formatUsd } from "../../../../vendor/agenc-wallet/format.js";
 import type { AgentView, Money, WorkerJobView, WorkerQuote, WorkAction } from "../../../../vendor/agenc-wallet/types.js";
 import { HeldResult } from "./HeldResult.js";
 import { emptyOpenJobsLine, nextWorkPage } from "./workPages.js";
-import { businessCall, marketCall, marketDollars } from "../../market.js";
+import { businessCall, marketCall, marketDollars, scheduleMarketRead } from "../../market.js";
+import { boundaryRetryMs } from "./readPace.js";
 import { ActionError, MarketSelect, useAction } from "./parts.js";
 import { dailyAmountYesWords, durationWords, partyWords, workButtonLabel } from "./plainWords.js";
 import { whenWords } from "./JobTerms.js";
@@ -208,23 +209,35 @@ function AgentJobs({ agent, initialTask, refresh }: { initialTask?:string; agent
   useEffect(() => {
     keepOpenJobs(agent, { page, eligibility, short, address, balanceRead: balanceRead.current });
   }, [agent, page, eligibility, short, address]);
+  // The chain can still show the same claim or release window after our clock passed its end.
+  // Check a new boundary promptly, then slow down only while that same boundary stays past.
+  const boundary = useRef<{ key: string; reads: number } | null>(null);
   useEffect(() => {
     const held = page?.held;
     const window = held?.releaseWindow;
-    if (!held || held.cleanup) return;
-    const expiry = held.expiresAt == null ? Infinity : held.expiresAt + 1;
+    const expiry = held?.expiresAt == null ? Infinity : held.expiresAt + 1;
     const next = Math.min(expiry, window?.phase === "early" ? window.pauseAt : window?.phase === "paused" ? window.resumeAt : Infinity);
-    if (!Number.isFinite(next)) return;
+    if (!held || held.cleanup || !Number.isFinite(next)) {
+      boundary.current = null;
+      return;
+    }
+    const key = `${held.task}:${next === expiry ? "claim" : window?.phase}:${next}`;
+    const remaining = next * 1000 - Date.now();
+    if (boundary.current?.key !== key || remaining > 0) boundary.current = { key, reads: 0 };
+    const check = boundary.current;
+    const wait = check.reads ? boundaryRetryMs(check.reads) : Math.max(1000, remaining);
     let current = true;
-    const timer = setTimeout(async () => {
+    const cancel = scheduleMarketRead(wait, async () => {
       try {
         const updated = await marketCall("work.list", { agentId: agent.id, task: held.task });
-        if (current) setPage(updated);
+        if (!current) return;
+        check.reads++;
+        setPage(updated);
       } catch {
         if (current) setPage(null);
       }
-    }, Math.min(2_147_483_647, Math.max(1000, next * 1000 - Date.now())));
-    return () => { current = false; clearTimeout(timer); };
+    });
+    return () => { current = false; cancel(); };
   }, [agent.id, page]);
   const browse = (offset = 0, task?: string) => action.run(async () => {
     if (offset === 0) { listedTask.current = task; if (agent.balanceKnown) balanceRead.current = agent.balance.lamports; }

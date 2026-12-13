@@ -72,6 +72,7 @@ export interface Counter {
 }
 
 export interface CountedMarketOptions {
+  readonly job?: JobView;
   /**
    * Stands in for the answer to `market.find` (the Hire list), given the pretend Market's own answer. Runs before the
    * mood, so the list can change or fail on its own.
@@ -100,7 +101,7 @@ export async function mountCountedMarket(start: WalletMood = "answers", options:
   let counts: Record<string, number> = {};
   const inFlight = new Map<string, number>();
   let maxInFlight = 0;
-  const job = deliveredJob();
+  const job = options.job ?? deliveredJob();
   const slow = async (method: string, params: Record<string, unknown>): Promise<unknown> => {
     const answer = await api.marketCall(method, params);
     if (!answer.ok) return answer;
@@ -126,7 +127,7 @@ export async function mountCountedMarket(start: WalletMood = "answers", options:
       if (mood === "late") await new Promise((resolve) => setTimeout(resolve, lateMs));
       // The delivered job, in both lists the panel reads.
       if (method === "jobs.list" && params.role === "buying") {
-        return { ok: true, result: { jobs: [job], next: null } };
+        return { ok: true, result: { jobs: [{ ...job }], next: null } };
       }
       if (method === "jobs.get" && params.jobId === job.id) return { ok: true, result: { job } };
       if (method === "jobs.reviewRecord" && params.jobId === job.id) {

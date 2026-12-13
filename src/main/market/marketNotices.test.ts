@@ -351,6 +351,78 @@ describe("reading a backup's header", () => {
   });
 });
 
+it("keeps one inbox refresh behind a slow read and announces the new decision once", async () => {
+  let start!: () => void;
+  const started = new Promise<void>(resolve => { start = resolve; });
+  let finish!: () => void;
+  const blocked = new Promise<void>(resolve => { finish = resolve; });
+  const show = vi.fn();
+  const call = vi.fn();
+  const readInbox = vi.fn(async () => [{
+    id: "action", jobId: "job_2", agentId: "agent", role: "buying" as const,
+    event: "review" as const, title: "Delivery", dueAt: null, stage: "new" as const,
+  }]).mockImplementationOnce(async () => { start(); await blocked; return []; });
+  const notify = createMarketNotifier({ port: { show }, call, readInbox, openMarket: vi.fn(), appFocused: () => false });
+  void notify.catchUp();
+  await started;
+  for (let i = 0; i < 50; i++) {
+    notify({ type: "overview" });
+    notify({ type: "job", jobId: "job_" + i });
+  }
+  const caughtUp = notify.catchUp();
+  expect(readInbox).toHaveBeenCalledTimes(1);
+  finish();
+  await caughtUp;
+  expect(readInbox).toHaveBeenCalledTimes(2);
+  expect(call).not.toHaveBeenCalled();
+  expect(show).toHaveBeenCalledTimes(1);
+  await notify.catchUp();
+  expect(readInbox).toHaveBeenCalledTimes(3);
+  expect(show).toHaveBeenCalledTimes(1);
+  notify.dispose();
+});
+
+it("collapses queued publication and seller checks without losing distinct approvals", async () => {
+  const call = vi.fn(async (): Promise<MarketCallResult> => ({ ok: false, error: { code: "NOT_FOUND", message: "gone" } }));
+  const readInbox = vi.fn(async () => []);
+  const notify = createMarketNotifier({
+    port: { show: vi.fn() }, call, readInbox, openMarket: vi.fn(), appFocused: () => false, awaitingPublication: () => true,
+  });
+  for (let i = 0; i < 20; i++) {
+    notify({ type: "overview" });
+    notify({ type: "job", jobId: "earn_1" });
+    notify({ type: "approval", approvalId: "ap_" + (i % 2) });
+  }
+  await notify.catchUp();
+  expect(call.mock.calls).toEqual([
+    ["overview", {}], ["jobs.list", { role: "working", limit: 50, before: undefined }],
+    ["approvals.get", { approvalId: "ap_0" }], ["approvals.get", { approvalId: "ap_1" }],
+  ]);
+  expect(readInbox).toHaveBeenCalledTimes(1);
+  notify.dispose();
+});
+
+it("retries a failed inbox once and cancels pending reads on disposal", async () => {
+  vi.useFakeTimers();
+  try {
+    const readInbox = vi.fn(async () => []).mockRejectedValueOnce(new Error("offline"));
+    const notify = createMarketNotifier({
+      port: { show: vi.fn() }, call: vi.fn(), readInbox, openMarket: vi.fn(), appFocused: () => false,
+    });
+    await notify.catchUp();
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(readInbox).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(readInbox).toHaveBeenCalledTimes(2);
+    notify({ type: "overview" });
+    const queued = notify.catchUp();
+    notify.dispose();
+    await queued;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(readInbox).toHaveBeenCalledTimes(2);
+  } finally { vi.useRealTimers(); }
+});
+
 it("catches up once per live deadline, schedules the next stage and opens its exact job", async () => {
   vi.useFakeTimers();
   try {

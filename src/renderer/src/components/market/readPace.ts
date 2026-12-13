@@ -30,3 +30,8 @@ export function backoffMs(failures: number): number {
 export function rereadMs(normalMs: number, failures: number): number {
   return Math.max(READ_GAP_MS, normalMs, backoffMs(failures));
 }
+
+/** Skip the 5 s step for a boundary still past in the answer. Wait 10, 20, 40, then 60 s. */
+export function boundaryRetryMs(staleReads: number): number {
+  return Math.min(60_000, rereadMs(0, staleReads + 1));
+}

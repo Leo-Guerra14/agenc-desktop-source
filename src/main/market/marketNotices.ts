@@ -263,7 +263,6 @@ export function createMarketNotifier(deps: MarketNotifierDeps) {
     if (deps.readInbox) {
       // The wallet inbox carries buyer decisions. Look up seller outcomes in
       // the readonly journal; jobs.get can advance a live payment workflow.
-      if (!jobId.startsWith("earn_")) return;
       let before: string | undefined;
       while (!job) {
         const page = await deps.call("jobs.list", {role:"working",limit:50,before});
@@ -318,11 +317,23 @@ export function createMarketNotifier(deps: MarketNotifierDeps) {
   let queue: Promise<void> = Promise.resolve();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let disposed = false;
+  // Read the latest state once per queued key. Remove the key as the read
+  // starts so an event during that read can request one more pass.
+  const pending = new Set<string>();
+  const enqueue = (key: string, read: () => Promise<void>, failed?: () => void) => {
+    if (disposed || pending.has(key)) return queue;
+    pending.add(key);
+    queue = queue.then(async () => {
+      pending.delete(key);
+      if (!disposed) await read();
+    }).catch(() => failed?.());
+    return queue;
+  };
   const catchUp = () => {
     if (disposed || !deps.readInbox || !deps.port) return queue;
-    queue = queue.then(async () => {
-      if (disposed) return;
+    return enqueue("inbox", async () => {
       await loaded;
+      if (disposed) return;
       const rows = await deps.readInbox!();
       if (disposed) return;
       clearTimeout(timer);
@@ -353,25 +364,24 @@ export function createMarketNotifier(deps: MarketNotifierDeps) {
       if (!disposed) for (const show of notifications) show();
       if (!disposed && Number.isFinite(next)) timer = setTimeout(catchUp, Math.min(2_147_483_647, Math.max(1, next - now())));
       timer?.unref?.();
-    }).catch(() => {
+    }, () => {
       clearTimeout(timer);
       if (!disposed) {timer = setTimeout(catchUp, 60_000); timer.unref?.();}
     });
-    return queue;
   };
   const notify = (event: WalletEvent) => {
     if (disposed) return;
     if (event.type === "overview" || event.type === "job") void catchUp();
     if (deps.port === null) return;
     if ((event.type === "overview" || event.type === "approval") && deps.awaitingPublication?.()) {
-      queue = queue.then(async () => {
+      void enqueue("publication", async () => {
         if (deps.awaitingPublication?.()) await deps.call("overview", {});
-      }).catch(() => {});
+      });
     }
-    if (event.type === "job") {
-      queue = queue.then(() => onJob(event.jobId)).catch(() => {});
+    if (event.type === "job" && (!deps.readInbox || event.jobId.startsWith("earn_"))) {
+      void enqueue(`job:${event.jobId}`, () => onJob(event.jobId));
     } else if (event.type === "approval") {
-      queue = queue.then(() => onApproval(event.approvalId)).catch(() => {});
+      void enqueue(`approval:${event.approvalId}`, () => onApproval(event.approvalId));
     }
   };
   return Object.assign(notify, {catchUp, dispose() {disposed = true; clearTimeout(timer);}});
