@@ -7,6 +7,7 @@
  */
 
 import { timelineEnabled } from "../timeline.js";
+import { isInlineApprovalCard, visibleOverlay } from "../typeToComposer.js";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 interface GitPr {
@@ -149,8 +150,23 @@ function CiPopover({
         onClose();
       }
     };
+    // Tab can leave the row without dismissing the popover. Keep focus
+    // where the user moved it. The row handles Escape inside it first.
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      // A viewer above CI needs the browser's native dialog cancellation.
+      const inDialog = event.composedPath().some(node =>
+        node instanceof Element && node.matches('dialog,[role="dialog"]') && !isInlineApprovalCard(node));
+      if (inDialog || visibleOverlay() || document.querySelector(".media-lightbox,.search-overlay")) return;
+      event.preventDefault();
+      onClose();
+    };
     window.addEventListener("mousedown", onDown);
-    return () => window.removeEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
   }, [onClose]);
 
   if (ci === null) return null;
