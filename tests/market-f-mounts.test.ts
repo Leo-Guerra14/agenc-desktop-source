@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { JobTerms } from "../src/vendor/agenc-wallet/types";
 import type { ChildHireView } from "../src/vendor/agenc-wallet/child-hire";
+import { USDC_MINT } from "../src/vendor/agenc-wallet/format";
 import type { MarketConnectionView } from "../src/shared/outsideAgents";
 import { InquiryTermsRows } from "../src/renderer/src/components/market/InquiryTerms";
 import { ConnectChoices, ConnectionSetting, type MarketConnectionsApi } from "../src/renderer/src/components/market/MarketConnect";
@@ -59,6 +60,15 @@ describe("supplier hire card", () => {
     expect(html).toContain("<h4>Supplier</h4>");
     expect(html).toContain("Current settlement treasury: rotated-treasury");
     expect(html).toContain("to funding-treasury");
+  });
+  it("keeps a USDC parent credit separate from the supplier's SOL spending cap", () => {
+    const parentSellerNet = { mint: USDC_MINT, decimals: 6, units: "23750000", lamports: "23750000", usdCents: null };
+    const html = renderToStaticMarkup(createElement(ChildHireCard, {
+      view: { ...view, parentSellerNet }, decide: async () => {}, refresh: async () => {}, openJob() {},
+    }));
+    expect(html).toContain("Parent seller net</dt><dd>23.75 USDC</dd>");
+    expect(html).not.toContain("0.02375 SOL");
+    expect(html).toContain("Parent spending cap</dt><dd>$0.50 (0.005 SOL)");
   });
 });
 

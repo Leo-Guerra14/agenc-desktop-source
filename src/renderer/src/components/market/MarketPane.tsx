@@ -167,7 +167,7 @@ function Ready({ selection, data, offline, practice, practiceAvailable, chatAgen
       {/* A press or a key in Hire is the person using it: the list goes on keeping current (`HIRE_FOLLOW_MS`). */}
       <div className="market-place" role="tabpanel" id="market-place-hire" aria-labelledby="market-tab-hire" hidden={place !== "hire"}
         onPointerDown={search.attend} onKeyDown={search.attend}>
-        <MarketHire key={data.overview.network + data.overview.main.address} walletScope={data.overview.network + ":" + data.overview.main.address} search={search} agents={data.overview.agents} chatAgentId={chatAgentId} postCost={data.overview.postCost ?? null}
+        <MarketHire key={data.overview.network + data.overview.main.address} walletScope={data.overview.network + ":" + data.overview.main.address} search={search} agents={data.overview.agents} chatAgentId={chatAgentId} usdcEnabled={data.overview.usdcEnabled} postCost={data.overview.postCost ?? null}
           refresh={refresh} onHired={showJob} />
       </div>
       <div className="market-place" role="tabpanel" id="market-place-jobs" aria-labelledby="market-tab-jobs" hidden={place !== "jobs"}>

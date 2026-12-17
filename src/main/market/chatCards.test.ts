@@ -30,6 +30,15 @@ describe("chat cards", () => {
     expect(cards.sessionOf("ap_x")).toBeUndefined();
   });
 
+  it("announces a worker card after a new chat mapping is readable, including a reused quote", () => {
+    const seen: string[] = [];
+    const cards = new ChatCards(id => { seen.push(`${id}:${cards.sessionOf(id)}`); });
+    cards.note("work_1", "oa-claude");
+    cards.note("work_1", "oa-claude");
+    cards.note("work_1", "oa-codex");
+    expect(seen).toEqual(["work_1:oa-claude", "work_1:oa-codex"]);
+  });
+
   it("notes the cards a chat's connection raises, and passes every call through unchanged", async () => {
     const cards = new ChatCards();
     const calls: string[] = [];

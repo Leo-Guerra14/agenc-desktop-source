@@ -1,6 +1,6 @@
 import { appImageBridge } from "./connect/appImageBridge.js";
 import { hermesOwnFrom } from "../market/hostLogin/ownKeys.js";
-import { sellerShellEnv } from "../market/hostLogin/shellEnv.js";
+import { sellerShellEnv, withDshEnvironment } from "../market/hostLogin/shellEnv.js";
 import { resolvePrivateCoreRuntime } from "../privateCoreRuntime.js";
 import { createHash } from "node:crypto";
 import { basename } from "node:path";
@@ -72,7 +72,11 @@ export function createOutsideAgentLauncher(parts: {
   readonly agentsChanged?: () => void;
 }): OutsideAgentLauncher {
   const userDataPath = app.getPath("userData");
-  const detect = (id: HarnessId) => detectHarness(id, spawnPathEnv());
+  // Resolve a shell-only DSH_HOME before a launch or a background check builds its wall.
+  const detect = async (id: HarnessId) => {
+    const [cli] = await Promise.all([detectHarness(id, spawnPathEnv()), sellerShellEnv.ensure()]);
+    return cli;
+  };
   // Hermes Agent's homes of Desktop's own: the model named in the person's Hermes settings, and the provider's key
   // from Desktop's environment or Settings > Providers, as Core gets it.
   void sellerShellEnv.start();
@@ -107,7 +111,7 @@ export function createOutsideAgentLauncher(parts: {
     // The app's own binary as Node: present in every build, no Node needed on the computer.
     bridge: () => ({ command: process.execPath, args: [marketBridgePath()], env: { ELECTRON_RUN_AS_NODE: "1" } }),
     instructions: `${MARKET_TOOL_INSTRUCTIONS} ${HARNESS_NOTE}`,
-    baseEnv: () => spawnPathEnv(),
+    baseEnv: chat => withDshEnvironment(spawnPathEnv(), sellerShellEnv, chat === "dsh"),
     home: homedir(),
     userDataPath,
     walletSocketDir: dirname(marketSocketPath(userDataPath, "mainnet")),
@@ -169,7 +173,7 @@ export function createOutsideChatHost(launcher: OutsideAgentLauncher, signIn: Pi
     // The timeline switch: turns go to the renderer as whole ChatTurn snapshots.
     timeline: process.env.AGENC_DESKTOP_TIMELINE === "1",
     planWindows: agent => launcher.planWindows(agent),
-    ...(signIn !== null ? { signInChanged: harness => signIn.forget(harness) } : {}),
+    ...(signIn !== null ? { signInChanged: harness => signIn.forget(harness), dshLogin: signedIn => signIn.dshLogin(signedIn) } : {}),
     // "Open in Claude Code" / "Open in Codex": the same conversation in the CLI's own screen, in a terminal tab.
     openInCli: async request => {
       const opened = await launcher.openConversation({ harness: request.harness, windowId: request.windowId,

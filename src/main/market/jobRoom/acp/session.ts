@@ -1,3 +1,4 @@
+import { dshMarketBridge } from "./dshJob.js";
 import type { AcpRoomAgent } from "../../../../shared/paidRoomAgents.js";
 import { MAX_DELIVERY_FILE_BYTES } from "../../../../vendor/agenc-wallet/delivery-files.js";
 import { roomPermission } from "../connected/permission.js";
@@ -28,6 +29,8 @@ export function roomAcpSession(
     return { send: { jsonrpc: "2.0", id, method, params } };
   };
   function permission(p: Record<string, unknown>) {
+    // The dsh bridge has no native shell permission path.
+    if (agent === "dsh") return cancelled;
     const tool = p.toolCall;
     if (
       step !== 3 ||
@@ -125,6 +128,19 @@ export function roomAcpSession(
         if (step === 3 && value.method === "session/update" && object(value.params)) {
           const { sessionId: from, update } = value.params;
           if (from !== sessionId || !object(update)) return invalid();
+          if (agent === "dsh" && update.sessionUpdate === "tool_call") {
+            // dsh commits a tool_call before invoking MCP. Its ordinary approval prompt
+            // contains only an ID. Bind the full update to the proxy's exact ticket.
+            const input = update.rawInput;
+            if (update.title !== acpProfiles.dsh.tool || update.kind !== "other" || update.status !== "in_progress" ||
+                typeof update.toolCallId !== "string" || !object(input) || Object.keys(input).length !== 1 ||
+                typeof input.command !== "string") return invalid();
+            const vote = roomPermission("Bash", input, left());
+            if (vote.behavior !== "allow" || !takeCommand(update.toolCallId, input.command, vote.updatedInput.timeout))
+              return invalid();
+            answer = "";
+            commands++;
+          }
           if (update.sessionUpdate === "agent_message_chunk") {
             const content = update.content;
             if (!object(content) || content.type !== "text" || typeof content.text !== "string")
@@ -140,7 +156,7 @@ export function roomAcpSession(
       if (step === 1 && value.result.protocolVersion === 1)
         return call(2, "session/new", {
           cwd: "/work",
-          mcpServers: [],
+          mcpServers: agent === "dsh" ? [dshMarketBridge] : [],
           ...(agent === "grok" && { _meta: { yoloMode: false } }),
         });
       if (

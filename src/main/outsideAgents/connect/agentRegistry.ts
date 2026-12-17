@@ -19,8 +19,8 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { findOnPath } from "../../../shared/commandLaunch.js";
 import { OUTSIDE_AGENT_SCOPE_PREFIX } from "../../../shared/market.js";
-import { CONNECT_AGENT_IDS, type ConnectAgentId } from "../../../shared/outsideAgents.js";
-import { BRIDGE_SERVER_NAME, type BridgeCommand } from "../harnesses.js";
+import { CONNECT_AGENT_IDS, DSH_HARNESS, DSH_MARKET_CHAT, type ConnectAgentId } from "../../../shared/outsideAgents.js";
+import { BRIDGE_SERVER_NAME, dshSystemEnv, type BridgeCommand } from "../harnesses.js";
 
 export { CONNECT_AGENT_IDS, type ConnectAgentId };
 
@@ -234,6 +234,15 @@ export const CONNECT_AGENTS: Readonly<Record<ConnectAgentId, ConnectAgentSpec>> 
     checked: { version: "v0.23.2", sources: ["hermes mcp add --help", "https://hermes-agent.nousresearch.com/docs/reference/cli-commands",
       "https://hermes-agent.nousresearch.com/docs/user-guide/features/mcp"] },
   },
+  // dsh mounts the chat bridge at session/new and session/resume. These previews lack an MCP add/remove command.
+  dsh: {
+    id: DSH_HARNESS.id, label: DSH_HARNESS.label, binaries: [DSH_HARNESS.binary], versionArgs: ["--version"], scope: scopeOf(DSH_HARNESS.id),
+    mcp: { kind: "none", reason: DSH_MARKET_CHAT },
+    configFile: "ACP session only",
+    login: { kind: "own-key", text: "Uses the DeepSeek key you set up in dsh or DEEPSEEK_API_KEY." },
+    chat: { route: DSH_HARNESS.route, how: "dsh acp (ACP over stdio)" },
+    checked: { version: "0.2.2-rc.5, 0.3.0-rc.1 and 0.3.0-rc.2", sources: ["dsh --help", "dsh acp --help", "@deepseek-ai/dsh-acp/README.md"] },
+  },
 };
 
 export function isConnectAgentId(value: unknown): value is ConnectAgentId {
@@ -292,7 +301,7 @@ const execFileAsync = promisify(execFile);
 export async function detectConnectAgent(id: ConnectAgentId, env: NodeJS.ProcessEnv,
   run: (file: string, args: readonly string[]) => Promise<string> = async (file, args) => {
     // Some print their version on stderr (Pi 0.x).
-    const { stdout, stderr } = await execFileAsync(file, [...args], { timeout: 15_000, env });
+    const { stdout, stderr } = await execFileAsync(file, [...args], { timeout: 15_000, env: id === "dsh" ? dshSystemEnv(env) : env });
     return stdout.trim().length > 0 ? stdout : stderr;
   }): Promise<ConnectAgentDetection> {
   const spec = CONNECT_AGENTS[id];

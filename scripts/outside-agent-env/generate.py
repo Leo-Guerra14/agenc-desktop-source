@@ -35,6 +35,7 @@ documented = {
     "grok": section("grok", "A_credentials", "B_config"),
     "opencode": section("opencode", "A_credentials_docs_named", "A_credentials_catalog_models_dev", "B_config_docs", "B_binary_only"),
     "hermes": section("hermes", "A_credentials_llm", "A_aliases_in_descriptions", "B_config_llm", "B_config_agent", "B_terminal", "other_documented_sections"),
+    "dsh": section("dsh", "A_credentials", "B_config"),
     "pi": section("pi", "A_credentials", "B_config"),
     "antigravity": section("agy", "A_credentials", "B_config", "B_binary_only"),
     # Gemini CLI is retired; its authentication docs name these (google-gemini/gemini-cli docs/get-started/authentication.md).
@@ -43,7 +44,7 @@ documented = {
 }
 credentials = (section("claude", "A_credentials") + section("codex", "A_credentials") + section("grok", "A_credentials")
     + section("opencode", "A_credentials_docs_named", "A_credentials_catalog_models_dev") + section("hermes", "A_credentials_llm", "A_aliases_in_descriptions")
-    + section("pi", "A_credentials") + section("agy", "A_credentials"))
+    + section("dsh", "A_credentials") + section("pi", "A_credentials") + section("agy", "A_credentials"))
 all_prefixes = []
 session = (section("claude", "C_sets_documented", "C_sets_binary_only") + section("codex", "C_sets", "C_never_inherited")
     + section("grok", "C_sets_documented", "C_binary_only") + section("opencode", "C_sets") + section("hermes", "C_sets")
@@ -79,7 +80,7 @@ session_prefixes = sorted(set(n[:-1] for n in names(sum([inv[c].get(k, []) if is
 session_prefixes = sorted(set(session_prefixes) | {"CLAUDE_PLUGIN_OPTION_", "HERMES_PROXY_TOKEN_"})
 
 AGENT_PREFIXES = {"claude-code": ["CLAUDE_"], "codex": ["CODEX_"], "grok": ["GROK_", "GROVE_"], "opencode": ["OPENCODE_"], "hermes": ["HERMES_"],
-                  "pi": ["PI_"], "antigravity": ["AGY_", "ANTIGRAVITY_"], "gemini": ["GEMINI_CLI_"],
+                  "dsh": ["DSH_"], "pi": ["PI_"], "antigravity": ["AGY_", "ANTIGRAVITY_"], "gemini": ["GEMINI_CLI_"],
                   # Agents and editors Desktop does not run: their session variables are never an outside agent's own.
                   "cursor": ["CURSOR_"], "vscode": ["VSCODE_"]}
 all_prefixes = [p for ps in AGENT_PREFIXES.values() for p in ps]
@@ -103,7 +104,8 @@ out.append('''/**
  * github.com/openai/codex at rust-v0.167.1), Grok Build 1.0.89 (docs.x.ai/build/settings/reference and the guide it
  * installs in ~/.grok), OpenCode 2.3.2 (opencode.ai/docs, and models.dev's provider list, which it reads keys from),
  * Hermes Agent 0.23.2 (its environment-variables reference), Pi 1.5.2 (its environment-variables and providers docs),
- * Antigravity CLI 1.4.12 (antigravity.google/docs and its binary), and Core's own provider variables. Regenerate it
+ * Antigravity CLI 1.4.12 (antigravity.google/docs and its binary), and Core's own provider variables.
+ * Added dsh 0.2.2-rc.5, 0.3.0-rc.1 and 0.3.0-rc.2 (dsh-base and the provider guide) on 2026-12-15. Regenerate it
  * from those sources when a CLI changes (scripts/outside-agent-env); never add a guessed name by hand.
  */
 ''')

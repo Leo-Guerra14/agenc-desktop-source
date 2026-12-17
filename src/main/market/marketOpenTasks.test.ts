@@ -218,3 +218,17 @@ describe("public mainnet task discovery", () => {
     });
   });
 });
+
+it("reports USDC exactly without requesting a SOL price or mixing the SOL floor", async () => {
+  const { USDC_MINT } = await import("../../vendor/agenc-wallet/format.js");
+  const amount = "9007199254740993";
+  const price = vi.fn(async () => 99);
+  const items = [{ ...task("A"), rewardMint: USDC_MINT, rewardLamports: amount }];
+  const options = { fetch: async () => Response.json({ page: 1, pageSize: 1, total: 1, items }) };
+  const page = await listOpenTasks("mainnet", price, {}, options);
+  expect(page).toMatchObject({ ok: true, tasks: [
+    { reward_usdc: "9007199254.740993 USDC", reward_mint: USDC_MINT, reward_base_units: amount, reward_sol: null, reward_usd: null },
+  ] });
+  expect(await listOpenTasks("mainnet", price, { min_reward_sol: 0.1 }, options)).toMatchObject({ ok: true, tasks: [] });
+  expect(price).not.toHaveBeenCalled();
+});

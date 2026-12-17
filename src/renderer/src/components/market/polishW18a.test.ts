@@ -31,7 +31,7 @@ describe("rt17-a 3: the shortfall note says the figure its transfer quote shows"
     const short = { jobs: 1, needs: money("11936880", 119.3688), add: "$1.20" };
     expect(shortOfMoneyWords("My assistant", short)).toContain("My assistant needs $1.19 more to take it.");
     renderToStaticMarkup(createElement(ShortOfMoneyNote, { agent: { id: "a1", name: "My assistant" } as AgentView, short, refresh: () => {} }));
-    expect(asked).toEqual([{ kind: "fund", agentId: "a1", amount: { lamports: "11936880" } }]);
+    expect(asked).toEqual([{ kind: "fund", asset: "SOL", agentId: "a1", amount: { lamports: "11936880" } }]);
   });
   it("keeps the wallet's words when there is no rate", () => {
     expect(shortOfMoneyWords("My assistant", { jobs: 2, needs: money("9100000", null), add: "0.0091 SOL" })).toContain("needs 0.0091 SOL more");

@@ -5,7 +5,7 @@
  */
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import * as AgentPicker from "../src/renderer/src/components/AgentPicker.js";
 import { agentRow } from "../src/renderer/src/components/AgentPicker.js";
@@ -31,13 +31,35 @@ describe("an agent that cannot start here", () => {
   });
 });
 
-describe("Hermes Agent's own screen", () => {
-  it("is not offered: a chat's Hermes home and gateway are Desktop's, and its screen would run in the person's own", async () => {
+describe("DeepSeek Harness", () => {
+  it("can be picked when installed and has no separate key or setup form", async () => {
+    const { CustomAgentSettings } = await import("../src/renderer/src/components/CustomAgentSettings.js");
+    const agent: OutsideAgentView = { id: "dsh", label: "DeepSeek Harness", installed: true, version: "0.2.2-rc.5" };
+    expect(agentRow(agent, "agenc", {})).toEqual({ blocked: false });
+    expect(renderToStaticMarkup(createElement(AgentPicker.AgentItemName, { name: agent.label }))).toContain(">DeepSeek Harness<");
+    const state = vi.spyOn(AgentPicker, "useOutsideAgents");
+    try {
+      state.mockReturnValue({ enabled: true, agents: [agent] });
+      const html = renderToStaticMarkup(createElement(CustomAgentSettings));
+      expect(html).toContain("DeepSeek Harness");
+      expect(html).toContain("It uses your dsh login.");
+      expect(html).not.toMatch(/password|API key|Sign in|token/i);
+      const missing = { ...agent, installed: false };
+      expect(agentRow(missing, "agenc", {}).blocked).toBe(true);
+      state.mockReturnValue({ enabled: true, agents: [missing] });
+      expect(renderToStaticMarkup(createElement(CustomAgentSettings))).toContain("Install @deepseek-ai/dsh");
+    } finally { state.mockRestore(); }
+  });
+});
+
+describe("opening a conversation in the agent's own screen", () => {
+  it("leaves out Hermes Agent and DeepSeek Harness, which cannot open this chat in a terminal", async () => {
     const { OpenInCliButton } = await import("../src/renderer/src/components/OutsideChatControls.js");
     const state = { hasConversation: true } as unknown as import("../src/shared/outsideAgents.js").OutsideChatState;
     const button = (harness: import("../src/shared/outsideAgents.js").OutsideAgentId) =>
       renderToStaticMarkup(createElement(OpenInCliButton, { sessionId: "oa-1", harness, state, running: false }));
     expect(button("hermes")).toBe("");
+    expect(button("dsh")).toBe("");
     expect(button("grok")).toContain("Open in Grok Build");
   });
 });

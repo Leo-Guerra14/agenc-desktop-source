@@ -7,7 +7,7 @@ it.each(["deepseek-flash", "deepseek-v4-flash", "deepseek-v4-flash-vision-exp", 
   expect(clampEffortToModel(model, null, "deepseek")).toBe("high");
   expect(clampEffortToModel(model, "max", "deepseek")).toBeNull();
   expect(effortLevelsFor(model, "openrouter")).toEqual([]);
-  expect(catalogLabel(model, "deepseek")).toBe(model === "deepseek-v4-pro" ? "DeepSeek V4 Pro" : "DeepSeek V4.1 Flash");
+  expect(catalogLabel(model, "deepseek")).toBe(model === "deepseek-v4-pro" ? "DeepSeek V4 Pro" : "DeepSeek V4.1 Flash-1214");
   expect(catalogContextWindow(model, "deepseek")).toBe(1_048_576);
   expect(catalogVision(model, "deepseek")).toBe(model !== "deepseek-v4-pro");
 });
@@ -33,9 +33,25 @@ it("still clamps an unlisted effort down on routes whose default is not DeepSeek
 it("offers the canonical V4.1 API id once while retaining V4 Pro", () => {
   const models = modelsForProvider("deepseek");
   expect(models.map(row => row.model)).toEqual(["deepseek-flash", "deepseek-v4-pro"]);
-  expect(models[0]).toMatchObject({ label: "DeepSeek V4.1 Flash", contextWindow: 1_048_576, maxOutputTokens: 64_000, maxOutputTokensUpperLimit: 393_216 });
+  expect(models[0]).toMatchObject({ label: "DeepSeek V4.1 Flash-1214", contextWindow: 1_048_576, maxOutputTokens: 64_000, maxOutputTokensUpperLimit: 393_216 });
 });
 
 it("lists nothing under the AgenC account's provider, which Desktop no longer offers", () => {
   expect(modelsForProvider("agenc")).toEqual([]);
+});
+
+it("shows native limits and both rates, including saved Flash IDs, and respects hidden costs", async () => {
+  const { createElement } = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { DeepSeekLimits } = await import("../src/renderer/src/components/DeepSeekLimits.js");
+  const render = (model: string, showCost = true) => renderToStaticMarkup(createElement(DeepSeekLimits, { model, showCost }));
+  const flash = render("deepseek-flash");
+  expect(render("deepseek-v4-flash")).toBe(flash);
+  expect(render("deepseek-v4-flash-vision-exp")).toBe(flash);
+  for (const text of ["393,216", "64,000", "$0.30", "$0.006", "$1.20", "$0.15", "$0.003", "$0.60", "01:00", "06:00", "cost half"]) {
+    expect(flash).toContain(text);
+  }
+  for (const text of ["$1.32", "$0.044", "$3.96", "$0.66", "$0.022", "$1.98"]) expect(render("deepseek-v4-pro")).toContain(text);
+  expect(render("deepseek-flash", false)).not.toContain("$");
+  expect(render("deepseek/deepseek-v4.1-flash")).toBe("");
 });

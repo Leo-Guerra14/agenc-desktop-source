@@ -33,7 +33,7 @@ async function coreTools(): Promise<Map<string, string>> {
 }
 
 const OFFLINE = JSON.parse(readFileSync(new URL("../src/main/outsideAgents/market-tools.json", import.meta.url), "utf8")) as {
-  instructions: string; tools: Array<{ name: string; description?: string }>;
+  instructions: string; tools: Array<{ name: string; description?: string; inputSchema: unknown }>;
 };
 
 /** Every text an agent reads about the market, per audience. */
@@ -53,6 +53,22 @@ async function guidance(names: readonly string[]): Promise<Array<{ who: string; 
   }
   return out;
 }
+
+it("points Core and outside agents to a one-worker USDC post and ships the matching schema", async () => {
+  for (const { who, pointer, tools } of await audiences()) {
+    expect(pointer, who).toMatch(/market_post.*USDC/);
+    const description = tools.get("market_post");
+    for (const term of ["USDC", "reward_usdc", "decimal string", "one worker", "reward_usd in dollars"]) {
+      expect(description, who).toContain(term);
+    }
+    expect(description, who).toMatch(/contests use SOL only/i);
+  }
+  const post = OFFLINE.tools.find(tool => tool.name === "market_post");
+  expect(post?.inputSchema).toMatchObject({
+    required: ["request"],
+    properties: { currency: { enum: ["SOL", "USDC"] }, reward_usdc: { type: "string" }, reward_usd: { type: "number" } },
+  });
+});
 
 describe("taking paid work goes to market_work, never to a made-up service (rt13-a bug 1)", () => {
   it("routes take paid work to market_work setup in the instructions and in market_work", async () => {

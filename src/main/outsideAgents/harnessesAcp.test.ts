@@ -1,19 +1,25 @@
 /** The ACP agents' launch entries: their ACP mode, the bridge in session/new, their own screen, their own folders. */
 import { describe, expect, it } from "vitest";
-import { acpMcpServers, buildHarnessLaunch, chatArgs, HARNESSES, isAcpHarness, isHarnessId, resumeArgs, type HarnessId } from "./harnesses.js";
+import { acpMcpServers, buildHarnessLaunch, chatArgs, dshSystemEnv, HARNESSES, isAcpHarness, isHarnessId, resumeArgs, type HarnessId } from "./harnesses.js";
 import { deniedPaths } from "./confinement.js";
 import { CONNECT_AGENTS } from "./connect/agentRegistry.js";
 
-const ACP = ["grok", "antigravity", "gemini", "opencode", "hermes"] as const;
+const ACP = ["grok", "antigravity", "gemini", "opencode", "hermes", "dsh"] as const;
 
 describe("ACP agents in the chat", () => {
+  it("does not give a version probe any provider or plugin credentials", () => {
+    expect(dshSystemEnv({ HOME: "/h", PATH: "/bin", DEEPSEEK_API_KEY: "test", DSH_HOME: "/d",
+      OPENAI_API_KEY: "other", CUSTOM_TOKEN: "private" })).toEqual({ HOME: "/h", PATH: "/bin" });
+  });
+
   it("start each agent's own ACP mode, as its help and the registry say", () => {
     expect(ACP.map(id => [id, chatArgs(id)])).toEqual([
-      ["grok", ["agent", "--no-leader", "stdio"]], ["antigravity", ["acp"]], ["gemini", ["--acp"]], ["opencode", ["acp"]], ["hermes", ["acp"]],
+      ["grok", ["agent", "--no-leader", "stdio"]], ["antigravity", ["acp"]], ["gemini", ["--acp"]], ["opencode", ["acp"]], ["hermes", ["acp"]], ["dsh", ["acp"]],
     ]);
     for (const id of ACP) {
       expect(isAcpHarness(id)).toBe(true);
       const registry = CONNECT_AGENTS[id];
+      expect(registry.scope).toBe(HARNESSES[id].scope);
       expect(registry.chat.route).toBe("acp");
       expect(registry.chat.how).toContain(`${HARNESSES[id].binary} ${chatArgs(id).join(" ")}`);
     }
@@ -39,7 +45,7 @@ describe("ACP agents in the chat", () => {
     expect(Object.values(HARNESSES).filter(spec => spec.acpYoloMode === true).map(spec => spec.id)).toEqual(["grok"]);
     expect(Object.values(HARNESSES).filter(spec => spec.acpBypassArgs !== undefined).map(spec => spec.id)).toEqual(["antigravity"]);
     // The others document no such option for their ACP mode: Bypass adds nothing, never a guessed flag.
-    expect(["opencode", "hermes"].map(id => chatArgs(id as HarnessId, { permissionMode: "bypassPermissions" }))).toEqual([["acp"], ["acp"]]);
+    expect(["opencode", "hermes", "dsh"].map(id => chatArgs(id as HarnessId, { permissionMode: "bypassPermissions" }))).toEqual([["acp"], ["acp"], ["acp"]]);
     expect(chatArgs("gemini", { permissionMode: "bypassPermissions", version: "0.68.0" })).toEqual(["--acp"]);
     expect(chatArgs("pi", { permissionMode: "bypassPermissions" })).toEqual(["--mode", "rpc", "--no-approve"]);
   });
@@ -74,7 +80,7 @@ describe("ACP agents in the chat", () => {
   it("open a saved conversation in the agent's own screen with its own resume option; odd ids refused", () => {
     expect(ACP.map(id => resumeArgs(id, { agentSessionId: "ses_e1608add4ffeZvb8" }))).toEqual([
       ["--resume", "ses_e1608add4ffeZvb8"], ["--conversation", "ses_e1608add4ffeZvb8"], ["--resume", "ses_e1608add4ffeZvb8"],
-      ["--session", "ses_e1608add4ffeZvb8"], ["--resume", "ses_e1608add4ffeZvb8"],
+      ["--session", "ses_e1608add4ffeZvb8"], ["--resume", "ses_e1608add4ffeZvb8"], [],
     ]);
     expect(() => resumeArgs("grok", { agentSessionId: "--yolo" })).toThrow();
     expect(() => resumeArgs("opencode", { agentSessionId: "a b" })).toThrow();
@@ -85,6 +91,9 @@ describe("ACP agents in the chat", () => {
       walletSocketDir: "/tmp/w", configDir: "/tmp/cfg", uid: 1000 });
     const claude = deniedPaths(plan("claude-code"));
     expect(claude).toEqual(expect.arrayContaining(["/h/.grok", "/h/.gemini", "/h/.hermes", "/h/.config/opencode", "/h/.codex"]));
+    expect(claude).toContain("/h/.dsh");
+    expect(deniedPaths(plan("dsh"))).not.toContain("/h/.dsh");
+    expect(deniedPaths(plan("dsh"))).toContain("/h/.claude");
     const gemini = deniedPaths(plan("gemini"));
     expect(gemini).not.toContain("/h/.gemini");
     expect(gemini).toEqual(expect.arrayContaining(["/h/.claude", "/h/.grok"]));

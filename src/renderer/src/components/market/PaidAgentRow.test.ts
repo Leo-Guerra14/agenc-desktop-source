@@ -228,3 +228,20 @@ describe("a refused own login in Settings > Market (0.1.25: the sign-in from her
     expect(PLAN_CALL_LINE).toBe("Each call needs at least $0.05 of model allowance.");
   });
 });
+
+it("offers the dsh room and its existing login without a second sign-in", () => {
+  const row = (installed: boolean, unavailable?: string) => renderToStaticMarkup(createElement(PaidAgentRow, {
+    state: { choice: "dsh", available: false,
+      profiles: [{ id: "dsh", saved: false, firstCallCents: 16, ...(unavailable ? { unavailable } : { own: "Uses your dsh login." }) }],
+      images: [{ id: "dsh", name: "DeepSeek Harness", group: "dsh", installed, bytes: 146255872, have: 0 }] },
+    onSaved: () => {},
+  }));
+  expect(row(false)).toContain("DeepSeek Harness room");
+  expect(row(false)).toContain("Download room (139 MB)");
+  expect(row(false)).toContain("Paid jobs use your dsh login on this computer.");
+  expect(row(true)).toContain("Uses your dsh login.");
+  expect(row(true)).toContain("$0.16");
+  const missing = row(true, "Check dsh.");
+  expect(missing).toContain("Check dsh.");
+  for (const html of [row(true), missing]) expect(html).not.toMatch(/password|Replace login|Save login|Check again/);
+});

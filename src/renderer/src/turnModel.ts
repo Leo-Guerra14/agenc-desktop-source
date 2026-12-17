@@ -8,6 +8,7 @@
  * are the same objects (createTurnModelCache).
  */
 
+import { deepSeekTurnEstimate } from "./sessionUsage.js";
 import { failedStep } from "./marketExpectedNo.js";
 import { isTurnInterruption, type ToolItem, type TranscriptItem } from "./sessionProjection.js";
 import { extractPatchInput, parseApplyPatch } from "./components/DiffView.js";
@@ -29,19 +30,7 @@ import {
 
 export type TurnEnd = import("../../shared/chatTurn.js").TurnEnd;
 
-export interface TurnUsage {
-  readonly input?: number;
-  readonly output?: number;
-  readonly cached?: number;
-  readonly reasoning?: number;
-  readonly costUsd?: number;
-  /** The turn ran on a plan sign-in: no dollars were billed. */
-  readonly planCall?: boolean;
-  /** Where the token numbers came from. */
-  readonly mark: "reported" | "estimated" | "missing";
-  /** Where the cost came from, when there is one. Always a difference today. */
-  readonly costMark?: "reported" | "estimated";
-}
+export type TurnUsage = import("../../shared/chatTurn.js").TurnUsage;
 
 export type StepKind = "command" | "read" | "edit" | "write" | "search" | "fetch" | "agent" | "market" | "other";
 
@@ -698,29 +687,63 @@ function positive(value: number): boolean {
  * difference of the session's cumulative usage at this turn's end and the
  * previous one. "missing": nobody knows; the chat says so, never 0.
  */
+function turnPrice(peakUsd: number, native: boolean, billed: number | undefined, estimated: boolean) {
+  const estimate = native ? deepSeekTurnEstimate(billed, 0, peakUsd) : undefined;
+  return {
+    costUsd: estimate ?? peakUsd,
+    costMark: estimated || estimate !== undefined ? "estimated" as const : "reported" as const,
+    ...(native ? { deepSeekPrice: { peakUsd, ...(estimate !== undefined ? { billedEstimateUsd: estimate } : {}) } } : {}),
+  };
+}
+
 export function turnUsageOf(
   extra: TurnExtra | undefined,
   result: Extract<TranscriptItem, { kind: "turn-result" }> | undefined,
   recorded?: TurnUsageReport,
 ): TurnUsage {
   const kept = result?.usage;
+  const savedUsage = result?.timeline?.usage;
+  const stale = savedUsage?.deepSeekPrice && kept && (savedUsage.input !== kept.inputTokens ||
+    savedUsage.output !== kept.outputTokens || (kept.planCalls ?? 0) > 0 ||
+    (kept.costKnown && Math.abs(kept.costUsd - savedUsage.deepSeekPrice.peakUsd) >= 1e-9));
+  const saved = stale ? undefined : savedUsage;
+  const liveProvider = extra?.calls?.provider;
+  const nativeKept = kept?.deepSeekNative === true || kept?.deepSeekBilledEstimateUsd !== undefined;
+  const native = liveProvider !== undefined ? liveProvider === "deepseek" : nativeKept;
+  function reportUsage(report: TurnUsageReport | undefined): TurnUsage | null {
+    if (!report) return null;
+    // A saved price belongs to this report only if its counters and peak agree.
+    const matches = (input?: number, output?: number, peak?: number) =>
+      input !== undefined && output !== undefined && input === report.input && output === report.output &&
+      peak !== undefined && report.costUsd !== undefined && Math.abs(peak - report.costUsd) < 1e-9;
+    const timeline = saved?.deepSeekPrice && !saved.planCall && matches(saved.input, saved.output, saved.deepSeekPrice.peakUsd)
+      ? saved.deepSeekPrice : undefined;
+    const local = nativeKept && kept?.costKnown && !kept.planCalls && matches(kept.inputTokens, kept.outputTokens, kept.costUsd)
+      ? kept : undefined;
+    const useNative = liveProvider !== undefined ? native : timeline !== undefined || local !== undefined;
+    return coreUsageOf(report, useNative, timeline?.billedEstimateUsd ?? local?.deepSeekBilledEstimateUsd);
+  }
   function withKnownCost(usage: TurnUsage): TurnUsage {
     if (usage.costUsd !== undefined || usage.planCall || !kept?.costKnown || (kept.planCalls ?? 0) > 0 ||
         usage.input !== kept.inputTokens || usage.output !== kept.outputTokens) return usage;
-    return { ...usage, costUsd: kept.costUsd, costMark: "estimated" };
+    return { ...usage, ...turnPrice(kept.costUsd, native, kept.deepSeekBilledEstimateUsd, true) };
   }
   // A reopened turn: what Core recorded when it ended (schema 3's turns[].usage).
-  const reopened = coreUsageOf(recorded);
+  const reopened = reportUsage(recorded);
   if (reopened !== null) return withKnownCost(reopened);
   // Core's own count for the turn (turn.usage.v1) comes first. A resumed
   // turn's empty report says nothing, so the older ways still apply to it.
-  if (result?.timeline) return result.timeline.usage;
-  const core = coreUsageOf(extra?.coreUsage);
+  if (saved && !(saved.deepSeekPrice && liveProvider !== undefined && !native)) return saved;
+  const core = reportUsage(extra?.coreUsage);
   if (core !== null) return withKnownCost(core);
   const delta = cumulativeDelta(extra?.cumulative, extra?.previous);
   const planCall = delta?.planCall ?? planHint(extra?.cumulative, extra?.previous);
+  const matchingNative = liveProvider !== undefined ? native : native && kept?.inputTokens === delta?.input &&
+    kept?.outputTokens === delta?.output && kept?.costKnown && delta?.costUsd !== undefined &&
+    Math.abs(kept.costUsd - delta.costUsd) < 1e-9;
   const cost = delta !== null && delta.costUsd !== undefined && planCall !== true
-    ? { costUsd: delta.costUsd, costMark: "estimated" as const }
+    ? turnPrice(delta.costUsd, matchingNative === true, deepSeekTurnEstimate(
+        extra?.cumulative?.deepSeekBilledEstimateUsd, extra?.previous?.deepSeekBilledEstimateUsd, delta.costUsd), true)
     : {};
   const plan = planCall === true ? { planCall: true } : {};
   if (extra?.calls !== undefined && extra.calls.count > 0) {
@@ -743,15 +766,15 @@ export function turnUsageOf(
     return {
       input: kept.inputTokens,
       output: kept.outputTokens,
-      ...(kept.costKnown === true ? { costUsd: kept.costUsd, costMark: "estimated" as const } : {}),
+      ...((kept.planCalls ?? 0) > 0 ? { planCall: true } :
+        kept.costKnown ? turnPrice(kept.costUsd, native, kept.deepSeekBilledEstimateUsd, true) : {}),
       mark: "estimated",
     };
   }
   return { ...plan, mark: "missing" };
 }
 
-function coreUsageOf(usage: TurnUsageReport | undefined): TurnUsage | null {
-  if (usage === undefined) return null;
+function coreUsageOf(usage: TurnUsageReport, native: boolean, savedBill?: number): TurnUsage | null {
   const tokens = (["input", "output", "cached", "reasoning"] as const).filter((key) => usage[key] !== undefined);
   const planCall = usage.planCalls !== undefined && usage.planCalls > 0;
   if (tokens.length === 0 && usage.costUsd === undefined && !planCall) return null;
@@ -761,7 +784,8 @@ function coreUsageOf(usage: TurnUsageReport | undefined): TurnUsage | null {
     ...(usage.cached !== undefined && usage.cached > 0 ? { cached: usage.cached } : {}),
     ...(usage.reasoning !== undefined && usage.reasoning > 0 ? { reasoning: usage.reasoning } : {}),
     // A plan sign-in call bills no dollars; its zero is not a price.
-    ...(usage.costUsd !== undefined && !planCall ? { costUsd: usage.costUsd, costMark: "reported" as const } : {}),
+    ...(usage.costUsd !== undefined && !planCall
+      ? turnPrice(usage.costUsd, native, usage.billedEstimateUsd ?? savedBill, false) : {}),
     ...(planCall ? { planCall: true } : {}),
     mark: "reported",
   };
@@ -783,10 +807,11 @@ function cumulativeDelta(
   // A reset or another counter scope: the difference means nothing.
   if (!positive(input) || !positive(output) || input + output === 0) return null;
   const costKnown = now.costKnown === true && before.costKnown === true && now.costUsd >= before.costUsd;
+  const peak = now.costUsd - before.costUsd;
   return {
     input,
     output,
-    ...(costKnown ? { costUsd: now.costUsd - before.costUsd } : {}),
+    ...(costKnown ? { costUsd: peak } : {}),
     ...(now.planCalls !== undefined ? { planCall: now.planCalls > (before.planCalls ?? 0) } : {}),
   };
 }

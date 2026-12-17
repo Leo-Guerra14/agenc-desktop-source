@@ -17,6 +17,7 @@ let peer;
 const deadline = setTimeout(() => { peer?.kill(); app.exit(1); }, 90000);
 app.whenReady().then(async () => {
   buildSync({ entryPoints: [join(fixture, "view.tsx")], bundle: true, platform: "browser", jsx: "automatic",
+    loader: { ".svg": "file", ".png": "file", ".woff2": "file" },
     define: { "process.env.NODE_ENV": '"production"' }, outfile: join(dir, "view.js") });
   writeFileSync(join(dir, "index.html"), '<meta charset=utf-8><meta http-equiv="Content-Security-Policy" content="default-src \'self\'"><div id="root"></div><script src="./view.js"></script>');
   peer = fork(join(fixture, "peer.mjs"), [], { execPath: process.env.AGENC_TEST_NODE || "node",
@@ -24,11 +25,14 @@ app.whenReady().then(async () => {
   const [ready] = await Promise.race([once(peer, "message"), once(peer, "exit").then(() => { throw Error("Wallet fixture exited"); })]);
   assert.ok(ready.ready);
   let seq = 0;
+  let signed, latest;
   ipcMain.handle("money-fixture", (_e, action, ...args) => new Promise((ok, fail) => {
     const id = ++seq;
     const receive = msg => {
       if (msg.id !== id) return;
       peer.off("message", receive);
+      if (action === "confirm") signed = msg.state?.outcome?.signature;
+      if (action === "retire") latest = msg.state?.history?.rows[0]?.signature;
       msg.error ? fail(Error(msg.error)) : ok(msg.state);
     };
     peer.on("message", receive);
@@ -41,17 +45,39 @@ app.whenReady().then(async () => {
     const wait = async test => { for (let i=0;i<250;i++) { const v=test(); if(v)return v; await new Promise(r=>setTimeout(r,40)); } throw Error(document.body.innerText); };
     const section = name => document.querySelector('[aria-label="'+name+'"]');
     const button = name => Array.from(document.querySelectorAll("button")).find(b=>b.textContent.includes(name));
+    const details = root => {
+      const box = root.querySelector("details");
+      const summary = box.querySelector("summary");
+      if (summary.innerText !== "Details") throw Error("Missing Details");
+      if (!box.open) summary.click();
+      if (!box.open) throw Error("Details did not open");
+      return box;
+    };
+    const receipt = root => {
+      const lines = [...details(root).querySelectorAll("p,button")].map(e=>e.innerText).filter(t=>t.startsWith("Receipt "));
+      const id = lines[0]?.match(/^Receipt (\\S+)$/)?.[1];
+      if (lines.length !== 1 || !id) throw Error("Expected one nonempty receipt");
+      return id;
+    };
+    const pendingText = "Transfer sent, waiting for the network.";
+    const status = root => root.querySelector('[role="status"]')?.innerText;
     const transfer = await wait(()=>section("Transfer quote"));
-    if (!transfer.innerText.includes("0.999995 SOL") || !transfer.innerText.includes("0.000005 SOL")) throw Error(transfer.innerText);
+    const amounts = [...details(transfer).querySelectorAll("p")].map(p=>p.innerText);
+    for (const line of ["Recipient receives 0.999995 SOL", "Network fee 0.000005 SOL", "Maximum debit 1 SOL"]) {
+      if (!amounts.includes(line)) throw Error("Expected " + line + " in " + amounts);
+    }
     button("Confirm transfer").click();
-    const pending = await wait(()=>transfer.innerText.match(/Transfer pending\\. Receipt (\\S+)/)?.[1]);
+    await wait(()=>status(transfer) === pendingText);
+    const pending = receipt(transfer);
     button("Reconnect wallet").click();
     const reopened = await wait(()=>section("Pending transfers"));
-    if (!reopened.innerText.includes(pending)) throw Error("The reopened panel lost the original receipt");
+    if (status(reopened) !== pendingText || receipt(reopened) !== pending) throw Error("The reopened panel lost the pending receipt");
     button("Check status").click();
     await wait(()=>reopened.innerText.includes("Last checked") && !button("Check status").disabled);
+    if (status(reopened) !== pendingText || receipt(reopened) !== pending) throw Error("Checking status changed the pending receipt");
     button("Retry signed transfer").click();
-    const confirmed = await wait(()=>reopened.innerText.match(/Transfer confirmed\\. Receipt (\\S+)/)?.[1]);
+    await wait(()=>status(reopened)?.startsWith("Transfer confirmed. "));
+    const confirmed = receipt(reopened);
     const text = document.querySelector("textarea");
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value").set.call(text,"Delivered the requested poem.");
     text.dispatchEvent(new Event("input",{bubbles:true}));
@@ -71,11 +97,16 @@ app.whenReady().then(async () => {
     await wait(()=>button("Latest transactions") && history.querySelector("li button").textContent !== first);
     button("Latest transactions").click();
     await wait(()=>history.querySelector("li button").textContent === first);
-    button("Receipt ").click();
-    await wait(()=>document.querySelector("output").textContent);
-    return { pending, confirmed };
+    const entry = history.querySelector("li");
+    const selected = receipt(entry);
+    entry.querySelector("details button").click();
+    const opened = await wait(()=>document.querySelector("output").textContent);
+    return { pending, confirmed, selected, opened };
   })()`);
-  assert.equal(result.pending, result.confirmed);
+  assert.equal(result.pending, signed);
+  assert.equal(result.confirmed, signed);
+  assert.equal(result.selected, latest);
+  assert.equal(result.opened, result.selected);
   console.log("Passed exact all, pending receipt, restart confirmation, creator review, settlement reputation, listing rating, stake credit and history receipt.");
   peer.disconnect();
   clearTimeout(deadline);

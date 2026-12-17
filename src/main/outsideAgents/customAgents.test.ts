@@ -43,6 +43,11 @@ describe("registered ACP commands", () => {
     expect(newerThanTested("codex", "codex-cli 0.170.0")).toEqual({ newerThanTested: "0.169.0" });
     expect(newerThanTested("codex", "codex-cli 0.169.0")).toEqual({});
     expect(newerThanTested("codex", "0.99.9")).toEqual({});
+    expect(newerThanTested("dsh", "0.3.0-rc.2")).toEqual({});
+    expect(newerThanTested("dsh", "dsh 0.2.2-rc.5")).toEqual({});
+    expect(newerThanTested("dsh", "0.3.0-rc.3")).toEqual({ newerThanTested: "0.3.0-rc.2" });
+    expect(newerThanTested("dsh", "0.3.0")).toEqual({ newerThanTested: "0.3.0-rc.2" });
+    expect(newerThanTested("dsh", "0.3.1")).toEqual({ newerThanTested: "0.3.0-rc.2" });
     expect(newerThanTested("codex", null)).toEqual({});
     expect(newerThanTested(id, "2.0.0")).toEqual({});
   });

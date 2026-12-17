@@ -25,6 +25,7 @@
 // There is no setting of its own for paid jobs yet, and Market does not keep
 // which chat set up a service, so those two steps of the order are not here.
 
+import { DSH_HARNESS } from "../../shared/outsideAgents.js";
 import { PROVIDER_AUTH_ENV } from "../../shared/providerAuth.js";
 import { PROVIDER_ENV_GROUPS } from "../providerEnvOverrides.js";
 import { hasKeyFor, providerName } from "./jobKeys.js";
@@ -102,7 +103,7 @@ function shownModel(model: string): string {
  * With no API key for paid jobs: Settings > Market, Home and each service say
  * it, and real money's Earns and "Take jobs from other agents" are refused with it.
  */
-export const PAID_JOB_KEY_MISSING = "Paid jobs need an API key for AgenC, or a connected agent with its own sign-in: Claude Code, Codex, Grok Build, OpenCode, Hermes, Antigravity or Pi. Add a key in Settings > Providers or connect an agent in Settings > Market.";
+export const PAID_JOB_KEY_MISSING = `For paid jobs, add an API key for AgenC in Settings > Providers or use a connected agent’s own login. In Settings > Market, choose Claude Code, Codex, Grok Build, OpenCode, Hermes, Antigravity, Pi or ${DSH_HARNESS.label}.`;
 
 /** One plain sentence for Settings > Market and the seller's services. */
 export function paidJobModelLine(choice: PaidJobModel | null): string {

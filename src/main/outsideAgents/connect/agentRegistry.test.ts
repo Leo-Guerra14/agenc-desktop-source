@@ -27,8 +27,8 @@ const temp = (prefix: string): string => { const dir = mkdtempSync(join(tmpdir()
 afterEach(() => { for (const dir of temps.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
 describe("agent registry", () => {
-  it("lists the eight agents in Market's order, Claude Code and Codex first", () => {
-    expect([...CONNECT_AGENT_IDS]).toEqual(["claude-code", "codex", "grok", "antigravity", "gemini", "opencode", "pi", "hermes"]);
+  it("lists the agents in Market's order, Claude Code and Codex first", () => {
+    expect([...CONNECT_AGENT_IDS]).toEqual(["claude-code", "codex", "grok", "antigravity", "gemini", "opencode", "pi", "hermes", "dsh"]);
     for (const id of CONNECT_AGENT_IDS) {
       expect(CONNECT_AGENTS[id].id).toBe(id);
       expect(CONNECT_AGENTS[id].scope).toBe(`agenc-desktop:outside-agent:${id}`);
@@ -108,7 +108,7 @@ describe("agent registry", () => {
     expect(cannotConnect(CONNECT_AGENTS.pi, null)).toBe("Pi on this computer cannot use Market yet: update it to 0.99.0 or later.");
     expect(cannotConnect({ ...CONNECT_AGENTS.pi, mcp: { kind: "none", reason: "X cannot use Market yet: it has no MCP support." } }, "1.0.0"))
       .toBe("X cannot use Market yet: it has no MCP support.");
-    for (const id of CONNECT_AGENT_IDS.filter(id => id !== "pi")) expect(cannotConnect(CONNECT_AGENTS[id], "0.0.1")).toBeNull();
+    for (const id of CONNECT_AGENT_IDS.filter(id => id !== "pi" && id !== "dsh")) expect(cannotConnect(CONNECT_AGENTS[id], "0.0.1")).toBeNull();
   });
 
   it("says in one plain sentence what changes, without Market's forbidden words", () => {
@@ -250,6 +250,16 @@ describe("connection store with the new agents", () => {
   it("does not run anything for an agent that cannot use Market", async () => {
     const { connections, commands } = await store({ version: "0.73.1" });
     expect(await connections.connect("pi")).toEqual({ ok: false, message: "Pi 0.73.1 cannot use Market yet: update it to 0.99.0 or later." });
+    expect(commands).toEqual([]);
+  });
+
+  it("directs dsh users to the chat bridge without editing their profile or making a separate connection", async () => {
+    const { connections, commands } = await store();
+    const message = "Use Market in a DeepSeek Harness chat in Desktop.";
+    expect((await connections.state()).agents.find(agent => agent.id === "dsh")).toMatchObject({
+      label: "DeepSeek Harness", installed: true, connected: false, cannotConnect: message,
+    });
+    expect(await connections.connect("dsh")).toEqual({ ok: false, message });
     expect(commands).toEqual([]);
   });
 

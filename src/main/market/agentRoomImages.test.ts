@@ -313,7 +313,7 @@ it("keeps one download for all logins that share a room and protects the active 
   expect(rooms.views().every((row) => !row.installed)).toBe(true);
 });
 
-it("loads all fourteen seller manifests and keeps release locations out of renderer input", async () => {
+it("loads all sixteen seller manifests and keeps release locations out of renderer input", async () => {
   const { agentRoomCatalog } = await import("./agentRoomCatalog.js");
   const { imageId } = await import("../../shared/agentRoomImage.js");
   for (const cpu of ["x64", "arm64"]) {
@@ -326,8 +326,15 @@ it("loads all fourteen seller manifests and keeps release locations out of rende
       "hermes",
       "antigravity",
       "pi",
+      "dsh",
     ]);
-    expect(new Set(releases.map((r) => r.delta.url)).size).toBe(4);
+    expect(new Set(releases.map((r) => r.delta.url)).size).toBe(5);
+    const dsh = releases.find(r => r.id === "dsh")!;
+    expect(dsh.group).toBe("dsh");
+    expect(dsh.delta.url).toContain("/agent-rooms-v3/job-room-dsh-" + dsh.arch + ".delta");
+    const shared = releases.filter(r => r.group === "acp");
+    expect(shared.map(r => r.id)).toEqual(["grok", "opencode", "hermes", "antigravity"]);
+    expect(shared.every(r => r.delta.url.includes("/agent-rooms-v1/job-room-acp-"))).toBe(true);
     for (const pin of releases) expect(pin.delta.bytes + pin.shared.bytes).toBe(pin.target.rootfs.bytes);
     expect(agentRoomCatalog(cpu, { AGENC_AGENT_ROOM_FILES_URL: "http://example.org/" })).toEqual([]);
   }

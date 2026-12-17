@@ -29,6 +29,7 @@ function subscribe(listener: () => void): () => void {
   // (it checks nothing for that), and an answer asked before is dropped.
   if (unwatch === null) {
     const off = window.agenc.onOutsideSignInChanged?.(change => publish({
+      signedIn: change?.signedIn ?? [],
       signedOut: Array.isArray(change?.signedOut) ? change.signedOut : [],
       signingIn: Array.isArray(change?.signingIn) ? change.signingIn : [],
       revision: view.revision + 1,
@@ -48,7 +49,7 @@ export function askAgentSignIn(): void {
   const asked = view.revision;
   void Promise.resolve(window.agenc.outsideAgentsSignIn?.()).then(answer => {
     if (view.revision !== asked || !Array.isArray(answer?.signedOut) || !Array.isArray(answer.signingIn)) return;
-    publish({ signedOut: answer.signedOut, signingIn: answer.signingIn, revision: asked });
+    publish({ signedIn: answer.signedIn ?? [], signedOut: answer.signedOut, signingIn: answer.signingIn, revision: asked });
   }, () => undefined);
 }
 

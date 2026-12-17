@@ -9,7 +9,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MARKET_EARNING_SETTINGS_EVENT, type MarketHostState, type MarketNetwork, type MarketOfferAsk } from "../../shared/market.js";
 import { timelineEnabled } from "./timeline.js";
-import { formatUsd } from "../../vendor/agenc-wallet/format.js";
+import { exactAmount, formatUsd } from "../../vendor/agenc-wallet/format.js";
 import type { MethodParams, MethodResult, WalletMethod } from "../../vendor/agenc-wallet/protocol.js";
 import type {
   ActivityView,
@@ -22,7 +22,7 @@ import type {
   WalletOverview,
   WorkerQuote,
 } from "../../vendor/agenc-wallet/types.js";
-import { APPROVAL_REQUIRED, fundingApprovalText, STILL_SAVING, type MarketEarnsNotBack } from "../../shared/market.js";
+import { approvalFromMain, APPROVAL_REQUIRED, fundingApprovalText, STILL_SAVING, usdcUnits, type MarketEarnsNotBack } from "../../shared/market.js";
 import { listAllJobs } from "../../shared/marketJobs.js";
 import { noteMarketAnswer } from "./components/market/chatCardRecords.js";
 import { READ_GAP_MS, rereadMs } from "./components/market/readPace.js";
@@ -113,6 +113,8 @@ export interface MarketData {
   readonly recovery?: import("../../vendor/agenc-wallet/business.js").RecoveryView | null;
   readonly workerSetup?: readonly import("../../shared/market.js").WorkerSetupCard[];
   readonly overview: WalletOverview;
+  /** Show the overview a transfer already read, without requesting another panel refresh. */
+  readonly applyOverview?: (overview: WalletOverview) => void;
   readonly approvals: readonly ApprovalView[];
   /** Changes to services that chats' agents asked for, waiting for a yes (`market_offer`). */
   readonly workAsks?: readonly WorkerQuote[];
@@ -234,7 +236,7 @@ type MarketApproval = ApprovalView & { readonly keepsServiceMoney?: true };
 function approvalsWithServiceMoney(approvals: readonly ApprovalView[], agents: readonly AgentView[]): MarketApproval[] {
   const reserving = new Set(agents.filter(agent => agent.earn?.enabled && agent.earn.offers?.some(offer =>
     offer.listed && offer.status === "live")).map(agent => agent.id));
-  return approvals.map(approval => reserving.has(approval.agentId) && approval.fromMain.lamports !== "0"
+  return approvals.map(approval => reserving.has(approval.agentId) && approvalFromMain(approval)
     ? { ...approval, keepsServiceMoney: true } : approval);
 }
 
@@ -246,6 +248,37 @@ export function servicePaymentNote(approval: MarketApproval): string | null {
 function legacyBusiness(error: unknown): undefined {
   if (error instanceof MarketError && ["BAD_REQUEST","NOT_ALLOWED","UNSUPPORTED"].includes(error.code)) return undefined;
   throw error;
+}
+
+/**
+ * Claims expire in minutes. Keep the owner's work queue independent of balance,
+ * history and offer reads. Coalesce events arriving during a read and discard
+ * answers from a wallet that has since been replaced.
+ */
+function usePendingWork() {
+  const [workAsks, setWorkAsks] = useState<readonly WorkerQuote[]>([]);
+  const pending = useRef<{ again: boolean } | null>(null);
+  const resetWork = useCallback(() => {
+    pending.current = null;
+    setWorkAsks([]);
+  }, []);
+  useEffect(() => () => { pending.current = null; }, []);
+  const readWork = useCallback(function readWork(): void {
+    if (pending.current) {
+      pending.current.again = true;
+      return;
+    }
+    const request = { again: false };
+    pending.current = request;
+    void marketCall("work.pending", {}).then(quotes => {
+      if (pending.current === request && !request.again && Array.isArray(quotes)) setWorkAsks(quotes);
+    }, () => { /* Keep the last confirmed queue until the next successful read. */ }).finally(() => {
+      if (pending.current !== request) return;
+      pending.current = null;
+      if (request.again) readWork();
+    });
+  }, []);
+  return { workAsks, readWork, resetWork };
 }
 
 /**
@@ -265,14 +298,12 @@ async function readAll(fresh = false): Promise<MarketData> {
     businessCall("business.status", {}).catch(legacyBusiness),
     businessCall("work.setupPending", {}).catch(legacyBusiness),
   ]) : [];
-  const workAsks = overview.capabilities?.includes("chosen-work") ? await marketCall("work.pending", {}) : [];
   // Read last, once the wallet answered: never older than the figures around them (0.1.19 D2).
   const offerAsks = await readOfferAsks();
   const earnsNotBack = await readEarnsNotBack(overview.agents ?? []);
   return {
     ...(inbox && {inbox: inbox.actions}), ...(recovery !== undefined && {recovery}), ...(workerSetup && {workerSetup}),
     overview,
-    workAsks,
     approvals: approvalsWithServiceMoney(approvals.approvals, overview.agents ?? []),
     offerAsks,
     earnsNotBack,
@@ -351,6 +382,7 @@ export async function warmMarketPanel(state: MarketHostState): Promise<boolean> 
 
 /** Everything the Market panel shows, kept fresh while the panel is open. */
 export function useMarketPanel(): MarketPanelState {
+  const { workAsks, readWork, resetWork } = usePendingWork();
   // Timeline switch, or Market read before it was opened: otherwise the panel starts from nothing, as on main.
   const [host, setHostState] = useState<MarketHostState>(() => (keepsShown() ? shownHost : null) ?? OFF);
   const [read, setRead] = useState(() =>
@@ -377,11 +409,20 @@ export function useMarketPanel(): MarketPanelState {
     shownHost = state;
     panelMs.current = panelReadMs(state);
     if (network.current !== state.network) setRead(unread);
+    if (network.current !== state.network || state.status !== "ready") resetWork();
     network.current = state.network;
     ready.current = state.status === "ready";
     setHostState(state);
-  }, []);
+  }, [resetWork]);
   useEffect(() => { shownRead = read; }, [read]);
+
+  const overviewRevision = useRef(0);
+  const applyOverview = useCallback((overview: WalletOverview) => {
+    if (!alive.current || !ready.current || network.current !== overview.network) return;
+    overviewRevision.current++;
+    setRead(last => last.data?.overview.network === overview.network && last.data.overview.main.address === overview.main.address
+      ? { ...last, data: { ...last.data, overview } } : last);
+  }, []);
 
   /**
    * The service changes waiting for the person, read on their own and put in place of the ones shown (0.1.19 D2):
@@ -424,6 +465,7 @@ export function useMarketPanel(): MarketPanelState {
     reading.current = true;
     lastRead.current = Date.now();
     const requestedNetwork = network.current;
+    const revision = overviewRevision.current;
     const stillCurrent = () => alive.current && ready.current && network.current === requestedNetwork;
     const request = jobsOnly
       ? listJobs(jobsOnly).then(({ jobs }) => {
@@ -436,7 +478,14 @@ export function useMarketPanel(): MarketPanelState {
           // The wallet answers offline when the network did not answer it: the same back-off as a failure.
           failures.current = next.overview.offline === true ? failures.current + 1 : 0;
           if (stillCurrent() && next.overview.network === requestedNetwork) {
-            setRead({ data: next, loadError: null });
+            if (next.overview.capabilities?.includes("chosen-work")) readWork();
+            // A transfer can read newer balances while this read waits for the job lists.
+            const keepOverview = revision !== overviewRevision.current;
+            setRead(last => ({
+              data: keepOverview && last.data?.overview.network === requestedNetwork
+                ? { ...next, overview: last.data.overview } : next,
+              loadError: null,
+            }));
           }
         },
         (error: unknown) => {
@@ -464,7 +513,7 @@ export function useMarketPanel(): MarketPanelState {
       }
       reschedule.current?.();
     });
-  }, []);
+  }, [readWork]);
   /** What a screen calls: the person's own action or the Refresh button, so the figures are never 60 s old. */
   const refresh = useCallback(() => refreshWith(true), [refreshWith]);
 
@@ -549,6 +598,7 @@ export function useMarketPanel(): MarketPanelState {
         return;
       }
       readOffers();
+      if (ready.current && event.type === "approval" && event.approvalId?.startsWith("work_")) readWork();
       // What the person must see or act on (an approval event, or any event while a yes on a work card is out or just
       // answered: a take or submit that did not go through brings its card back) is read within about 2 s of the event,
       // with the same single flight and one trailing read. The rest of the churn keeps the server's pace.
@@ -585,7 +635,7 @@ export function useMarketPanel(): MarketPanelState {
       offShown();
       if (tick !== null) clearTimeout(tick);
     };
-  }, [refreshWith, setHost, readOffers]);
+  }, [refreshWith, setHost, readOffers, readWork]);
 
   useEffect(() => {
     if (host.status === "ready") refresh();
@@ -601,7 +651,9 @@ export function useMarketPanel(): MarketPanelState {
   }, [setHost]);
 
   // Keep the callback local to this mount, out of the cached panel snapshot.
-  const data = useMemo(() => read.data && { ...read.data, recheckJobs: (role: JobView["role"]) => recheckJobs.current?.(role) }, [read.data]);
+  const data = useMemo(() => read.data && {
+    ...read.data, workAsks, applyOverview, recheckJobs: (role: JobView["role"]) => recheckJobs.current?.(role),
+  }, [read.data, workAsks, applyOverview]);
   return { host, data, loadError: read.loadError, refresh, setNetwork, retry };
 }
 
@@ -664,7 +716,7 @@ export function useMarketApprovals(enabled: boolean): {
   const [chats, setChats] = useState<Readonly<Record<string, string>>>({});
   const [approvals, setApprovals] = useState<readonly ApprovalView[]>([]);
   const [workerSetup, setWorkerSetup] = useState<readonly import("../../shared/market.js").WorkerSetupCard[]>([]);
-  const [workAsks, setWorkAsks] = useState<readonly WorkerQuote[]>([]);
+  const { workAsks, readWork, resetWork } = usePendingWork();
   const [offerAsks, setOfferAsks] = useState<readonly MarketOfferAsk[]>([]);
   const [earnsNotBack, setEarnsNotBack] = useState<readonly EarnsNotBackRow[]>([]);
   const [deliveries, setDeliveries] = useState(0);
@@ -721,13 +773,16 @@ export function useMarketApprovals(enabled: boolean): {
     const readVersion = ++queueVersion.current;
     if (readingQueue.current || !walletReady.current) return;
     readingQueue.current = true;
-    const walletRead = Promise.allSettled([readApprovalQueue(), marketCall("overview", {}).then(async o => ({
-      agents: o.agents ?? [],
-      names: Object.fromEntries((o.agents ?? []).map((agent) => [agent.id, agent.name] as const)) as Record<string, string>,
-      work: o.capabilities?.includes("chosen-work") ? await marketCall("work.pending", {}) : [],
-      setup: o.businessVersion === 1 ? await businessCall("work.setupPending", {}).catch(legacyBusiness) ?? [] : [],
-      notBack: await readEarnsNotBack(o.agents ?? []),
-    }))]);
+    const walletRead = Promise.allSettled([readApprovalQueue(), marketCall("overview", {}).then(async o => {
+      // Routine refreshes keep the wallet's back-off. A work event reads independently below.
+      if (alive.current && walletReady.current && readVersion === queueVersion.current && o.capabilities?.includes("chosen-work")) readWork();
+      return {
+        agents: o.agents ?? [],
+        names: Object.fromEntries((o.agents ?? []).map((agent) => [agent.id, agent.name] as const)) as Record<string, string>,
+        setup: o.businessVersion === 1 ? await businessCall("work.setupPending", {}).catch(legacyBusiness) ?? [] : [],
+        notBack: await readEarnsNotBack(o.agents ?? []),
+      };
+    })]);
     // A wallet that does not answer holds this read for at most a while. Then this read's late answer is dropped (it
     // may be older than what a newer read shows) and the queue is read again at once, so a card that ended meanwhile
     // leaves with no further event (review 26). While an earlier read given up on is still unanswered, that new read
@@ -758,7 +813,7 @@ export function useMarketApprovals(enabled: boolean): {
       if (alive.current && walletReady.current && readVersion === queueVersion.current) {
         if (answer.status === "fulfilled") setApprovals(approvalsWithServiceMoney(answer.value.approvals,
           work.status === "fulfilled" ? work.value.agents : []));
-        if (work.status === "fulfilled") {setWorkAsks(work.value.work); setWorkerSetup(work.value.setup); setEarnsNotBack(work.value.notBack); }
+        if (work.status === "fulfilled") {setWorkerSetup(work.value.setup); setEarnsNotBack(work.value.notBack); }
         if (work.status === "fulfilled") setAgentNames((before) => JSON.stringify(before) === JSON.stringify(work.value.names) ? before : work.value.names);
       }
     }).catch(() => { /* Retain the visible requests until a full read succeeds. */ }).finally(() => {
@@ -766,7 +821,7 @@ export function useMarketApprovals(enabled: boolean): {
       readingQueue.current = false;
       if (alive.current && walletReady.current && (timedOut ? readNow : readVersion !== queueVersion.current)) read();
     });
-  }, [readOffers]);
+  }, [readOffers, readWork]);
   /**
    * The jobs behind the badge, read on each job event (0.1.20 D4): one read at a time, the next at least
    * `READ_GAP_MS` after the last one began, later while reads fail (`rereadMs`). A busy earning agent's job
@@ -820,18 +875,25 @@ export function useMarketApprovals(enabled: boolean): {
     if (!enabled) return;
     alive.current = true;
     let ready = false;
+    let network: MarketNetwork | undefined;
     const onHost = (state: MarketHostState): void => {
       const wasReady = ready;
+      const switched = network !== undefined && network !== state.network;
+      network = state.network;
       ready = state.status === "ready";
       walletReady.current = ready;
       serverMs.current = panelReadMs(state);
+      if (ready && switched) {
+        resetWork();
+        readWork();
+      }
       if (ready && !wasReady) {
         read();
         readDeliveries();
       }
       if (!ready) {
         queueVersion.current++;
-        setWorkAsks([]);
+        resetWork();
         setWorkerSetup([]);
         setEarnsNotBack([]);
         setApprovals([]);
@@ -870,6 +932,10 @@ export function useMarketApprovals(enabled: boolean): {
       if (!ready) return;
       if (event.type === "approval" || event.type === "overview") {
         readOffers();
+        if (event.type === "approval" && event.approvalId?.startsWith("work_") && visible()) {
+          readChats();
+          readWork();
+        }
         // An approval event, or any event while a yes on a work card is out or just answered (a take or submit that
         // did not go through brings its card back), shows within about 2 s. The rest of the overview storm keeps the gate.
         queueGate.request(event.type === "approval" || decisionWatched());
@@ -889,7 +955,7 @@ export function useMarketApprovals(enabled: boolean): {
       if (pace.timer !== null) clearTimeout(pace.timer);
       pace.timer = null;
     };
-  }, [enabled, read, readDeliveries, readOffers]);
+  }, [enabled, read, readDeliveries, readOffers, readChats, readWork, resetWork]);
 
   const decide = useCallback(
     async (approvalId: string, approve: boolean) => {
@@ -1126,6 +1192,7 @@ export function dollarsText(cents: number): string {
  * exact figure stays in the quote the person approves.
  */
 export function marketDollars(amount: Money | null): string | null {
+  if (amount?.mint != null) return exactAmount(amount);
   if (amount?.usdCents == null) return null;
   const quoted = amount.quotedUsd === undefined ? Number.NaN : Number(amount.quotedUsd);
   const cents = Number.isFinite(quoted) ? quoted * 100 : amount.usdCents;
@@ -1149,6 +1216,40 @@ export function balanceUnread(known: boolean | undefined): boolean {
 /** A balance as the panel shows it: its dollars, or "Unavailable" when it was never read. */
 export function marketBalance(amount: Money, known: boolean | undefined): string | null {
   return balanceUnread(known) ? UNREAD_BALANCE : marketDollars(amount);
+}
+
+/** A Home balance or subtotal. Each USDC is worth one dollar in this display estimate. */
+export function marketBalanceTotal({ balance, balanceKnown, usdcBalance }: {
+  balance: Money | Money[];
+  balanceKnown?: boolean;
+  usdcBalance?: Money | null;
+}): string | null {
+  const units = usdcUnits(usdcBalance);
+  let total = units !== null && units > 0n ? units : 0n;
+  if (!Array.isArray(balance) && total === 0n) return marketBalance(balance, balanceKnown);
+  if (balanceUnread(balanceKnown)) return UNREAD_BALANCE;
+
+  // Start in millionths of a dollar. Keep any finer SOL digits until the whole sum is known.
+  let places = 6;
+  for (const { usdCents, quotedUsd } of Array.isArray(balance) ? balance : [balance]) {
+    if (usdCents == null) return null;
+    const quoted = quotedUsd !== undefined && Number.isFinite(Number(quotedUsd));
+    if (!quoted && !Number.isFinite(usdCents)) return null;
+    const value = quoted ? quotedUsd : String(usdCents);
+    if (Number(value) === 0) continue;
+    const [digits, exponent = "0"] = value.split(/e/i);
+    const [whole, fraction = ""] = digits.split(".");
+    const decimals = fraction.length - Number(exponent) + (quoted ? 0 : 2);
+    if (decimals > places) {
+      total *= 10n ** BigInt(decimals - places);
+      places = decimals;
+    }
+    total += BigInt(whole + fraction) * 10n ** BigInt(places - decimals);
+  }
+  const cent = 10n ** BigInt(places - 2);
+  // Keep the formatter's "less than $0.01" for a positive sub-cent total.
+  if (total < cent) return formatUsd(Number(total) / Number(cent));
+  return formatUsd(Number((total + cent / 2n) / cent));
 }
 
 /**

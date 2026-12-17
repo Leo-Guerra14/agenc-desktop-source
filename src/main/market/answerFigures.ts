@@ -8,8 +8,9 @@
  * Words only, from the wallet's own figures in cents: nothing here decides,
  * sends or checks anything, and no SOL is named.
  */
+import { approvalPayerName } from "../../shared/market.js";
 import type { ApprovalView, EarnFundingQuote, Money } from "../../vendor/agenc-wallet/types.js";
-import { formatUsd } from "../../vendor/agenc-wallet/format.js";
+import { formatUsd, exactAmount } from "../../vendor/agenc-wallet/format.js";
 import type { WalletClient } from "../../vendor/agenc-wallet/socket-client.js";
 
 export interface FigureLine {
@@ -228,12 +229,26 @@ export function contestRegistrationLines(approval: Pick<ApprovalView, "contestCo
   return [[CREATOR_RENT_LABEL, costs.registrationRent], [CREATOR_STAKE_LABEL, costs.registrationStake]];
 }
 
-export function approvalFigures(given: ApprovalView): CardFigures | null {
+export function approvalFigures(given: ApprovalView, main?: boolean): CardFigures | null {
+  // A pending tool call can return just the approval id before the full quote.
+  if (!given.price) return null;
   const ifNeeded = nonZero(given.cancellationRent) ? given.cancellationRent : undefined;
   const approval = ifNeeded === undefined ? given : withoutIfNeeded(given, ifNeeded);
   const request = approval.service === null;
   const priceLabel = request ? "Reward" : "Price";
-  const totalMoney = approval.total ?? sum([approval.price, approval.deposits]);
+  const totalMoney = approval.total ?? (approval.price.mint
+    ? approval.deposits
+    : sum([approval.price, approval.deposits]));
+  if (approval.price.mint) {
+    const from = approvalPayerName(given, main);
+    if (from === null || !totalMoney || totalMoney.mint != null) return null;
+    const price = exactAmount(approval.price);
+    const moves = price + " + " + exactAmount(totalMoney);
+    const lines = [{label:priceLabel,amount:price},
+      {label:"SOL costs and deposits",amount:exactAmount(totalMoney)},
+      ...(approval.marketFee ? [{label:"Marketplace share of the price",amount:exactAmount(approval.marketFee.amount)}] : [])];
+    return { moves, from, lines, words: cardWords(`Moves ${moves} from ${from}`, lines) };
+  }
   const fromMain = nonZero(approval.fromMain);
   const moving = fromMain ? approval.fromMain : totalMoney;
   const movesCents = centsOf(moving);
@@ -301,7 +316,7 @@ function withoutIfNeeded(approval: ApprovalView, ifNeeded: Money): ApprovalView 
     ...approval,
     deposits: minus(approval.deposits, ifNeeded),
     fees: minus(approval.fees, ifNeeded),
-    fromMain: nonZero(approval.fromMain) ? minus(approval.fromMain, ifNeeded) : approval.fromMain,
+    fromMain: !approval.fromMain?.mint && nonZero(approval.fromMain) ? minus(approval.fromMain, ifNeeded) : approval.fromMain,
     ...(approval.total !== undefined && { total: minus(approval.total, ifNeeded) }),
   };
 }
@@ -332,7 +347,8 @@ export function watchingApproval(client: WalletClient): { readonly client: Walle
 /** A hire's or a request's answer with its card's figures: in its message, and as `card_figures`. A refusal or a no is left as it is. */
 export function withApprovalFigures<T extends { ok: boolean; message?: unknown }>(answer: T, approval: ApprovalView | null): T {
   if (approval === null || !answer.ok || typeof answer.message !== "string") return answer;
-  const figures = approvalFigures(approval);
+  const payer = "paid_from" in answer ? answer.paid_from : undefined;
+  const figures = approvalFigures(approval, payer === "main_balance" ? true : payer === "agent_own_money" ? false : undefined);
   if (figures === null) return answer;
   return { ...answer, message: `${answer.message} ${figures.words} ${REPEAT_FIGURES}`, card_figures: figures };
 }

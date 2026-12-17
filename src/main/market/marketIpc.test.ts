@@ -189,6 +189,29 @@ describe("the Market panel's requests", () => {
     expect(await call(event, "jobs.delivery", { jobId: "job_1", entryId: "invalid" })).toMatchObject({ ok: false });
   });
 
+  it("passes only explicit asset and destination pairs to the wallet", async () => {
+    const { calls, ask } = panel();
+    const to = "11111111111111111111111111111112";
+    const give = { kind: "fund", agentId: "agent_1", asset: "USDC", amount: { units: "28410000" } };
+    const send = { kind: "withdraw", to, asset: "USDC", amount: { units: "1" } };
+    for (const bad of [null, {}, { ...give, asset: "EUR" }, { ...give, asset: undefined },
+      { ...give, asset: "SOL" }, { ...give, amount: { usdCents: 500 } }, { ...give, amount: "all" },
+      { ...give, amount: { lamports: "500" } }, { ...send, amount: { units: "1", usdCents: 1 } },
+      { ...give, amount: { units: "1", decimals: 9 } }, { ...give, to }, { ...send, to: "invalid" },
+      { ...send, kind: "fund" }, { ...send, asset: "SOL", amount: { usdCents: -1 } },
+      ...[1, "", "0", "01", " 1", "-1", "1.5", "1e2", "18446744073709551616"].map(units => ({ ...give, amount: { units } }))]) {
+      await expect(ask("wallet.transferQuote", bad)).resolves.toMatchObject({ ok: false, error: { code: "BAD_REQUEST" } });
+    }
+    await expect(ask("wallet.confirmTransfer", { ...give, id: "q" })).resolves.toMatchObject({ ok: false });
+    expect(calls).toEqual([]);
+    const requests = [give, { ...give, kind: "reclaim" }, send,
+      { ...send, asset: "SOL", amount: "all" }, { ...give, asset: "SOL", amount: { usdCents: 500 } },
+      { ...give, asset: "SOL", amount: { lamports: "5000" } }];
+    for (const request of requests) await expect(ask("wallet.transferQuote", request)).resolves.toMatchObject({ ok: true });
+    await expect(ask("wallet.confirmTransfer", { id: "q" })).resolves.toMatchObject({ ok: true });
+    expect(calls).toEqual([...requests.map(r => ["wallet.transferQuote", r]), ["wallet.confirmTransfer", { id: "q" }]]);
+  });
+
   it("hand a dispute to the wallet as the owner, with the job it names", async () => {
     const { calls, ask } = panel();
     await expect(ask("jobs.dispute", { jobId: "earn_agent_1_Task" })).resolves.toMatchObject({ ok: true });

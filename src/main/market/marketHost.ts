@@ -1,7 +1,7 @@
 import { servicePidFile } from "../../vendor/agenc-wallet/service-lock.js";
 import { legacyPidBlocksStart } from "./legacyPid.js";
 import { walletArguments } from "./pinnedWallet.js";
-import { CODEX_PLAN_UNAVAILABLE, isCodexChoice, paidJobsOff } from "../../shared/paidAgent.js";
+import { roomLoginWords, CODEX_PLAN_UNAVAILABLE, isCodexChoice, paidJobsOff } from "../../shared/paidAgent.js";
 import { LoginRefused } from "./hostLogin/types.js";
 import { imageId, isAgentImageId } from "../../shared/agentRoomImage.js";
 import type { AgentRoomDownloads } from "./agentRoomDownloads.js";
@@ -50,7 +50,8 @@ import {
   WalletClientError,
   type WalletClient,
 } from "../../vendor/agenc-wallet/socket-client.js";
-import type { MethodParams, MethodResult, WalletEvent, WalletMethod } from "../../vendor/agenc-wallet/protocol.js";
+import { USDC_MINT } from "../../vendor/agenc-wallet/format.js";
+import type { MethodParams, MethodResult, PriceInput, WalletEvent, WalletMethod } from "../../vendor/agenc-wallet/protocol.js";
 import type { AgentView, WalletOverview } from "../../vendor/agenc-wallet/types.js";
 import { scopedChildCall } from "./childRoomHost.js";
 import { openBackgroundWallet, unlockServerKeyFile } from "../../vendor/agenc-wallet/unlock.js";
@@ -187,6 +188,7 @@ export const UPDATE_WAITS_FOR_PAID_JOB = "Waiting for an agent's paid job to fin
 export const UPDATE_WAITS_FOR_MARKET_STOP = "Market is still stopping, so the update did not install. Try again in a moment.";
 
 const LEGACY_WALLET_SOCKET_DIGEST = "9bc296b9314117c3d9d35359fbe36bd7f6db1eab6d8d6ad123966ffa5fcfd361";
+const WALLET_031_SOCKET_DIGEST = "05084d786762f042edbafb260b2b5e546393b7d1de18a752d0e5ed0df81f8c1e";
 
 /** Allow a slow graceful shutdown two intervals before forcing the same process to exit. */
 const UPDATE_STOP_WAIT_MS = 30_000;
@@ -207,12 +209,32 @@ const WALLET_UPDATE_LOOK_MS = 30_000;
 export function movesMoney(method: string, params: unknown): boolean {
   const asked = (params ?? {}) as Record<string, unknown>;
   switch (method) {
+    case "work.quote":
+      // A paid job may still need a Submit or Give Back while admissions are closed.
+      return asked.action !== "submit" && asked.action !== "release";
     case "earn.set":
       return asked.enabled === true;
     case "earn.offer":
       return asked.offer !== null && asked.offer !== undefined;
     case "earn.quote":
     case "earn.approveFunding":
+    case "work.choose":
+    case "work.quoteManual":
+    case "work.startManual":
+    case "business.resume":
+    case "child.request":
+    case "agents.setBudget":
+    case "agents.setPolicy":
+    case "agents.fund":
+    case "agents.reclaim":
+    case "agents.retire":
+    case "wallet.transferQuote":
+    case "wallet.confirmTransfer":
+    case "wallet.withdraw":
+    case "wallet.quotePost":
+    case "wallet.quoteHire":
+    case "jobs.retireRegistration":
+    case "jobs.rate":
     case "jobs.confirmReview":
     case "jobs.approve":
     case "jobs.askChanges":
@@ -224,6 +246,7 @@ export function movesMoney(method: string, params: unknown): boolean {
     case "wallet.post":
       return true;
     case "jobs.decideContest":
+    case "child.decide":
     case "approvals.decide":
       return asked.approve === true;
     default:
@@ -410,6 +433,8 @@ export interface MarketHostDeps {
    * is kept out of the log.
    */
   readonly rpcUrl?: () => string | null;
+  /** Validated release setting for the mainnet wallet only. */
+  readonly mainnetUsdcTable?: string | null;
   /**
    * Where Settings keeps the person's own Solana connection, and how one is
    * checked before it is kept. Absent: Settings has none to show or keep.
@@ -614,12 +639,15 @@ interface Running {
   /** The service as this app's own child, or null when it runs in the background. */
   readonly child: ChildProcess | null;
   /** The background service this app is connected to, when it is one. */
-  readonly background: { readonly manager: BackgroundServiceManager; readonly spec: BackgroundSpec } | null;
+  readonly background: {
+    readonly manager: BackgroundServiceManager;
+    readonly spec: BackgroundSpec;
+    /** A 0.1.31 reconnect must drain this generation, even if a PID is reused. */
+    readonly predecessor?: { pid: number; generation: string } | null;
+  } | null;
   /**
-   * A wallet that runs with a Solana connection the person has changed since
-   * (left running in the background, or changed in Settings while it ran):
-   * started again with the one in use once admissions stopped and no agent
-   * has a paid job (`#settle`), never before.
+   * A wallet with an earlier RPC endpoint or USDC table starts again once
+   * admissions have stopped and no agent has a paid job (`#settle`).
    */
   staleConnection: boolean;
   readonly owner: WalletClient;
@@ -982,12 +1010,16 @@ function practiceSecret(realSecret: Buffer): Buffer {
 }
 
 /**
- * Which Solana connection a background wallet was unlocked with, as a mark
- * kept beside its unit: an HMAC under the unlock secret, so the file says
- * nothing about the address (which usually holds an API key).
+ * Keep the original RPC HMAC intact so the proxy can still be recognized
+ * during a table change. Bind an optional second HMAC to that RPC and table.
+ * Neither address is written to the mark.
  */
-export function connectionMark(secret: Buffer, rpcUrl: string | null): string {
-  return createHmac("sha256", secret).update(`agenc-desktop solana connection v1\n${rpcUrl ?? ""}`).digest("hex");
+export function connectionMark(secret: Buffer, rpcUrl: string | null, mainnetUsdcTable?: string | null): string {
+  const rpc = createHmac("sha256", secret).update(`agenc-desktop solana connection v1\n${rpcUrl ?? ""}`).digest("hex");
+  if (!mainnetUsdcTable) return rpc;
+  const table = createHmac("sha256", secret)
+    .update(`agenc-desktop mainnet USDC table v1\n${rpc}\n${mainnetUsdcTable}`).digest("hex");
+  return `${rpc}.${table}`;
 }
 
 /** Where that mark is kept: beside the unit, in its private folder. */
@@ -1046,11 +1078,22 @@ function noteEarning(earning: Map<string, boolean>, method: string, result: unkn
   if (typeof agent?.id === "string" && typeof agent.earn?.enabled === "boolean") earning.set(agent.id, agent.earn.enabled);
 }
 
-/**
- * A quote request as the wallet takes it, or null when it is not one: an
- * agent, and maybe a service by its id and its name, words and price in
- * dollars or SOL.
- */
+function servicePrice(price: Record<string, unknown>): PriceInput | null {
+  const { usdCents, lamports, mint, decimals, units } = price;
+  // Never downgrade an incomplete or mixed token price to a SOL amount.
+  if ("mint" in price || "decimals" in price || "units" in price) {
+    if ("usdCents" in price || "lamports" in price || mint !== USDC_MINT || decimals !== 6 ||
+        typeof units !== "string" || !/^[1-9][0-9]{0,19}$/.test(units) || BigInt(units) > 0xffffffffffffffffn) return null;
+    return { mint, decimals, units };
+  }
+  if (typeof usdCents === "number" && lamports === undefined && Number.isSafeInteger(usdCents) && usdCents > 0)
+    return { usdCents };
+  if (typeof lamports === "string" && usdCents === undefined && /^[1-9][0-9]{0,19}$/.test(lamports))
+    return { lamports };
+  return null;
+}
+
+/** Keep only the agent, service and price fields the wallet accepts for a quote. */
 export function earnQuoteParams(request: unknown): MarketEarnQuoteRequest | null {
   if (request === null || typeof request !== "object") return null;
   const { agentId, offerId, offer, minPayCents } = request as Record<string, unknown>;
@@ -1064,13 +1107,7 @@ export function earnQuoteParams(request: unknown): MarketEarnQuoteRequest | null
   if (enableEarns !== undefined && enableEarns !== true) return null;
   if (deliverySecs !== undefined && !validListingPeriod(deliverySecs)) return null;
   if (typeof name !== "string" || typeof summary !== "string" || price === null || typeof price !== "object") return null;
-  const { usdCents, lamports } = price as Record<string, unknown>;
-  const amount =
-    typeof usdCents === "number" && lamports === undefined && Number.isSafeInteger(usdCents) && usdCents > 0
-      ? { usdCents }
-      : typeof lamports === "string" && usdCents === undefined && /^[1-9][0-9]{0,19}$/.test(lamports)
-        ? { lamports }
-        : null;
+  const amount = servicePrice(price as Record<string, unknown>);
   if (amount === null || (terms !== undefined && (!terms || typeof terms !== "object" || Array.isArray(terms)))) return null;
   return { agentId, ...(offerId === undefined ? {} : { offerId }), offer: { name, summary, price: amount, ...(setupId !== undefined && { setupId }), ...(enableEarns === true && { enableEarns: true }), ...(deliverySecs !== undefined && { deliverySecs }), ...(terms !== undefined && { terms }) } };
 }
@@ -1227,11 +1264,15 @@ export class MarketHost {
   /** The person's Restart Market under way (`restartWallet`): one at a time. */
   #walletRestart: Promise<MarketRestartResult> | null = null;
 
-  /** What no log line shows: the person's own Solana connection, whole, and each part of it that can be a key. */
+  /** Keep the startup table, Solana connection and its keys out of log lines. */
   readonly #hidden = new Set<string>();
 
   /** Chosen once per start, before asking for policy. Only Settings uses the saved hostname. */
   #activeRpc: { url: string | null; agenc: boolean } | null = null;
+  /** Keep an unlock across a failed owner hello, without retaining its credential. */
+  #pendingConnection: { unit: string; socket: string; ownerHash: string; mark: string } | null = null;
+  /** One settings restart per run, even when handover gives the replacement a new unit name. */
+  #connectionRestarted = false;
 
   /** Until when AgenC's connection refuses this install for today (epoch ms), or 0. */
   #agencLimitUntil = 0;
@@ -1319,6 +1360,7 @@ export class MarketHost {
 
   constructor(deps: MarketHostDeps) {
     this.#probeTimeout = deps.updateProbeTimeoutMs ?? READY_TIMEOUT_MS;
+    if (deps.mainnetUsdcTable) this.#hidden.add(deps.mainnetUsdcTable);
     // That connection usually holds an API key, so every line this host logs,
     // whoever wrote it (the service, an error, this file), goes out without it.
     this.#deps = { ...deps, log: (line) => deps.log(hideConnection(line, this.#hidden)) };
@@ -1854,8 +1896,6 @@ export class MarketHost {
     const acpAdmission = (overview.capabilities as readonly string[] | undefined)?.includes("room-acp-admission-v2") === true;
     const selected = this.#deps.paidAgentState?.().choice;
     const needsAcp = isPaidRoomAgent(selected) && selected !== "claude-code" && !isCodexChoice(selected);
-    const handover = network === "mainnet"
-      ? paidClaims(join(this.#deps.userDataPath, "wallet", "mainnet")) : null;
     const wrongLocation = base.background && network === "mainnet" && !this.#backgroundAllowed("mainnet");
     const compatible = !wrongLocation && !legacy && (!needsAcp || acpAdmission) && isSellingWallet(overview) &&
       overview.capabilities?.includes("job-terms") && overview.capabilities.includes("job-spend-quotes") &&
@@ -1864,11 +1904,20 @@ export class MarketHost {
       ? childInstance(base.child)
       : await backgroundInstance(base.background!.manager, base.background!.spec);
     if (this.#network !== network || this.#handedOver || this.#updateStop) { owner.close(); return; }
+    const handover = network === "mainnet"
+      ? paidClaims(join(this.#deps.userDataPath, "wallet", "mainnet")) : null;
+    if (!this.#samePredecessor(base.background, handover)) throw new Error("The previous wallet changed.");
     const updateStatus = (overview.capabilities as readonly string[] | undefined)?.includes("update-status") === true || handover?.generation !== undefined;
     const needsHandoverUpdate = !startedHere && network === "mainnet" && this.#readerEntry && !updateStatus;
     const update = handover?.retiring ? WALLET_UPDATE_LINE : compatible && !needsHandoverUpdate ? null
       : startedHere ? "Update the selected wallet service to use Market spending."
       : network === "mainnet" && !showsEveryJob(overview) ? WALLET_UPDATE_RESTART_LINE : WALLET_UPDATE_LINE;
+    // A reconnect can find a different wallet even after a successful restart.
+    // Keep the retry limits during a restart, including when a stop failed.
+    if ((base.background?.predecessor || (base.staleConnection && update === null)) && !this.#settling && !this.#walletUpdate.busy) {
+      this.#settledFor = null;
+      this.#walletUpdate.done = false;
+    }
     this.#stepAgents.clear();
     this.#workActions.clear();
 
@@ -1959,6 +2008,7 @@ export class MarketHost {
         return;
       }
       update.done = true;
+      if (running.staleConnection) this.#connectionRestarted = true;
       await this.#shutdown();
       this.#restarts = 0;
       if (!this.#stopped) await this.ensureStarted();
@@ -1985,6 +2035,7 @@ export class MarketHost {
       });
       if (result.ok) {
         update.done = true;
+        if (running.staleConnection) this.#connectionRestarted = true;
         if (!this.#installWaiters.size) await this.resumeAfterUpdate(true);
       } else if (this.#running === running && !this.#stopped) later();
     } finally { update.busy = false; }
@@ -2011,7 +2062,7 @@ export class MarketHost {
   }
 
   /** The line that starts the wallet: its secrets and how it does a job. */
-  #startupLine(unlock: Buffer, ownerToken: string, network = this.#network): Record<string, unknown> {
+  #startupLine(unlock: Buffer, ownerToken: string, network: MarketNetwork) {
     const earning = this.#earningNow(network);
     // Strangers' jobs only on real money and only for anyone's: practice jobs come from the practice town.
     const executor = earning === "off" ? null : this.#deps.earnExecutor({ strangers: network === "mainnet" && earning === "open" });
@@ -2042,6 +2093,8 @@ export class MarketHost {
       },
       ...(deliveryStore !== null ? { hosted: deliveryStore } : {}),
       ...(rpcUrl !== null ? { rpcUrl } : {}),
+      ...(network === "mainnet" && this.#deps.mainnetUsdcTable
+        ? { usdcLookupTable: { network, address: this.#deps.mainnetUsdcTable } } : {}),
       ...(network === "sandbox" ? { practiceLamports: PRACTICE_LAMPORTS } : {}),
     };
   }
@@ -2238,11 +2291,14 @@ export class MarketHost {
     try {
       const socketPath = marketSocketPath(this.#deps.userDataPath, network);
       const selected = spec.command.at(-1)!;
-      // 0.1.24 and 0.1.25 used this release digest for the socket. Only reconnect to an authenticated
-      // resident there. Older checkouts also used the unversioned socket.
-      const previous = existed && spec.name === backgroundName(this.#deps.userDataPath, network)
-        ? [unlockSocketPath(socketPath, LEGACY_WALLET_SOCKET_DIGEST), unlockSocketPath(socketPath)].filter(path => path !== selected)
-        : [];
+      // 0.1.31 included the live registration suffix in its socket name. Only
+      // the original registration used the 0.1.24/25 and unversioned sockets.
+      const suffix = spec.name.slice(backgroundName(this.#deps.userDataPath, network).length);
+      const previousPin = unlockSocketPath(socketPath, WALLET_031_SOCKET_DIGEST + suffix);
+      const previous = [
+        ...(network === "mainnet" && entry.sha256 ? [previousPin] : []),
+        ...(suffix === "" ? [unlockSocketPath(socketPath, LEGACY_WALLET_SOCKET_DIGEST), unlockSocketPath(socketPath)] : []),
+      ].filter(path => path !== selected);
       if (!this.#canStart(network)) return true;
       if (!existed) {
         // A new background wallet: practice money starts afresh, as in this app.
@@ -2265,25 +2321,15 @@ export class MarketHost {
         if (created && network === "sandbox") await manager.stop(spec);
         return true;
       }
-      let sentRpcUrl: string | null = null;
-      const opened = await this.#openBackground(selected, secret, dataDir, (rpcUrl) => {
-        sentRpcUrl = rpcUrl;
-      }, existed ? previous : [], network);
+      const opened = await this.#openBackground(spec, secret, dataDir, existed ? previous : [], network);
       // A paid service may already have resumed work. Finish authenticating its
       // process even if the person switches the panel during the handshake.
       // The owner credential goes only to this profile's own wallet socket,
       // whatever the unlock socket says.
       if (opened.socket !== socketPath) throw new Error("the background wallet named a socket that is not its own");
-      if (opened.unlocked && network === "mainnet") this.#keepConnectionMark(spec, secret, sentRpcUrl);
-      // It kept running with a Solana connection the person has changed since
-      // (Settings, or their environment): connected to as it is, and started
-      // again with the one in use only once no agent has a paid job.
-      const staleConnection = network === "mainnet" && !opened.unlocked && this.#otherConnection(spec, secret);
-      if (staleConnection) {
-        this.#deps.log(`market: the background wallet (${manager.kind}) has another Solana connection; it starts again with the one in use once no agent has a paid job`);
-      }
-      const background = { manager, spec };
       const paid = network === "mainnet" ? serviceGeneration(join(dataDir, "mainnet")) : null;
+      if (opened.legacySocket === previousPin && !paid) throw new Error("Missing previous wallet process.");
+      const background = { manager, spec, predecessor: opened.legacySocket === previousPin ? paid : null };
       let connected: Running | null = null;
       let owner: WalletClient | null = null;
       try {
@@ -2302,9 +2348,23 @@ export class MarketHost {
           else pin();
         }
         owner = await connection.result;
+        // A proven socket alone cannot identify the process allowed to run a paid room.
+        if (background.predecessor && !this.#samePredecessor(background, paidClaims(join(dataDir, "mainnet")))) {
+          throw new Error("The previous wallet changed.");
+        }
+        if (opened.mark) this.#keepConnectionMark(spec, opened.mark);
+        // Check the actual startup line even if its mark could not be written. A
+        // reconnect may also find that Settings changed since the first hello.
+        const different = network === "mainnet" && !opened.unlocked && this.#otherConnection(spec, secret, opened.mark);
+        const staleConnection = different && !this.#connectionRestarted;
+        if (staleConnection) {
+          this.#deps.log(`market: the background wallet (${manager.kind}) has older Solana settings. It will restart after paid jobs finish.`);
+        } else if (different) {
+          this.#deps.log("market: Solana settings still differ after a restart. Leaving the wallet running.");
+        }
         if (paid) this.#paidBackground = { ...background, ...paid };
         if (!this.#canStart(network)) { owner.close(); return true; }
-        await this.#ready(owner, { child: null, background, socketPath, ownerToken: opened.ownerToken, staleConnection }, created, opened.legacy);
+        await this.#ready(owner, { child: null, background, socketPath, ownerToken: opened.ownerToken, staleConnection }, created, !!opened.legacySocket);
       } catch (error) {
         // It runs and opened to this app's secret, so it may be doing a paid
         // job: never stop it for not answering. Keep it and connect again.
@@ -2343,36 +2403,39 @@ export class MarketHost {
   }
 
   /**
-   * Whether the background wallet was unlocked with another Solana connection
-   * than the one now in use. One unlocked by an earlier build left no mark:
-   * it can only have the public connection or the environment's, so it counts
-   * as stale whenever a connection is named now. With AgenC's connection as
-   * the default that is always: it moves onto it once.
+   * A wallet from before marks used the public endpoint or the environment
+   * and had no table. A bare RPC mark also means no table.
    */
-  #otherConnection(spec: BackgroundSpec, secret: Buffer): boolean {
-    let kept = "";
+  #otherConnection(spec: BackgroundSpec, secret: Buffer, unlockedMark?: string): boolean {
+    let kept: string;
     try {
-      kept = readFileSync(connectionMarkFile(spec), "utf8").trim();
+      kept = unlockedMark ?? readFileSync(connectionMarkFile(spec), "utf8").trim();
     } catch {
       kept = "";
     }
     const now = this.#activeRpc?.url ?? null;
-    if (kept.length === 0 ? now === null : kept === connectionMark(secret, now)) return false;
+    const table = this.#deps.mainnetUsdcTable;
+    if (kept === "" && now === null) return Boolean(table);
+    if (kept === connectionMark(secret, now, table)) return false;
+    const [rpc] = kept.split(".", 1);
+    // A table change alone leaves the active RPC and its privacy and rate policies in force.
+    if (rpc === connectionMark(secret, now)) return true;
     // The old wallet still owns the connection until it can restart. Its mark can
     // prove it uses the proxy, but cannot recover an old personal address.
     const proxy = this.#deps.ownConnection?.agencUrl?.();
-    const agenc = proxy !== undefined && kept === connectionMark(secret, proxy);
+    const agenc = proxy !== undefined && rpc === connectionMark(secret, proxy);
     this.#forgetDisplayPrice();
     this.#activeRpc = { url: agenc ? proxy : null, agenc };
     if (agenc) this.#askAgencLimit();
     return true;
   }
 
-  /** Note which connection the background wallet was just unlocked with (`#otherConnection`). */
-  #keepConnectionMark(spec: BackgroundSpec, secret: Buffer, rpcUrl: string | null): void {
+  /** Only after authenticating the owner connection on the expected wallet socket. */
+  #keepConnectionMark(spec: BackgroundSpec, mark: string): void {
     try {
       mkdirSync(spec.folder, { recursive: true, mode: 0o700 });
-      writeFileSync(connectionMarkFile(spec), `${connectionMark(secret, rpcUrl)}\n`, { mode: 0o600 });
+      writeFileSync(connectionMarkFile(spec), `${mark}\n`, { mode: 0o600 });
+      this.#pendingConnection = null;
     } catch (error) {
       this.#deps.log(`market: could not note which Solana connection the background wallet has (${String(error)})`);
     }
@@ -2380,18 +2443,18 @@ export class MarketHost {
 
   /** Reach the background wallet's unlock socket, which takes a moment to appear. */
   async #openBackground(
-    socketPath: string,
+    spec: BackgroundSpec,
     secret: Buffer,
     /** The wallet's folder (`serve --data-dir`), where the service keeps the key it proves. */
     dataDir: string,
-    /** Told which Solana connection the start-up line hands it, when it was locked. */
-    sent: (rpcUrl: string | null) => void,
     legacySockets: readonly string[],
     network: MarketNetwork,
     resumePaidBackground = false,
-  ): Promise<{ socket: string; ownerToken: string; unlocked: boolean; legacy?: boolean }> {
+  ): Promise<{ socket: string; ownerToken: string; unlocked: boolean; legacySocket?: string; mark?: string }> {
+    const socketPath = spec.command.at(-1)!;
     const deadline = Date.now() + READY_TIMEOUT_MS;
     const checkStart = () => {
+      if (this.#unitOf(network).name !== spec.name) throw new Error("The wallet registration changed.");
       if (this.#updateHold || this.#handedOver || this.#stopped || this.#coreClosing || (!resumePaidBackground && this.#network !== network)) {
         throw new Error(HANDOVER_WORDS.stopping);
       }
@@ -2399,6 +2462,7 @@ export class MarketHost {
     for (;;) {
       try {
         checkStart();
+        let startup: { ownerToken: string; mark: string } | undefined;
         const opening = walletConnection(() => openBackgroundWallet({
           socketPath,
           unlockSecret: secret,
@@ -2406,25 +2470,40 @@ export class MarketHost {
           startup: () => {
             checkStart();
             const line = this.#startupLine(secret, randomBytes(32).toString("hex"), network);
-            sent(typeof line.rpcUrl === "string" ? line.rpcUrl : null);
-            return line as { ownerToken: string };
+            if (network === "mainnet") startup = {
+              ownerToken: line.ownerToken,
+              mark: connectionMark(secret, line.rpcUrl ?? null, line.usdcLookupTable?.address),
+            };
+            return line;
           },
           timeoutMs: READY_TIMEOUT_MS,
         }));
         if (opening.socket) this.#unlocking.add(opening.socket);
-        try { return await opening.result; }
-        finally { if (opening.socket) this.#unlocking.delete(opening.socket); }
+        try {
+          const opened = await opening.result;
+          if (network !== "mainnet" || opened.socket !== marketSocketPath(this.#deps.userDataPath, network)) return opened;
+          // A registration and its sockets can be reused. Only the fresh token
+          // sent with this line can carry its mark through a later owner hello.
+          const ownerHash = createHash("sha256").update(opened.ownerToken).digest("hex");
+          if (opened.unlocked && startup?.ownerToken === opened.ownerToken) {
+            this.#pendingConnection = { unit: spec.name, socket: socketPath, ownerHash, mark: startup.mark };
+          }
+          const pending = this.#pendingConnection;
+          return pending?.unit === spec.name && pending.socket === socketPath && pending.ownerHash === ownerHash
+            ? { ...opened, mark: pending.mark } : opened;
+        } finally { if (opening.socket) this.#unlocking.delete(opening.socket); }
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
         if ((code !== "ENOENT" && code !== "ECONNREFUSED") || Date.now() > deadline) throw error;
         for (const legacySocket of legacySockets) {
           try {
+            checkStart();
             const opened = await openBackgroundWallet({
               socketPath:legacySocket, unlockSecret:secret, serverKeyFile:unlockServerKeyFile(dataDir),
               reconnectOnly:true, startup:() => { throw new Error("An old wallet cannot be unlocked here."); },
               timeoutMs:READY_TIMEOUT_MS,
             });
-            return {...opened, legacy:true};
+            return { ...opened, legacySocket };
           } catch (legacyError) {
             const code = (legacyError as NodeJS.ErrnoException).code;
             if (code !== "ENOENT" && code !== "ECONNREFUSED") throw legacyError;
@@ -2492,6 +2571,8 @@ export class MarketHost {
   async #release(running: Running): Promise<void> {
     const background = running.background;
     if (background === null) return;
+    // Only the generation-bound update stop may retire this predecessor.
+    if (background.predecessor) return;
     // It closes its connections while it stops, before this app has moved
     // on: that is this app letting go, not the wallet stopping unexpectedly.
     this.#releasing.add(running);
@@ -3005,7 +3086,7 @@ export class MarketHost {
     if (this.#handedOver || this.#updateStop || this.#coreClosing) return { ok: false, error: { code: "NOT_AVAILABLE", message: UPDATING_LINE } };
     const decision = params as { id?: string; approve?: boolean } | null;
     const action = this.#workActions.get(decision?.id ?? "");
-    if (this.#networkOf(running) === "mainnet" && (this.#checkingUpdate || this.#updateHold) &&
+    if (this.#networkOf(running) === "mainnet" && (running.update !== null || this.#checkingUpdate || this.#updateHold) &&
         method === "work.decide" && decision?.approve === true && action !== "submit" && action !== "release")
       return { ok: false, error: { code: "NOT_AVAILABLE", message: HANDOVER_WORDS.stopping } };
     if (allowed && (this.#quitting || this.#replacing || !allowed())) return { ok: false, error: { code: "NOT_AVAILABLE", message: "Service setup changed or stopped. Review the service in Market before trying again." } };
@@ -3372,9 +3453,11 @@ export class MarketHost {
     const paid = this.#paidBackground;
     if (!paid) return null;
     const pid = await paid.manager.pid?.(paid.spec).catch(() => null);
-    const live = serviceGeneration(join(this.#deps.userDataPath, "wallet", "mainnet"));
-    return !this.#stopped && paid === this.#paidBackground && pid === paid.pid &&
-      live?.pid === pid && live.generation === paid.generation ? pid : null;
+    try {
+      const live = serviceGeneration(join(this.#deps.userDataPath, "wallet", "mainnet"));
+      return !this.#stopped && paid === this.#paidBackground && paid.spec.name === this.#unitOf("mainnet").name &&
+        pid === paid.pid && live?.pid === pid && live.generation === paid.generation ? pid : null;
+    } catch { return null; }
   }
 
   /** Switch the wallet to the requested network. */
@@ -3500,11 +3583,13 @@ export class MarketHost {
     this.#setAgencLimit(0);
     // A new reason to start real money again, even for whose jobs it already took.
     this.#settledFor = null;
+    this.#connectionRestarted = false;
     await this.#starting?.catch(() => undefined);
     if (this.#stopped) return;
     const running = this.#running;
     if (running !== null) {
       if (this.#networkOf(running) !== "mainnet") return;
+      if (running.update === null) this.#walletUpdate.done = false;
       // In this app or in the background, it is started again only once
       // admissions stopped and no agent has a paid job (`#settle`).
       running.staleConnection = true;
@@ -3705,7 +3790,7 @@ export class MarketHost {
     if (paidJobsOff(choice)) return { ok: false, message: CODEX_PLAN_UNAVAILABLE, state: this.earningState() };
     try {
       if (!this.#deps.setPaidAgent || (choice !== "core" && !isPaidRoomAgent(choice)) ||
-          (token !== undefined && (typeof token !== "string" || choice === "codex-plan" || choice === "claude-code" || choice === "core"))) throw new Error();
+          (token !== undefined && (typeof token !== "string" || choice === "dsh" || choice === "codex-plan" || choice === "claude-code" || choice === "core"))) throw new Error();
       if (choice !== "core" && choice !== "claude-code" && !isCodexChoice(choice)) {
         await this.ensureStarted();
         const running = this.#running;
@@ -3744,6 +3829,7 @@ export class MarketHost {
   #missingKeyMessage(): string {
     const id = this.#deps.paidAgentState?.().choice;
     if (paidJobsOff(id)) return CODEX_PLAN_UNAVAILABLE;
+    if (id === "dsh") return roomLoginWords({ code: "no-key", agent: id });
     if (isCodexChoice(id)) return "Codex needs its room and a saved login in Settings > Market.";
     if (id && id !== "core" && id !== "claude-code") return paidRoomAgents[id] + " needs its room and a saved credential in Settings > Market.";
     return id === "claude-code"
@@ -3854,7 +3940,10 @@ export class MarketHost {
     const profile = paid.profiles?.find((entry) => entry.id === agent);
     if (agent === "claude-code") plan.uses = "Paid jobs use your Claude Code login on this computer.";
     else if (agent === "codex-plan") plan.uses = "Paid jobs use your ChatGPT plan (Codex) login on this computer.";
-    else if (agent === "antigravity-business") {
+    else if (agent === "dsh") {
+      plan.uses = "Paid jobs use your dsh login on this computer (DeepSeek Flash).";
+      if (!profile?.own) plan.blocked = profile?.unavailable ?? roomLoginWords({ code: "no-key", agent });
+    } else if (agent === "antigravity-business") {
       plan.uses = "Paid jobs use your Antigravity business login on this computer.";
       plan.needsProjectCheck = true;
     } else if (profile?.own) plan.uses = `Paid jobs use your ${name} key on this computer.`;
@@ -4594,6 +4683,12 @@ export class MarketHost {
     };
   }
 
+  #samePredecessor(background: Running["background"], live: ReturnType<typeof paidClaims> | null): boolean {
+    const expected = background?.predecessor;
+    return !expected || (live?.generation === expected.generation && live.pid === expected.pid &&
+      background.spec.name === this.#unitOf("mainnet").name);
+  }
+
   /**
    * Whose jobs a real-money wallet started now says it takes (its overview's
    * `earning`): none when there is no way to run them here.
@@ -5247,6 +5342,7 @@ export class MarketHost {
           return { ok: true };
         }
         const live = paidClaims(data);
+        if (main && !this.#samePredecessor(main.background, live)) { say(HANDOVER_WORDS.unknown); break; }
         if (live.status === "older") {
           if (!main && child && this.#knownStartingChild(child) && !liveService(data)) {
             const status = await savedStatus();
@@ -5319,7 +5415,7 @@ export class MarketHost {
           const latest = serviceGeneration(data);
           if (running !== this.#running || (latest?.generation !== generation || latest.pid !== pid)) { say(HANDOVER_WORDS.unknown); break; }
           const final = paidClaims(data);
-          if (final.generation !== generation) { say(HANDOVER_WORDS.unknown); break; }
+          if (final.generation !== generation || (main && !this.#samePredecessor(main.background, final))) { say(HANDOVER_WORDS.unknown); break; }
           if (final.status !== "idle") continue;
           if (background) {
             writeFileSync(join(data, "update-handover", "resume-background"), "", { mode: 0o600 });
@@ -5472,8 +5568,7 @@ export class MarketHost {
       }
       const secret = this.#deps.unlockSecret();
       try {
-        const opened = await this.#openBackground(spec.command.at(-1)!, secret, base,
-          rpc => this.#keepConnectionMark(spec, secret, rpc), [], "mainnet", true);
+        const opened = await this.#openBackground(spec, secret, base, [], "mainnet", true);
         if (opened.socket === socket && !paidClaims(join(base, "mainnet")).retiring) {
           const paid = serviceGeneration(join(base, "mainnet"));
           if (!paid) throw new Error("Missing paid wallet process.");
@@ -5481,6 +5576,7 @@ export class MarketHost {
           const owner = await connection.result;
           try {
             if (serviceGeneration(join(base, "mainnet"))?.generation !== paid.generation) throw new Error("The paid wallet changed.");
+            if (opened.mark) this.#keepConnectionMark(spec, opened.mark);
             this.#paidBackground = { manager, spec, ...paid };
             await this.#pinPaidWallet(socket, connection.socket);
           } finally { owner.close(); }
@@ -5545,6 +5641,7 @@ export class MarketHost {
       }
     }
     // That wallet is gone: no On of its is on its way any more, and what one did, the next one's overview shows.
+    if (background && running.staleConnection) this.#connectionRestarted = true;
     this.#onsOnTheirWay.clear();
     this.#restarts = 0;
     await this.ensureStarted();

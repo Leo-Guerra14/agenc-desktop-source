@@ -6,15 +6,15 @@
   "ship": true,
   "source": {
     "repository": "tetsuo-ai/agenc-protocol",
-    "commit": "8d638a5f06cc52f7a277806ae94775d0fa3df224"
+    "commit": "d3f1678899ab2a5d709897dd349617c4ecc1701d"
   },
   "bundle": {
-    "sha256": "05084d786762f042edbafb260b2b5e546393b7d1de18a752d0e5ed0df81f8c1e",
-    "bytes": 6713095
+    "sha256": "8e6a4f0cf7f9b82059828dd37f4dcbd0ae642568e4e3161ac90983a50648cfcb",
+    "bytes": 6888383
   },
   "client": {
     "business-manifest.ts": "73121e99854e841c5d593e2f18048f360ae0e2df2e7eac4632bb8979293c8117",
-    "business.ts": "ec45841577fa5f5d09fb15ea5e7301e43b4491d1c4e0e22b91f7a51192478b59",
+    "business.ts": "8e8a3b22c8ad17271b0d3f68ba8ad81fb255ee56e91f7055aa5849845537c477",
     "child-hire.ts": "cb351d576b417bf534ed8fdfc741f771ccb129e93e5737e4349c5702a79e1986",
     "codex-allowance.ts": "1c25af55749481412dc295f1e770151dad3fa2142e6631efa302e3fa891980bf",
     "connections.ts": "6d09e5bb02ae1972a0548e036523cd6daa97d1809bce398c442c491b164d700f",
@@ -22,27 +22,27 @@
     "discovery-tool.ts": "71beab024eea8d532adba6adfdbc5c87907b6931182d4c6d395b626d3523aec7",
     "discovery.ts": "7187d085f8cf73c602f4555269eff2aa486fc39e8539b2089706b6730216b4bd",
     "exchange-methods.ts": "ccb4f64c6b3675007f2359449f9ab12df7028f6454893c35530ff92582c2b888",
-    "format.ts": "0e5744fd320cbe433eb5a5d5f1de7dee1c1ff8657fc634c5e9d1f0160326738a",
+    "format.ts": "96389f874103e0afdd963498107daf224584354a8dbd497c6972e9a539893a12",
     "hello-proof.ts": "66f68170d4f08d3ff449954ee9663d27787db9b59a81144804277e634081f5d4",
     "hire-quote.ts": "c189e2f22119c9aef0250db8d0d6f2ee70ff4eca091fca9b4dde354f59a70936",
-    "index.ts": "c4f1bd84011b051bd4035726b96487df7d74170f2ae3979fd9c265fb5f44d7c5",
+    "index.ts": "e6ac5d0eb519ec38c0b85a91d7fe4fb82fd792187337da3ad8c451088328da0f",
     "job-exchange.ts": "c739e4472cb407e34f47ffc33df08aa21946021ad9b37f7aa92e0cc4b0e4bb5e",
     "job-title.ts": "1b88fed964ac130185e43732225391bd43c0d859071d69a45b2db89a41db8ba7",
     "listing-exchange.ts": "46b943ddbee556088c3608aa93595c0f64bfdbe34940f7a856cf6dbe2da162a2",
     "listing-methods.ts": "5f2a4f4410f641d864b66dba406cbc8daf7addf2c63b65757acdae72b95ee126",
-    "money-operations.ts": "7d657d3335ffe8f55e5796af233f206f7fa725c6ad383980aa9a9cf4bc6a2ec7",
-    "protocol.ts": "33a3334182a8351c6db0f27a8f126f7e9fabb9d734a30244be868af50afa3f84",
+    "money-operations.ts": "3662d8797ae930eb36fd516deed78baa4e6a7a428df37bfe6a51b67ac23571fb",
+    "protocol.ts": "5227b72f210d07301f63fc36a9f6949df56a9453bc932adcc0c8b193fe752e05",
     "provider-heartbeat.ts": "fbe492c64dd9dec7b950544c69f22896a0a990e22b71360cb4b366db78371b3b",
     "purchase-input.ts": "658994b2e0e4b352cd96f73fada02e63b0f82d1885864cc8169184f0848d71b5",
     "reviews.ts": "65453be56470fbe632dcacf2de714f93ed471c5ba7f794ea673330b9438948ea",
     "room-exchange.ts": "5ac53f19736ce827a4cb4a11953faa28fea44da83f28822d51a477d204c8c1e0",
-    "seller-terms.ts": "2d97aece0ac8bcf3f68761a2e3181c73b022d1694ba812272939badf681f1f23",
+    "seller-terms.ts": "c1f1415e84697c4f3501046a8d517ba0fc2e3d80f3dbde6b8802b226bf881bd9",
     "service-lock.ts": "a451a6dc0d9eaf6ff9c59c96227336d59c689f8a2895e11b819745d453b20a9c",
     "socket-client.ts": "7038b91cada5e9b927811cb5c9ba361d20b47af2dd51c96a795d203e038a8c45",
     "task-review.ts": "ccd97a21e81cb557682a29c297addb96c18856feeb471182edf6e91a5a7b8d38",
     "tool-input.ts": "dcf018d30e9df1b124f78381614dff477cbe5da7898dfd6b341fb087181695d7",
-    "tools.ts": "1653339405e3acc0df3c04400aae93160bdeb923df9f61387147fbadf0b7d5a2",
-    "types.ts": "55851ee67b812f0279dca42160e302df49ed236fbc1dcd8bb43a7558fdd2ad95",
+    "tools.ts": "d6242a45467c4057bc0bacd3245cce80a393c494ec2b4ca2659cafadfa8b72ea",
+    "types.ts": "3090e69fb7a46645b1a83b8576aab9b234b1cee57c1cb42e323fda769f066230",
     "unlock.ts": "9ca35b4b8979289121039836223f765f94e741d00c388546b0c8052dd937dd17",
     "windows-pipe.ts": "411fd7de8f76c858d0402e832783b805f0b49fbfe7a0bd2d1278c532d8aefe9a"
   }

@@ -9,8 +9,10 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PortableOffers } from "./portableOffer.js";
+import { chatCards } from "./chatCards.js";
 import { installDesktopSchemaBoundary } from "../desktopSchemaBoundary.js";
 import { WalletClientError, type WalletClient } from "../../vendor/agenc-wallet/socket-client.js";
+import { USDC_MINT } from "../../vendor/agenc-wallet/format.js";
 import { MARKET_TOOLS } from "../../vendor/agenc-wallet/tools.js";
 import type { JobStatus, JobView, ServiceView } from "../../vendor/agenc-wallet/types.js";
 import {
@@ -33,6 +35,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const usd = (cents: number) => ({ lamports: String(cents * 100_000), usdCents: cents });
+const usdc = (units: string) => ({ mint: USDC_MINT, decimals: 6, units, lamports: units, usdCents: null });
 const SERVICE: ServiceView = {
   listing: "FakeListing111111111111111111111111111111111",
   name: "Haiku Writer",
@@ -71,7 +74,7 @@ afterEach(async () => {
   for (const close of closers.splice(0)) await close();
 });
 
-async function session(host: MarketToolHost, options: { readonly guidanceInDescriptions?: boolean; readonly bindingValid?: () => boolean; readonly sessionId?: string } = {}) {
+async function session(host: MarketToolHost, options: { readonly guidanceInDescriptions?: boolean; readonly bindingValid?: () => boolean; readonly sessionId?: string; readonly chatSession?: string } = {}) {
   const server = new McpServer({ name: "agenc-desktop-control", version: "1.0.0" });
   installDesktopSchemaBoundary(server);
   registerMarketTools(server, host, null, options);
@@ -125,6 +128,58 @@ describe("market tools on the session tool server", () => {
     expect(Object.keys(balance.inputSchema.properties ?? {})).toEqual([]);
     expect(balance.annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false });
     expect(balance.description).toBe(MARKET_BALANCE_TOOL.description);
+  });
+
+  it.each([true, false])("advertises USDC and posts the exact amount as the bound agent (Core guidance %s)", async (guidanceInDescriptions) => {
+    const calls: [string, unknown][] = [];
+    const price = usdc("25000001");
+    const client = await session({ ...walletWith(async (method, params) => {
+      calls.push([method, params]);
+      return { job: { ...job("job_1", "waiting", null), kind: "request", price }, approval: null };
+    }), calls: new MarketCallBook(null) }, { guidanceInDescriptions });
+    const post = (await client.listTools()).tools.find(tool => tool.name === "market_post")!;
+    expect(MARKET_TOOL_POINTER).toMatch(/market_post.*USDC/);
+    expect(post.description).toContain("reward_usdc");
+    expect(post.inputSchema.properties).toMatchObject({
+      currency: { enum: ["SOL", "USDC"] }, reward_usdc: { type: "string" }, reward_usd: { type: "number" },
+    });
+    const args = { request: "A poem", currency: "USDC", reward_usdc: "25.000001" };
+    expect(textOf(await client.callTool({ name: "market_post", arguments: args })).ok).toBe(true);
+    expect(calls).toEqual([["market.post", expect.objectContaining({
+      agentId: "agent_1", request: args.request, reward: { mint: USDC_MINT, decimals: 6, units: "25000001" },
+    })]]);
+    for (const change of [{ contest_entries: 2 }, { reward_usdc: 25 }, { reward_usdc: "0.0000001" }, { reward_usd: 25 }]) {
+      expect((await client.callTool({ name: "market_post", arguments: { ...args, ...change } })).isError).toBe(true);
+    }
+    expect(calls).toHaveLength(1);
+  });
+
+  it("keeps the SOL retry key and distinguishes USDC down to one base unit", () => {
+    const ask = (args: Record<string, unknown>) => spendAsk("market_post", { request: "A poem", ...args });
+    const sol = ask({ reward_usd: 25 });
+    expect(ask({ currency: "SOL", reward_usd: 25 })).toBe(sol);
+    const usdcAsk = ask({ currency: "USDC", reward_usdc: "25.00" });
+    expect(ask({ currency: "USDC", reward_usdc: "25" })).toBe(usdcAsk);
+    expect(usdcAsk).not.toBe(sol);
+    expect(ask({ currency: "USDC", reward_usdc: "25.000001" })).not.toBe(usdcAsk);
+  });
+
+  it("names the limit, USDC reward, SOL costs and paying agent in the chat approval", async () => {
+    const price = usdc("25000001");
+    const waiting = { ...job("job_1", "needs_approval", null), kind: "request", price, approvalInMarket: false };
+    const approval = { id: "ok_1", agentId: "agent_1", agentName: "Ada", price, service: null, deposits: usd(1), fees: usd(1), fromMain: usd(0), spendLimitExceeded: true };
+    const client = await session({ ...walletWith(async method => method === "market.post"
+      ? { job: waiting, approval } : { job: waiting, decided: false }), calls: new MarketCallBook(null) });
+    const result = textOf(await client.callTool({ name: "market_post", arguments: {
+      request: "A poem", currency: "USDC", reward_usdc: "25.000001",
+    } }));
+    expect(result.message).toMatch(/approve 25\.000001 USDC.*spend limit.*card in this chat/);
+    const from = "Ada's own money";
+    expect(result.message).toContain(`If they approve, the USDC comes from ${from}, not from the person's main balance.`);
+    expect(result.message).toContain("Fees and rent use SOL.");
+    expect(result).toMatchObject({
+      paid_from: "agent_own_money", card_figures: { moves: "25.000001 USDC + 0.0001 SOL", from },
+    });
   });
 
   it("passes a contest from chat and drafts the selected entry for the person's review in Jobs", async () => {
@@ -768,6 +823,23 @@ describe("market_balance", () => {
     });
   });
 
+  it("lets a dsh chat draft a service and request its paid job room through the same Market connection", async () => {
+    const run = vi.fn<MarketOffersApi["run"]>(async () => ({ ok: true, outcome: "draft", message: "Saved." }));
+    const request = vi.fn<NonNullable<MarketToolHost["workerSetup"]>["request"]>(async agentId => ({
+      id: "paid:" + agentId + ":dsh", agentId, name: "DeepSeek Harness", recipient: "practice", network: "sandbox",
+      room: { downloadBytes: 0, switchOn: false }, funding: null,
+      paid: { agent: "dsh", name: "DeepSeek Harness", roomMissing: true, roomBytes: 100, choose: true,
+        uses: "Paid jobs use your dsh login on this computer." },
+    }));
+    const client = await session({ ...walletWith(async () => ({})), offers: { run }, workerSetup: { request } });
+    const create = { action: "create", name: "Review", description: "Correct the supplied text.", price_usd: 1 };
+    expect(textOf(await client.callTool({ name: "market_offer", arguments: create }))).toMatchObject({ outcome: "draft" });
+    expect(run).toHaveBeenCalledWith("agent_1", create, expect.anything());
+    const setup = await client.callTool({ name: "market_work", arguments: { action: "setup", agent: "dsh" } });
+    expect(textOf(setup)).toMatchObject({ outcome: "waiting", message: expect.stringContaining("dsh login") });
+    expect(request).toHaveBeenCalledExactlyOnceWith("agent_1", "dsh");
+  });
+
   it("lets the chat's agent manage its own services with market_offer, as the agent its connection acts for", async () => {
     const runs: Array<[string, OfferToolArgs, string | undefined, boolean | undefined]> = [];
     let bound = true;
@@ -1001,6 +1073,33 @@ describe("choosing work from chat", () => {
     const client = await session({ ...walletWith(call), supportsChosenWork: () => false });
     expect(textOf(await client.callTool({ name: "market_work", arguments: { action: "list" } })).message).toMatch(/updated wallet/);
     expect(call).not.toHaveBeenCalled();
+  });
+
+  it("keeps a USDC deposit shortfall separate from SOL rent even on an empty page", async () => {
+    const client = await session(walletWith(async () => ({
+      jobs: [], held: null, next: null, shortOfUsdc: { jobs: 2, add: "0.000001 USDC" },
+      shortOfMoney: { jobs: 1, needs: usd(10), add: "$0.10" },
+    })));
+    const list = textOf(await client.callTool({ name: "market_work", arguments: { action: "list" } }));
+    expect(list.short_of_usdc).toEqual({ jobs_left_out: 2, give_at_least: "0.000001 USDC" });
+    expect(list.short_of_money).toEqual({ jobs_left_out: 1, give_at_least: "$0.10" });
+    expect(list.message).toMatch(/\$0.10.*0\.000001 USDC/);
+    expect(list.message).not.toContain("No open job");
+  });
+
+  it("shows a USDC job and asks to put down the worker's USDC deposit", async () => {
+    const job = { task: SERVICE.listing, title: "Write a line", reward: usdc("25000000"), payout: usdc("24500000"),
+      deposit: usdc("2500000"), deadline: 1800000000, reviewSeconds: 3600, releaseBy: null, futureRent: usd(2), feeReserve: usd(1), networkFee: usd(1) };
+    const client = await session(walletWith(async method => method === "work.list" ? { jobs: [job], held: null, next: null }
+      : { id: "work_claude", job, action: "claim", flows: [], balances: [], charge: usd(1), dailyRemaining: usd(0), expiresAt: 1800000000000 }),
+      { sessionId: "bridge-launch", chatSession: "oa-claude" });
+    const list = textOf(await client.callTool({ name: "market_work", arguments: { action: "list" } }));
+    expect(list.jobs).toMatchObject([{ reward: "25 USDC", deposit_at_risk: "2.5 USDC" }]);
+    const claim = textOf(await client.callTool({ name: "market_work", arguments: { action: "claim", task: job.task } }));
+    expect(claim.message).toContain("2.5 USDC");
+    expect(claim.message).toContain("In Market, look under Waiting for you.");
+    expect(chatCards.sessionOf("work_claude")).toBe("oa-claude");
+    expect(chatCards.sessionOfJob(job.task)).toBe("oa-claude");
   });
 
   it("uses the bound worker and asks Market to approve every action", async () => {

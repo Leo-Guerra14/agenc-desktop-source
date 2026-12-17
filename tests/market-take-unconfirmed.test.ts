@@ -12,6 +12,8 @@ import { act, createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buttonNamed, installMiniDom, MiniEvent, type MiniDom } from "./helpers/mini-dom.js";
 import type { JobView, Money, WalletOverview, WorkerQuote } from "../src/vendor/agenc-wallet/types.js";
+import type { MethodResult } from "../src/vendor/agenc-wallet/protocol.js";
+import { USDC_MINT } from "../src/vendor/agenc-wallet/format.js";
 import { doneWords, JOB_TAKEN, sendingWords, TAKE_NOT_SENT, TAKE_REFUSED, takeOutcomeWords } from "../src/renderer/src/components/market/takeWords.js";
 import { workLaterWords } from "../src/renderer/src/components/market/workLaterWords.js";
 
@@ -50,6 +52,14 @@ function takeQuote(id: string, lastTry?: WorkerQuote["lastTry"]): WorkerQuote {
       canSubmit: false, canRelease: false,
     } as unknown as WorkerQuote["job"],
   };
+}
+
+function usdcClaim(): WorkerQuote {
+  const token = (units: string): Money => ({ mint: USDC_MINT, decimals: 6, units, lamports: "0", usdCents: Number(units) / 10_000 });
+  const quote = takeQuote("work_claude");
+  const rent = { lamports: "852325", usdCents: 13 };
+  return { ...quote, dailyRemaining: usd(0), charge: rent, flows: [], balances: [],
+    job: { ...quote.job, reward: token("1000000"), payout: token("950000"), deposit: token("300000"), rent } };
 }
 
 function overview(): WalletOverview {
@@ -112,23 +122,39 @@ describe("Market's line while a take goes through", { timeout: 30_000 }, () => {
   /** The pretend wallet: the Take card that waits, the agent's jobs, and a yes that answers when the test says. */
   function wallet() {
     const state = { jobs: [] as JobView[], pending: [takeQuote("work_1")] as WorkerQuote[], decides: [] as string[],
+      overview: overview(), slow: false, chats: {} as Record<string, string>, lists: 0, slowQuote: false,
+      page: { jobs: [usdcClaim().job], held: null, next: null } as MethodResult<"work.list">,
+      overviewReads: 0, pendingReads: 0, slowList: false,
       answer: null as null | ((reply: { ok: boolean; result?: unknown; error?: { code: string; message: string } }) => void) };
     const listeners: Array<(event: { type: string }) => void> = [];
-    const emit = () => { for (const listener of listeners) listener({ type: "overview" }); };
+    const emit = (event: { type: string; approvalId?: string } = { type: "overview" }) => { for (const listener of listeners) listener(event); };
     dom.window.agenc = {
       timeline: true,
       marketState: async () => ({ status: "ready", network: "mainnet", message: null, practiceAvailable: false, agentId: "agent_codex" }),
       onMarketState: () => () => {},
       onMarketEvent: (callback: (event: { type: string }) => void) => { listeners.push(callback); return () => {}; },
       marketOfferAsks: async () => [],
-      marketChatCards: async () => ({}),
+      marketChatCards: async () => state.chats,
       marketCall: async (method: string, params: Record<string, unknown>) => {
         switch (method) {
-          case "overview": return { ok: true, result: overview() };
+          case "overview":
+            state.overviewReads++;
+            return state.slow ? new Promise(() => {}) : { ok: true, result: state.overview };
+          case "work.list":
+            state.lists++;
+            if (state.slowList) return new Promise(() => {});
+            return { ok: true, result: state.page };
+          case "work.quote":
+            if (state.slowQuote) return new Promise(() => {});
+            state.pending = [usdcClaim()];
+            emit({ type: "approval", approvalId: state.pending[0]!.id });
+            return { ok: true, result: state.pending[0] };
           case "approvals.page": return { ok: true, result: { entries: [] } };
           case "jobs.list": return { ok: true, result: { jobs: params.role === "working" ? state.jobs : [], next: null } };
           case "activity.list": return { ok: true, result: { activity: [] } };
-          case "work.pending": return { ok: true, result: state.pending };
+          case "work.pending":
+            state.pendingReads++;
+            return { ok: true, result: state.pending };
           case "work.decide": {
             state.decides.push(String(params.id));
             // As the wallet does: the card leaves the list before the send, and once the claim is written ahead the
@@ -169,6 +195,118 @@ describe("Market's line while a take goes through", { timeout: 30_000 }, () => {
   };
   /** An earlier decision's error, kept above Market as 0.1.23 keeps it until dismissed. */
   const oldError = async () => (await import("../src/renderer/src/components/market/openJobsMemory.js")).keepMarketNotice(OLD_ERROR);
+
+  it("shows Claude Code's USDC card in its own chat and in Market while balances wait", async () => {
+    const { state, emit } = wallet();
+    state.pending = [];
+    const panel = await mount();
+    state.slow = true;
+    const { createRoot } = await import("react-dom/client");
+    const { ChatMarketCards, MarketChatCardsContext } = await import("../src/renderer/src/components/market/ChatMarketCard.js");
+    const { useMarketApprovals } = await import("../src/renderer/src/market.js");
+    function Chat() {
+      const cards = useMarketApprovals(true);
+      return createElement(MarketChatCardsContext.Provider, { value: { ...cards, openMarket: () => {} } },
+        createElement(ChatMarketCards, { sessionId: "oa-claude", at: "user-1", userIds: ["user-1"], last: true }));
+    }
+    const container = dom.document.createElement("div");
+    dom.document.body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    await act(async () => { root.render(createElement(Chat)); });
+    const claim = usdcClaim();
+    state.pending = [claim];
+    await act(async () => { emit({ type: "approval", approvalId: claim.id }); });
+    // The wallet emits first. The tool records the chat only once it has the answer.
+    expect(container.textContent).not.toContain("0.3 USDC");
+    state.chats = { [claim.id]: "oa-claude" };
+    await settle(3_500);
+    for (const amount of ["1 USDC", "0.95 USDC", "0.3 USDC", "0.000852325 SOL"]) expect(container.textContent).toContain(amount);
+    expect(panel.text()).toContain("Take a job: Write a haiku about spring rain");
+    expect(state.decides).toEqual([]);
+    await press("Take job");
+    expect(state.decides).toEqual([claim.id]);
+    await act(async () => { root.unmount(); container.remove(); });
+    await panel.unmount();
+  });
+
+  it("keeps the normal work queue on the panel's overview schedule", async () => {
+    const { state } = wallet();
+    state.pending = [];
+    const panel = await mount();
+    const { overviewReads, pendingReads } = state;
+    await settle(61_000);
+    expect(state.overviewReads - overviewReads).toBe(3);
+    expect(state.pendingReads - pendingReads).toBe(3);
+    expect(state.lists).toBe(0);
+    await panel.unmount();
+  });
+
+  it("shows Checking jobs… while the list is loading", async () => {
+    const { state } = wallet();
+    state.pending = [];
+    state.slowList = true;
+    const panel = await mount();
+    await press("Browse open jobs");
+    expect(buttonNamed(dom, "Checking jobs…")).toBeDefined();
+    await panel.unmount();
+  });
+
+  it("shows a missing USDC deposit without offering a SOL transfer for it", async () => {
+    const { state } = wallet();
+    state.pending = [];
+    state.page = { jobs: [], held: null, next: null, shortOfUsdc: { jobs: 2, add: "0.000001 USDC" } };
+    const panel = await mount();
+    await press("Browse open jobs");
+    expect(panel.text()).toContain("Add at least 0.000001 USDC");
+    expect(panel.text()).not.toContain("No eligible jobs");
+    expect(panel.text()).not.toContain("Review exact transfer");
+    state.page = { ...state.page, shortOfMoney: { jobs: 1, needs: usd(10), add: "$0.10" } };
+    await press("Refresh jobs");
+    expect(panel.text()).toContain("Add at least 0.000001 USDC");
+    expect(panel.text()).toContain("Codex needs $0.10 more");
+    expect(buttonNamed(dom, "Review exact transfer")).toBeTruthy();
+    expect(state.decides).toEqual([]);
+    await panel.unmount();
+  });
+
+  it("keeps browsing available after the daily amount runs out while a claim quote waits", async () => {
+    const { state } = wallet();
+    state.pending = [];
+    const agent = state.overview.agents[0]!;
+    agent.name = "Claude Code";
+    agent.earn.workDailyEmpty = true;
+    const panel = await mount();
+    await press("Browse open jobs");
+    expect(panel.text()).toContain("0.3 USDC");
+    state.slowQuote = true;
+    await press("Review claim");
+    await press("Refresh jobs");
+    expect(state.lists).toBe(2);
+    expect(panel.text()).toContain("No daily amount is left.");
+    expect(panel.text()).not.toContain("No daily amount set.");
+    expect(state.decides).toEqual([]);
+    await panel.unmount();
+  });
+
+  it("allows a one-job yes for the exact USDC claim above today's amount", async () => {
+    const { state } = wallet();
+    state.pending = [];
+    const agent = state.overview.agents[0]!;
+    agent.budgetCents = agent.policy.refill.perDayCents = 0;
+    agent.earn.workDailyEmpty = true;
+    const panel = await mount();
+    expect(panel.text()).toContain("No daily amount set.");
+    expect(panel.text()).not.toContain("No daily amount is left.");
+    await press("Browse open jobs");
+    await press("Review claim");
+    await press("Review");
+    expect(panel.text()).toContain("Your yes covers it for this job only.");
+    expect(panel.text()).toContain("0.000852325 SOL");
+    expect(state.decides).toEqual([]);
+    await press("Take job");
+    expect(state.decides).toEqual(["work_claude"]);
+    await panel.unmount();
+  });
 
   it("takes an old error away when the take starts, never says Job taken before the wallet's yes, and says it after", async () => {
     const { state } = wallet();

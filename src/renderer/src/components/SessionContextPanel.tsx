@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { UsageInfo } from "../../../shared/types.js";
+import { deepSeekTurnEstimate } from "../sessionUsage.js";
 import type { SessionSpend } from "../store.js";
 import { formatCount } from "../store.js";
 import { inspectChatContext, inspectContext } from "../contextInspection.js";
@@ -9,11 +10,17 @@ import { compactComposerModelLabel } from "../modelCatalog.js";
 import { useBrowserSuspension } from "../useBrowserSuspension.js";
 import { currentPlanWindows } from "../outsideUsageView.js";
 import { OutsideSessionUsage, UsageByModel } from "./OutsideSessionUsage.js";
+import { DeepSeekLimits } from "./DeepSeekLimits.js";
 import { timelineEnabled } from "../timeline.js";
 import "./context-polish.css";
 
 const tokens = (value: number | null | undefined): string => value == null ? "Not measured" : formatCount(value);
-const cost = (usage: UsageInfo | null): string => usage?.costKnown === true ? `$${usage.costUsd.toFixed(4)}${usage.costEstimated ? " estimated" : ""}` : "Not available";
+function cost(usage: UsageInfo | null): string {
+  if (usage?.costKnown !== true) return "Not available";
+  const billed = deepSeekTurnEstimate(usage.deepSeekBilledEstimateUsd, 0, usage.costUsd);
+  const suffix = billed !== undefined ? " estimated" : usage.deepSeekNative ? " peak" : usage.costEstimated ? " estimated" : "";
+  return `$${(billed ?? usage.costUsd).toFixed(4)}${suffix}`;
+}
 
 export function TokenCorePanel({ sessionId, connectionGeneration, model, provider, modelLabel, providerLabel,
   reportedContextTokens, lastUsage, lastTurnModels, spend, running, liveOutputTokens,
@@ -128,12 +135,14 @@ export function TokenCorePanel({ sessionId, connectionGeneration, model, provide
     ? { label: compactComposerModelLabel(context.provider, context.model), provider: context.provider, model: context.model } : null;
   const lastModels = [...new Set(lastTurnModels)];
   const knownSession = spend?.totalsKnown === true;
+  const nativeDeepSeek = !outside && context.provider === "deepseek";
   // While a turn runs, the snapshot already counts its finished model calls; the
   // completed-usage total is the baseline, so the difference is this turn so far.
   const liveTurn = running && snapshot !== null && knownSession && spend !== null
     ? { input: Math.max(0, snapshot.inputTokens - spend.inputTokens), output: Math.max(0, snapshot.outputTokens - spend.outputTokens) }
     : null;
-  const cache = snapshot?.cacheHitRate;
+  const cache = snapshot === null && status === "loading" && !running && knownSession
+    ? spend?.cacheHitRate : snapshot?.cacheHitRate;
   const modelRows = (empty: string): ReactNode => <>
     {(spend?.modelUsage ?? []).map(row => <div className="tcore-model-usage-row" key={JSON.stringify([row.provider, row.model])}>
       <span title={`${row.provider} / ${row.model}`}><strong>{compactComposerModelLabel(row.provider, row.model)}</strong><small>{row.provider}</small></span><span>{formatCount(row.totalTokens)} tokens</span>
@@ -203,6 +212,7 @@ export function TokenCorePanel({ sessionId, connectionGeneration, model, provide
         </div>}
       </section>
       <div className="tcore-status" role="status" data-status={status}>{status === "loading" ? "Refreshing snapshot…" : status === "error" ? (look ? "Snapshot unavailable" : "Snapshot unavailable. Use Refresh to try again.") : context.legacy ? (look ? "Context not reported yet" : "The runtime has not reported context for the selected model yet.") : running ? "Updating during this turn" : "Snapshot up to date"}</div>
+      {nativeDeepSeek && <DeepSeekLimits model={context.model} showCost={showCost} />}
       {ownUsage && <OutsideSessionUsage usage={outsideUsage} windows={windows} running={running} showCost={showCost} />}
       {!ownUsage && running && <p className="tcore-live">{liveTurn !== null
         ? `Turn in progress · this turn so far: ${formatCount(liveTurn.input)} input / ${formatCount(liveTurn.output)} output tokens${look ? "" : " · refreshed every 5 s."}`

@@ -96,9 +96,9 @@ export function acpModesEngine(harness: OutsideAgentId, process: FakeProcess): A
 
 /**
  * What each agent's engine answers for its modes, before any pick: Claude Code, Codex, Pi, and on their own recorded
- * answers OpenCode 2.3.2 (Build, Plan), Grok Build and Antigravity CLI (none) and Hermes Agent (its edit approval modes).
+ * answers OpenCode 2.3.2 (Build, Plan), Grok Build, Antigravity CLI and dsh (none) and Hermes Agent (its edit approval modes).
  */
-export async function recordedModes(): Promise<Record<"claude-code" | "codex" | "opencode" | "pi" | "grok" | "antigravity" | "hermes", OutsideChatModes>> {
+export async function recordedModes(): Promise<Record<"claude-code" | "codex" | "opencode" | "pi" | "grok" | "antigravity" | "hermes" | "dsh", OutsideChatModes>> {
   const claude = new ClaudeEngine({ spawn: async () => new FakeProcess() });
   claude.setPermissionMode("default");
   const recorded = (harness: OutsideAgentId, session: { initialize: Json; session: Json }) =>
@@ -112,5 +112,6 @@ export async function recordedModes(): Promise<Record<"claude-code" | "codex" | 
     grok: await recorded("grok", grokSession),
     antigravity: await recorded("antigravity", antigravitySession),
     hermes: await recorded("hermes", hermesSession),
+    dsh: await recorded("dsh", recordedSession("acp-dsh-rc2-handshake.jsonl")),
   };
 }

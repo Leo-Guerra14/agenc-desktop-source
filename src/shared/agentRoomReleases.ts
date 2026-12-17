@@ -12,6 +12,8 @@ import antigravityX64 from "../../packaging/job-room-images/antigravity/x86_64.j
 import antigravityArm from "../../packaging/job-room-images/antigravity/aarch64.json";
 import piX64 from "../../packaging/job-room-images/pi/x86_64.json";
 import piArm from "../../packaging/job-room-images/pi/aarch64.json";
+import dshX64 from "../../packaging/job-room-images/dsh/x86_64.json";
+import dshArm from "../../packaging/job-room-images/dsh/aarch64.json";
 export const agentRoomReleases = {
   "claude-code": { x86_64: claudeX64, aarch64: claudeArm },
   codex: { x86_64: codexX64, aarch64: codexArm },
@@ -20,4 +22,5 @@ export const agentRoomReleases = {
   hermes: { x86_64: hermesX64, aarch64: hermesArm },
   antigravity: { x86_64: antigravityX64, aarch64: antigravityArm },
   pi: { x86_64: piX64, aarch64: piArm },
+  dsh: { x86_64: dshX64, aarch64: dshArm },
 };

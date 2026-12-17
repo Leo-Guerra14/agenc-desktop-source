@@ -61,6 +61,84 @@ describe("ACP handshakes recorded from the real agents", () => {
     });
   }
 
+  // dsh 0.2.2-rc.5, 0.3.0-rc.1 and 0.3.0-rc.2, with the offline Desktop Market bridge. The first two
+  // recordings used a pipe adapter. rc.2 ran the bridge directly with normalized paths.
+  for (const stem of ["acp-dsh", "acp-dsh-next", "acp-dsh-rc2"]) {
+    it(`${stem}: lists models before login, mounts Market, and asks for the existing login on the first prompt`, async () => {
+      const hello = fixture(stem + "-handshake.jsonl");
+      const turn = fixture(stem + "-turn.jsonl");
+      const proc = acpReplay([...hello, ...turn]);
+      const engine = engineOn("dsh", "DeepSeek Harness", proc);
+      const catalog = await engine.models();
+      expect(engine.capabilities).toMatchObject({ protocolVersion: 1, image: false, loadSession: false, resume: true, list: true, authMethods: [] });
+      expect(catalog.models).toEqual([expect.objectContaining({ id: "deepseek-official/deepseek-v4-flash", isDefault: true,
+        efforts: ["off", "low", "high", "max"] })]);
+      expect(catalog.defaultModel?.resolvedModel).toBe(catalog.models[0]!.id);
+      expect(written(proc)[1]).toMatchObject({ method: "session/new", params: { cwd: "/work/project", mcpServers: BRIDGE } });
+      expect(engine.hasTerminalLogin).toBe(false);
+      proc.exit(0);
+
+      const stream = acpReplay([...hello, ...turn]);
+      const { turns } = await hostRunEngine("dsh", () => engineOn("dsh", "DeepSeek Harness", stream), "Reply with hello.");
+      expect(written(stream).map(req => req.method)).toEqual(["initialize", "session/new", "session/prompt"]);
+      expect(turns[0]?.end).toEqual({ state: "failed", code: "OUTSIDE_AUTH_REQUIRED", retry: "now", chatUsable: true,
+        message: "Open dsh web and save a DeepSeek key in Settings > Models." });
+      expect(JSON.stringify(turns)).not.toContain("DEEPSEEK_API_KEY");
+
+      const resumed = acpReplay([...hello.slice(0, 2), ...turn.slice(-2)]);
+      const again = engineOn("dsh", "DeepSeek Harness", resumed, engine.agentSessionId!);
+      expect((await again.models()).models).toEqual(catalog.models);
+      expect(written(resumed)[1]).toMatchObject({ method: "session/resume", params: { mcpServers: BRIDGE, sessionId: engine.agentSessionId } });
+      resumed.exit(0);
+    });
+  }
+
+  it("reapplies the same effort when dsh resets it on a model change", async () => {
+    const models = ["one", "two"].map(name => ({ name, value: JSON.stringify(["provider", name]) }));
+    const config = (index: number) => ({ configOptions: [
+      { id: "model", category: "model", currentValue: models[index]!.value, options: models },
+      { id: "reasoning_effort", currentValue: "high", options: [{ name: "Low", value: "low" }] },
+    ] });
+    const proc = new FakeProcess((req, child) => {
+      const result = req.method === "initialize" ? { protocolVersion: 1, agentCapabilities: {} }
+        : req.method === "session/new" ? { sessionId: "s1", ...config(0) }
+        : req.method === "session/set_config_option" ? config(1) : { stopReason: "end_turn" };
+      child.emit({ id: req.id, result });
+    });
+    const engine = engineOn("dsh", "DeepSeek Harness", proc);
+    for (const name of ["one", "two"]) {
+      engine.setChoice({ model: "provider/" + name, effort: "low" });
+      await engine.send("hi");
+      await flush();
+    }
+    expect(written(proc).filter(req => req.method === "session/set_config_option").map(req => req.params))
+      .toEqual(["low", models[1]!.value, "low"].map(value => expect.objectContaining({ value })));
+    proc.exit(0);
+  });
+
+  it("sends the advertised dsh pair and effort, rejecting unsafe model ids", async () => {
+    const pair = JSON.stringify(["provider", "model/v2"]);
+    const configOptions = [{ id: "model", category: "model", currentValue: '["provider","first"]',
+      options: [{ name: "Second", value: pair }, { name: "Bad", value: '["a/b","c"]' }, { name: "Bad", value: '["a","--bad"]' }] },
+      { id: "reasoning_effort", category: "thought_level", currentValue: "high", options: [{ name: "Low", value: "low" }] }];
+    const proc = new FakeProcess((request, child) => {
+      const result = request.method === "initialize" ? { protocolVersion: 1, agentCapabilities: {} }
+        : request.method === "session/new" ? { sessionId: "s1", configOptions }
+        : request.method === "session/set_config_option" ? { configOptions } : { stopReason: "end_turn" };
+      child.emit({ id: request.id, result });
+    });
+    const engine = engineOn("dsh", "DeepSeek Harness", proc);
+    expect((await engine.models()).models.map(model => model.id)).toEqual(["provider/model/v2"]);
+    engine.setChoice({ model: "provider/model/v2", effort: "low" });
+    await engine.send("hi");
+    expect(written(proc)[2]).toMatchObject({ method: "session/set_config_option", params: { configId: "model", value: pair } });
+    expect(written(proc)[3]).toMatchObject({ method: "session/set_config_option", params: { configId: "reasoning_effort", value: "low" } });
+    await flush();
+    engine.setChoice({ model: "not/listed", effort: null });
+    await expect(engine.send("hi")).rejects.toThrow("Choose a model");
+    proc.exit(0);
+  });
+
   it("Grok Build: its own models and efforts from its hello, before any sign-in", async () => {
     const engine = engineOn("grok", "Grok Build", acpReplay(fixture("acp-grok-handshake.jsonl")));
     const catalog = await engine.models();
@@ -206,6 +284,70 @@ describe("the ACP client on scripted streams", () => {
     });
   }
   const update = (body: Record<string, unknown>) => ({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "s1", update: body } });
+
+  it("does not mistake another dsh provider's failure for a missing DeepSeek login", async () => {
+    const message = 'Internal error: turn failed: llm-deepseek: no API key for provider route "other"';
+    const proc = scripted((id, child) => child.emit({ id, error: { code: -32603, message } }));
+    const { turns } = await hostRunEngine("dsh", () => engineOn("dsh", "DeepSeek Harness", proc), "hi");
+    expect(turns[0]?.end).toEqual({ state: "failed", message: "DeepSeek Harness could not finish this request.", chatUsable: true, retry: "now" });
+    expect(JSON.stringify(turns)).not.toContain("provider route");
+  });
+
+  it("draws a dsh service action as a Market step, followed by its answer", async () => {
+    const name = "mcp__agenc_market__market_offer";
+    const proc = scripted((id, child) => {
+      child.emit(update({ sessionUpdate: "tool_call", toolCallId: "list", title: name, kind: "other",
+        status: "in_progress", rawInput: { action: "list" } }));
+      child.emit(update({ sessionUpdate: "tool_call_update", toolCallId: "list", status: "completed",
+        content: [{ type: "content", content: { type: "text", text: "[]" } }] }));
+      child.emit(update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "No services yet." } }));
+      child.emit({ id, result: { stopReason: "end_turn" } });
+    });
+    proc.closeInput = () => proc.exit(0);
+    const { turns } = await hostRunEngine("dsh", () => engineOn("dsh", "DeepSeek Harness", proc), "List my services");
+    expect(turns[0]?.parts).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: "step", tool: name, kind: "market", state: "done" }),
+      expect.objectContaining({ type: "message", text: "No services yet." }),
+    ]));
+    expect(turns[0]?.end).toEqual({ state: "done" });
+  });
+
+  // rc.2 against a local Messages stand-in. The first write is blocked. Its retry carries
+  // the input on tool_call, then asks with only the call id. Pause the recording at that ask.
+  for (const answer of ["allow", "deny"] as const) {
+    it(`shows dsh's pending write and answers ${answer} once`, async () => {
+      const optionId = answer === "allow" ? "allow-once" : "reject-once";
+      const lines = fixture(`acp-dsh-rc2-${optionId}.jsonl`);
+      let requestId: unknown;
+      const proc = new FakeProcess((req, child) => {
+        const sent = JSON.parse(String(lines.shift()!.line));
+        if (sent.result) expect(req).toEqual(sent);
+        else { expect(req.method).toBe(sent.method); requestId = req.id; }
+        while (lines[0]?.dir === "in") {
+          const message = JSON.parse(String(lines.shift()!.line));
+          child.emit(message.result ? { ...message, id: requestId } : message);
+        }
+      });
+      const engine = engineOn("dsh", "DeepSeek Harness", proc);
+      const events: OutsideAgentEvent[] = [];
+      engine.onEvent(event => events.push(event));
+      await engine.send("Reply with hello.");
+      await flush();
+      const ask = events.find(event => event.type === "permission")!;
+      expect(events.find(event => event.type === "tool_started")).not.toHaveProperty("kind");
+      expect(ask).toMatchObject({ toolName: "write", callId: "call_2",
+        input: { file_path: "check.txt", content: "hello", sandbox_permissions: "workspace-write" } });
+      expect(engine.answer(ask.askId, answer)).toBe(true);
+      expect(engine.answer(ask.askId, answer)).toBe(false);
+      await flush();
+      expect(lines).toHaveLength(0);
+      expect(events.find(event => event.type === "tool_finished" && event.callId === "call_2"))
+        .toMatchObject({ isError: answer === "deny" });
+      expect(events.some(event => event.type === "file_changes")).toBe(answer === "allow");
+      expect(events.at(-1)).toMatchObject({ type: "turn_completed", status: "completed" });
+      proc.exit(0);
+    });
+  }
 
   it("shares one initialize and one session between a simultaneous model lookup and send", async () => {
     const proc = scripted((id, p) => p.emit({ id, result: { stopReason: "end_turn" } }));

@@ -33,6 +33,8 @@ export type TurnEnd =
     };
 
 export interface TurnUsage {
+  /** Native API price before dispatch discounts, retained when costUsd shows the estimate. */
+  readonly deepSeekPrice?: { readonly peakUsd: number; readonly billedEstimateUsd?: number };
   readonly input?: number;
   readonly output?: number;
   readonly cached?: number;

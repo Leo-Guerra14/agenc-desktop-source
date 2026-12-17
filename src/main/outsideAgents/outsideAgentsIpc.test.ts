@@ -119,7 +119,7 @@ describe("outside agents switch and IPC", () => {
       { id: "codex", label: "Codex", installed: false, version: null },
     ]);
     // The ACP agents follow, each detected the same way.
-    expect((state.agents as Array<{ id: string }>).map(agent => agent.id)).toEqual(["claude-code", "codex", "grok", "antigravity", "gemini", "opencode", "hermes", "pi"]);
+    expect((state.agents as Array<{ id: string }>).map(agent => agent.id)).toEqual(["claude-code", "codex", "grok", "antigravity", "gemini", "opencode", "hermes", "pi", "dsh"]);
     expect(JSON.stringify(state)).not.toContain("/usr/bin/claude");
     expect(await handlers.get(OUTSIDE_AGENT_LAUNCH_CHANNEL)!({}, { harness: "cursor", cwd: "/p" })).toMatchObject({ ok: false });
     expect(await handlers.get(OUTSIDE_AGENT_LAUNCH_CHANNEL)!({}, { harness: "codex" })).toMatchObject({ ok: false });

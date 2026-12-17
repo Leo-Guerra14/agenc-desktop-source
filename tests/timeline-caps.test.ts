@@ -660,15 +660,20 @@ describe("recorded tl-core stream", () => {
     expect(progress.length).toBeGreaterThanOrEqual(10);
   });
 
-  it("draws the shell edit from the workspace snapshot and Core's usage as reported", () => {
+  it("shows the shell edit, reported DeepSeek tokens and estimated charges for both turns", () => {
     expect(turns).toHaveLength(2);
     const [edit, loop] = turns;
     const changes = edit!.parts.find((part): part is ChangesPart => part.type === "changes")!;
     expect(changes).toMatchObject({ from: "checkpoint", diffAvailable: true, files: [{ path: "src/math.js", op: "update", added: 1, removed: 1 }] });
-    expect(edit!.usage.mark).toBe("reported");
-    expect(edit!.usage.costMark).toBe("reported");
-    expect(edit!.usage.costUsd).toBeGreaterThan(0);
-    expect(loop!.usage.mark).toBe("reported");
+    // The recorded calls used off-peak pricing. Only token counts are reported.
+    expect(edit!.usage).toMatchObject({
+      input: 42271, output: 907, cached: 39680, mark: "reported",
+      costUsd: 0.00105189, costMark: "estimated",
+    });
+    expect(loop!.usage).toMatchObject({
+      input: 15922, output: 106, cached: 15488, mark: "reported",
+      costUsd: 0.000175164, costMark: "estimated",
+    });
     // The loop changed nothing in the folder: no card, not an empty one.
     expect(loop!.parts.some((part) => part.type === "changes")).toBe(false);
     const output = loop!.parts.find((part) => part.type === "step" && part.kind === "command");

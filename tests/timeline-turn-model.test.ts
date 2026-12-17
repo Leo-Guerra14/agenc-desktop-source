@@ -285,6 +285,27 @@ const usage = (input: number, output: number, extra: Partial<UsageInfo> = {}): U
 const turn = (extra: Partial<TurnExtra>): TurnExtra => ({ key: "k", toolCalls: 0, reasoning: [], plans: [], ...extra });
 
 describe("usage marking", () => {
+  it("uses the reported discounted amount for native DeepSeek turns only", () => {
+    const calls = { count: 1, input: 20, output: 5, cached: 0, reasoning: 0, provider: "deepseek" };
+    const coreUsage = { input: 20, output: 5, costUsd: 0.02, billedEstimateUsd: 0.01 };
+    expect(turnUsageOf(turn({ calls, coreUsage }), undefined)).toMatchObject({ costUsd: 0.01, costMark: "estimated" });
+    expect(turnUsageOf(turn({ calls }), undefined, coreUsage).costUsd).toBe(0.01);
+    expect(turnUsageOf(turn({ calls: { ...calls, provider: "agenc" }, coreUsage }), undefined).costUsd).toBe(0.02);
+    expect(turnUsageOf(turn({ calls, coreUsage: { ...coreUsage, planCalls: 1 } }), undefined).costUsd).toBeUndefined();
+  });
+
+  it("keeps the native estimate when a timeline row falls back to snapshots", () => {
+    const calls = { count: 1, input: 20, output: 5, cached: 0, reasoning: 0, provider: "deepseek" };
+    const previous = usage(20, 5, { costUsd: 0.02, costKnown: true, deepSeekBilledEstimateUsd: 0.02 });
+    const cumulative = usage(40, 10, { costUsd: 0.04, costKnown: true, deepSeekBilledEstimateUsd: 0.03 });
+    expect(turnUsageOf(turn({ calls, previous, cumulative }), undefined).costUsd).toBeCloseTo(0.01);
+    expect(turnUsageOf(turn({ calls: { ...calls, provider: "openrouter" }, previous, cumulative }), undefined).costUsd).toBe(0.02);
+    const result = { kind: "turn-result" as const, id: "r", ok: true, text: "",
+      usage: { ...previous, deepSeekBilledEstimateUsd: 0.01 } };
+    expect(turnUsageOf(turn({ calls }), result)).toMatchObject({ costUsd: 0.01, costMark: "estimated" });
+    expect(turnUsageOf(turn({ calls: { ...calls, provider: "openrouter" } }), result).costUsd).toBe(0.02);
+  });
+
   it("reported: the provider counted the turn's calls", () => {
     const marked = turnUsageOf(turn({ calls: { count: 2, input: 900, output: 80, cached: 512, reasoning: 0 } }), undefined);
     expect(marked).toEqual({ input: 900, output: 80, cached: 512, mark: "reported" });

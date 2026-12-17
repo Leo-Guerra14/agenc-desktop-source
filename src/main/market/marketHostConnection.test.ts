@@ -10,7 +10,7 @@
  * this repo (or at AGENC_PROTOCOL_DIR).
  */
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -18,12 +18,17 @@ import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { findOnPath } from "../../shared/commandLaunch.js";
 import type { MarketHostState, MarketNetwork } from "../../shared/market.js";
+import * as socketClient from "../../vendor/agenc-wallet/socket-client.js";
+import { WALLET_CAPABILITIES } from "../../vendor/agenc-wallet/types.js";
+import * as unlock from "../../vendor/agenc-wallet/unlock.js";
 import { DEFAULT_POLL_SECONDS } from "./clientPolicy.js";
 import { SharedReadsLink } from "./sharedReadsLink.js";
-import { ownRpcUrl } from "./marketBoot.js";
+import usdcRelease from "../../../packaging/market-usdc.json";
+import { mainnetUsdcTable, ownRpcUrl } from "./marketBoot.js";
 import { backgroundName, processManager, type BackgroundServiceManager } from "./marketBackground.js";
 import { agencConnectionUrl, agencLimitReached, CONNECTION_WORDS, MarketConnectionError, type ConnectionCheck } from "./marketConnection.js";
-import { connectionMark, MarketHost, type ClientPolicyPort, type OwnConnectionStore } from "./marketHost.js";
+import { connectionMark, MarketHost, marketSocketPath, type ClientPolicyPort, type MarketHostDeps, type OwnConnectionStore } from "./marketHost.js";
+import { fixtureClaims } from "./updateHandover.fixture.js";
 
 /** A made-up key of a Helius key's shape: never a real one. */
 const KEY = "0c7f3a52-9d41-4e8b-a6f0-1b2c3d4e5f60";
@@ -74,6 +79,7 @@ function settingsStore(options: { answer?: ConnectionCheck; environment?: string
 
 function start(options: {
   rpcUrl?: () => string | null;
+  mainnetUsdcTable?: string;
   ownConnection?: OwnConnectionStore;
   clientPolicy?: ClientPolicyPort;
   sharedReads?: SharedReadsLink;
@@ -81,6 +87,7 @@ function start(options: {
   resolveNode?: () => string;
   secret?: Buffer;
   background?: BackgroundServiceManager;
+  bindUpdateProcess?: MarketHostDeps["bindUpdateProcess"];
   backgroundAllowed?: (network: MarketNetwork) => boolean;
   serviceEnv?: NodeJS.ProcessEnv;
 } = {}) {
@@ -95,9 +102,12 @@ function start(options: {
     unlockSecret: () => (options.secret !== undefined ? Buffer.from(options.secret) : randomBytes(32)),
     earnExecutor: () => null,
     ...(options.rpcUrl !== undefined ? { rpcUrl: options.rpcUrl } : {}),
+    mainnetUsdcTable: options.mainnetUsdcTable,
     ...(options.ownConnection !== undefined ? { ownConnection: options.ownConnection } : {}),
     clientPolicy: options.clientPolicy, sharedReads: options.sharedReads,
     ...(options.background !== undefined ? { background: () => options.background! } : {}),
+    bindUpdateProcess: options.bindUpdateProcess,
+    ...(options.bindUpdateProcess && { earningLookMs: 25 }),
     ...(options.backgroundAllowed !== undefined ? { backgroundAllowed: options.backgroundAllowed } : {}),
     onState: (state) => states.push(state),
     onEvent: () => undefined,
@@ -114,6 +124,33 @@ const waitFor = async (done: () => boolean, ms = 20_000): Promise<boolean> => {
   }
   return done();
 };
+
+describe("the release operator's USDC table", () => {
+  const address = "A".repeat(43);
+
+  it("accepts the bundled deployment, explicit absence and valid 32-byte addresses", () => {
+    const log = vi.fn();
+    expect(mainnetUsdcTable(log)).toBe(usdcRelease.address);
+    for (const value of [null, address, "1" + "A".repeat(42)]) {
+      expect(mainnetUsdcTable(log, { ...usdcRelease, address: value })).toBe(value);
+    }
+    expect(log).not.toHaveBeenCalled();
+  });
+
+  it("rejects other deployments, extra fields and malformed keys without printing the input", () => {
+    const release = { ...usdcRelease, address };
+    for (const change of [
+      { network: "sandbox" }, { network: "devnet" }, { program: address }, { mint: address },
+      { rpcUrl: "https://example.test/" }, { address: undefined }, { address: 1 }, { address: "" },
+      { address: " " + address }, { address: "0".repeat(43) }, { address: "1".repeat(32) },
+      { address: "A".repeat(32) }, { address: "z".repeat(44) }, { address: "1" + address },
+    ]) {
+      const log = vi.fn();
+      expect(mainnetUsdcTable(log, { ...release, ...change })).toBeNull();
+      expect(log.mock.calls).toEqual([["market: invalid USDC table configuration in this build"]]);
+    }
+  });
+});
 
 describe("Settings > Market's own Solana connection, in the host", () => {
   it("keeps only what answers as Solana's main network, and hands back its host", async () => {
@@ -293,9 +330,9 @@ describe("Settings > Market's own Solana connection, in the host", () => {
     expect(lines.join("\n")).not.toContain(KEY);
   });
 
-  it.skipIf(node === null || process.platform === "win32")(
-    "hands the wallet service its connection on stdin, never in its arguments or environment, and hides it in what the service says",
-    async () => {
+  it.skipIf(node === null || process.platform === "win32").each([undefined, "A".repeat(43)])(
+    "hands the wallet service its connection and optional USDC table only on stdin (case %#)",
+    async (address) => {
       // A stand-in for the service: it notes how it was started and the start-up
       // line it read, says the address on stderr as a careless service might,
       // and answers ready. Then the host finds no wallet socket and gives up.
@@ -313,15 +350,18 @@ describe("Settings > Market's own Solana connection, in the host", () => {
         '  const newline = buffered.indexOf("\\n");',
         "  if (newline === -1) return;",
         "  const startup = JSON.parse(buffered.slice(0, newline));",
-        '  writeFileSync(join(dataDir, "started.json"), JSON.stringify({ argv: process.argv, env: process.env, rpcUrl: startup.rpcUrl ?? null }));',
+        '  const { rpcUrl, usdcLookupTable, earn } = startup;',
+        '  writeFileSync(join(dataDir, "started.json"), JSON.stringify({ argv: process.argv, env: process.env, rpcUrl, usdcLookupTable, earn }));',
         '  process.stderr.write("reading the chain at " + startup.rpcUrl + "\\n");',
+        '  if (usdcLookupTable) process.stderr.write("table " + usdcLookupTable.address + "\\n");',
         '  process.stdout.write(JSON.stringify({ ready: true }) + "\\n");',
         "});",
-        "setInterval(() => {}, 1000);",
+        "process.stdin.on('end', () => process.exit(0));",
       ].join("\n"));
-      const { host, userDataPath, lines } = start({
+      const { host, userDataPath, lines, states } = start({
         entry: { file: service, kind: "bundle" },
         rpcUrl: () => HELIUS,
+        mainnetUsdcTable: address,
         serviceEnv: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR },
       });
       await host.ensureStarted();
@@ -330,6 +370,8 @@ describe("Settings > Market's own Solana connection, in the host", () => {
         argv: string[];
         env: Record<string, string>;
         rpcUrl: string | null;
+        usdcLookupTable?: unknown;
+        earn: unknown;
       };
       // It came in the start-up line, whole...
       expect(started.rpcUrl).toBe(HELIUS);
@@ -340,6 +382,13 @@ describe("Settings > Market's own Solana connection, in the host", () => {
       // What the service said reached the log without it.
       expect(await waitFor(() => lines.some((line) => line.includes("reading the chain at [solana connection]")), 5_000)).toBe(true);
       expect(lines.join("\n")).not.toContain(KEY);
+      if (address === undefined) {
+        expect(started).not.toHaveProperty("usdcLookupTable");
+      } else {
+        expect(started.usdcLookupTable).toEqual({ network: "mainnet", address });
+        const { argv, env, earn } = started;
+        expect(JSON.stringify({ argv, env, earn, states, lines })).not.toContain(address);
+      }
     },
     30_000,
   );
@@ -406,6 +455,147 @@ describe("Settings > Market's own Solana connection, in the host", () => {
     await host.connectionChanged();
     expect(states).toEqual([]);
     expect(host.state.status).toBe("off");
+  });
+});
+
+describe("the background wallet's startup settings", () => {
+  const table = "A".repeat(43);
+  const proxy = agencConnectionUrl("desktop-0123456789abcdef0123456789abcdef");
+
+  // Use the host's actual paid-job fence and registration rotation. Only the
+  // service manager, unlock and owner socket are stand-ins.
+  function background(resident: boolean, failHello = false, initialRpc: string | null = null) {
+    const secret = randomBytes(32);
+    let rpc = initialRpc;
+    let token = resident ? "previous" : "";
+    let timeout = failHello;
+    let running = true;
+    const reader = join(mkdtempSync(join(tmpdir(), "wallet-status-")), "status.mjs");
+    writeFileSync(reader, 'import { writeSync } from "node:fs"; writeSync(1, "idle\\n");');
+    const stop = vi.fn(async () => {
+      running = false;
+      token = "";
+      rmSync(claims.lock);
+      return true;
+    });
+    const manager: BackgroundServiceManager = {
+      kind: "launchd",
+      running: async spec => running && spec.name === unit,
+      pid: async () => running ? process.pid : null,
+      start: async spec => {
+        unit = spec.name;
+        claims = fixtureClaims(userDataPath);
+        running = true;
+      },
+      stop: async () => { await stop(); },
+    };
+    const { host, userDataPath, lines } = start({
+      secret, rpcUrl: () => rpc, mainnetUsdcTable: table, background: manager, entry: { file: reader, kind: "checkout" },
+      bindUpdateProcess: async () => ({ release() {}, stop }),
+    });
+    let unit = backgroundName(userDataPath, "mainnet");
+    let claims = fixtureClaims(userDataPath);
+    writeFileSync(join(userDataPath, "wallet", "mainnet", "vault.json"), "fixture");
+    const folder = join(userDataPath, "wallet", "background");
+    mkdirSync(folder, { recursive: true });
+    const mark = () => join(folder, unit + ".connection");
+    const socket = marketSocketPath(userDataPath, "mainnet");
+    const opening = vi.spyOn(unlock, "openBackgroundWallet").mockImplementation(async options => {
+      if (token) return { socket, ownerToken: token, unlocked: false };
+      const line = options.startup();
+      expect(line.usdcLookupTable).toEqual({ network: "mainnet", address: table });
+      expect(line.rpcUrl ?? null).toBe(rpc);
+      token = line.ownerToken;
+      return { socket, ownerToken: token, unlocked: true };
+    });
+    const call = async (method: string) => method === "overview" ? {
+      earning: "off", capabilities: WALLET_CAPABILITIES,
+      agents: [{ id: "agent_1", scope: null, earn: { enabled: false, state: "off" } }],
+    } : {};
+    vi.spyOn(socketClient, "connectWallet").mockImplementation(async options => {
+      if (timeout && token !== "previous") {
+        timeout = false;
+        throw new socketClient.WalletClientError("NETWORK", "The wallet service did not answer.");
+      }
+      if (options.socketPath !== socket || options.token !== token) throw new Error("Wrong wallet");
+      return { role: "owner", agentId: null, close() {}, call } as socketClient.WalletClient;
+    });
+    const settled = () => host.state.status === "ready" && !host.earningState().pending;
+    return {
+      host, secret, lines, stop, opening, mark, claims, settled,
+      changeOwner: () => { token = "another"; },
+      changeRpc: () => { rpc = HELIUS; return host.connectionChanged(); },
+    };
+  }
+
+  it.each([null, proxy])("keeps the unlock mark only after the timed-out owner hello succeeds on reconnect (case %#)", async rpc => {
+    const test = background(false, true, rpc);
+    await test.host.ensureStarted();
+    expect(test.host.state.status).toBe("error");
+    expect(existsSync(test.mark())).toBe(false);
+    await test.host.ensureStarted();
+    expect(await waitFor(test.settled)).toBe(true);
+    expect(test.opening).toHaveBeenCalledTimes(2);
+    expect(readFileSync(test.mark(), "utf8").trim()).toBe(connectionMark(test.secret, rpc, table));
+    expect(test.host.onAgencConnection()).toBe(true);
+    expect(test.lines.join("\n")).not.toContain("older Solana settings");
+    expect(test.stop).not.toHaveBeenCalled();
+  });
+
+  it.each(["no mark", "bare RPC mark"])("waits for paid work then replaces a wallet with %s once", async kind => {
+    const rpc = kind === "bare RPC mark" ? proxy : null;
+    const test = background(true, false, rpc);
+    const previous = test.mark();
+    if (kind === "bare RPC mark") writeFileSync(previous, connectionMark(test.secret, rpc));
+    test.claims.job("working");
+    await test.host.ensureStarted();
+    expect(await waitFor(test.claims.held)).toBe(true);
+    expect(test.stop).not.toHaveBeenCalled();
+    test.claims.job(null);
+    expect(await waitFor(() => test.mark() !== previous && test.settled())).toBe(true);
+    expect(readFileSync(test.mark(), "utf8").trim()).toBe(connectionMark(test.secret, rpc, table));
+    await test.host.retry();
+    expect(await waitFor(test.settled)).toBe(true);
+    expect(test.stop).toHaveBeenCalledOnce();
+  });
+
+  it("does not restart a replacement after its first owner hello times out", async () => {
+    const test = background(true, true);
+    const previous = test.mark();
+    await test.host.ensureStarted();
+    expect(await waitFor(() => test.mark() !== previous && test.host.state.status === "error")).toBe(true);
+    expect(existsSync(test.mark())).toBe(false);
+    await test.host.ensureStarted();
+    expect(await waitFor(test.settled)).toBe(true);
+    expect(readFileSync(test.mark(), "utf8").trim()).toBe(connectionMark(test.secret, null, table));
+    expect(test.stop).toHaveBeenCalledOnce();
+  });
+
+  it("still applies an RPC change after a table restart and a failed hello", async () => {
+    const test = background(true, true);
+    const previous = test.mark();
+    await test.host.ensureStarted();
+    expect(await waitFor(() => test.mark() !== previous && test.host.state.status === "error")).toBe(true);
+    const replacement = test.mark();
+    await test.changeRpc();
+    expect(await waitFor(() => test.mark() !== replacement && test.settled())).toBe(true);
+    expect(readFileSync(replacement, "utf8").trim()).toBe(connectionMark(test.secret, null, table));
+    expect(readFileSync(test.mark(), "utf8").trim()).toBe(connectionMark(test.secret, HELIUS, table));
+    expect(test.stop).toHaveBeenCalledTimes(2);
+    expect(test.lines.join("\n")).not.toContain(KEY);
+  });
+
+  it("cannot give the pending mark to another owner or restart again under a fresh unit name", async () => {
+    const test = background(true, true);
+    const previous = test.mark();
+    await test.host.ensureStarted();
+    expect(await waitFor(() => test.mark() !== previous && test.host.state.status === "error")).toBe(true);
+    test.changeOwner();
+    await test.host.ensureStarted();
+    expect(await waitFor(test.settled)).toBe(true);
+    expect(existsSync(test.mark())).toBe(false);
+    expect(test.lines.join("\n")).toContain("Leaving the wallet running");
+    expect(test.stop).toHaveBeenCalledOnce();
   });
 });
 

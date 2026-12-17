@@ -8,7 +8,8 @@ export interface TurnLoginAction {
   run(turnId: string): Promise<OutsideChatActionResult>;
 }
 
-export function SignedOutLine({ turnId, action, retry }: {
+export function SignedOutLine({ turnId, message, action, retry }: {
+  readonly message: string;
   readonly turnId: string; readonly action?: TurnLoginAction | undefined; readonly retry?: (() => void) | undefined;
 }) {
   const [opening, setOpening] = useState(false);
@@ -27,7 +28,7 @@ export function SignedOutLine({ turnId, action, retry }: {
     }
   }
   return <section className="notice-line chat-open" aria-label="Not signed in">
-    <strong>Not signed in</strong>
+    <strong>{message}</strong>
     {action && <button type="button" disabled={opening} onClick={() => void activate()}>{action.label}</button>}
     {retry && <button type="button" disabled={opening} onClick={retry}>Retry</button>}
     {error && <span role="alert">{error}</span>}

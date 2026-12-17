@@ -5,6 +5,7 @@
  * as before.
  */
 import type { AgentView, EarnFundingQuote, Money, OfferView } from "../../../../vendor/agenc-wallet/types.js";
+import { exactAmount } from "../../../../vendor/agenc-wallet/format.js";
 import { marketDollars } from "../../market.js";
 import { useOfferEditQuote } from "./offerEditQuote.js";
 
@@ -35,9 +36,17 @@ export function takeBackWarningText(service: string, needs: Money | null): strin
     : `${service} is on offer. With all of its money taken back it stops taking jobs until money comes back: it needs ${amount} to take them.`;
 }
 
-export function TakeBackWarning({ agent }: { readonly agent: AgentView }) {
+export function usdcTakeBackWarning(service: string, deposits?: Money): string {
+  return deposits
+    ? `${service} is on offer. Leave ${exactAmount(deposits)} for job deposits.`
+    : `${service} is on offer. Taking USDC back may leave too little for job deposits.`;
+}
+
+export function TakeBackWarning({ agent, usdc = false }: { readonly agent: AgentView; readonly usdc?: boolean }) {
   const offer = offerOnOffer(agent);
   const { quote } = useOfferEditQuote(offer === null ? null : { agentId: agent.id, offerId: offer.id });
   if (offer === null) return null;
-  return <p className="market-warn-box" role="note">{takeBackWarningText(offer.name, runningNeeds(quote))}</p>;
+  return <p className="market-warn-box" role="note">{usdc
+    ? usdcTakeBackWarning(offer.name, quote?.sellerFunding?.usdcDeposits)
+    : takeBackWarningText(offer.name, runningNeeds(quote))}</p>;
 }

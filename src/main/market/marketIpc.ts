@@ -26,6 +26,7 @@ import { constants } from "node:fs";
 import { tmpdir } from "node:os";
 import { quarantine } from "../displayArtifactFile.js";
 import type { WalletMethod } from "../../vendor/agenc-wallet/protocol.js";
+import { isTransferRequest } from "../../vendor/agenc-wallet/money-operations.js";
 import type { MarketEarnQuoteRequest, MarketEarnsNotBack } from "../../shared/market.js";
 import type {
   MarketBackupPickResult,
@@ -139,6 +140,12 @@ export async function panelCall(
   method: WalletMethod,
   params: unknown,
 ): Promise<MarketCallResult> {
+  if (method === "wallet.transferQuote" && !isTransferRequest(params)) {
+    return { ok: false, error: { code: "BAD_REQUEST", message: "Check the currency, amount and recipient." } };
+  }
+  if (method === "wallet.confirmTransfer" && !z.object({ id: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/) }).strict().safeParse(params).success) {
+    return { ok: false, error: { code: "BAD_REQUEST", message: "Review a new transfer quote." } };
+  }
   if (method === "earn.quote") {
     const answer = await host.earnQuote(params as MarketEarnQuoteRequest);
     return answer.ok ? { ok: true, result: answer.quote } : answer;

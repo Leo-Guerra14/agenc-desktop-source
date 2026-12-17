@@ -10,7 +10,7 @@
 import type { ApprovalView, EarnFundingQuote, Money } from "../../../../vendor/agenc-wallet/types.js";
 import { formatUsd } from "../../../../vendor/agenc-wallet/format.js";
 import { outputAgreementFromSpec } from "../../../../vendor/agenc-wallet/job-exchange.js";
-import type { MarketOfferAsk } from "../../../../shared/market.js";
+import { approvalPayerName, type MarketOfferAsk } from "../../../../shared/market.js";
 import { durationWords, whenWords } from "./plainWords.js";
 import { centsAddingUp, evenedTexts } from "./centsAddUp.js";
 import { approvalSplit, contestRegistration, type SplitLine } from "./approvalSplit.js";
@@ -18,6 +18,8 @@ import { exactSol } from "./DollarsFirst.js";
 
 /** At most this many plain lines under the total. */
 export const MOST_SHORT_LINES = 4;
+
+export const POST_LIMIT_WORDS = "This job is over the agent's spend limit. Approve this job once or decline it.";
 
 /** A money figure in US cents, from the wallet's cents or its exact dollar string; null when it has none. */
 export function centsOf(money: Money | null | undefined): number | null {
@@ -36,12 +38,14 @@ export function centsText(cents: number): string {
 
 /** A money figure in cents, or null. */
 export function moneyText(money: Money | null | undefined): string | null {
+  if (money?.mint) return exactSol(money);
   const cents = centsOf(money);
   return cents === null ? null : centsText(cents);
 }
 
 /** For Details: "$0.67 (0.01 SOL)", dollars in cents with SOL beside them. */
 export function detailMoneyText(money: Money): string {
+  if (money.mint) return exactSol(money);
   const dollars = moneyText(money);
   const sol = exactSol(money);
   return dollars === null ? sol : `${dollars} (${sol})`;
@@ -234,10 +238,14 @@ export function shortApprovalCard(given: ApprovalView): ShortCard {
   const deadline = request && typeof approval.terms?.deadline === "number" && approval.terms.deadline > 0
     ? `by ${whenWords(approval.terms.deadline * 1000)}` : null;
   const delivery = typeof deliverySecs === "number" && deliverySecs > 0 ? durationWords(deliverySecs) : deadline;
-  const totalMoney = approval.total ?? sum([approval.price, approval.deposits]);
+  const totalMoney = approval.total ?? (approval.price.mint ? approval.deposits : sum([approval.price, approval.deposits]));
   const totalText = moneyText(totalMoney);
   const fromMain = nonZero(approval.fromMain);
-  const total = totalText === null ? null
+  const from = approvalPayerName(given);
+  const payment = approval.price.mint
+    ? { label: from ? `From ${from}` : "Total", value: `${price} + ${exactSol(totalMoney)}` }
+    : { label: "From your main balance", value: detailMoneyText(approval.fromMain) };
+  const total = approval.price.mint ? payment.value + (from ? ` from ${from}` : "") : totalText === null ? null
     : fromMain ? `Moves ${moneyText(approval.fromMain) ?? totalText} from your main balance`
     : `${totalText} from ${approval.agentName}'s own money`;
   const returned = approval.refundableDeposit ?? (() => {
@@ -252,7 +260,7 @@ export function shortApprovalCard(given: ApprovalView): ShortCard {
     : approval.terms?.reviewWindowSecs === undefined ? undefined
       : { label: "Paid automatically if left unreviewed for", value: durationWords(approval.terms.reviewWindowSecs) };
   const split = approvalSplit(approval);
-  if (split !== null) return splitApprovalCard(approval, split, { request, price, delivery, total, ifNeeded, review });
+  if (split !== null) return splitApprovalCard(approval, split, { request, price, delivery, total, payment, ifNeeded, review });
   const lines: ShortLine[] = [
     line("Comes back when the job ends", returned),
     line("Fees, not returned", approval.fees),
@@ -262,7 +270,7 @@ export function shortApprovalCard(given: ApprovalView): ShortCard {
   // The price and the lines under it add up to the total (real test 4 read 0.10 + 1.19 + 0.45 under $1.73).
   // The fee keeps its own rounding, as Market and the wallet history show it; what comes back takes the cent left over.
   const shownLines = [...lines.filter((entry) => entry.label === "Fees, not returned"), ...lines.filter((entry) => entry.label === "Comes back when the job ends")];
-  const even = shownLines.length > 0 ? evenedTexts(fromMain ? approval.fromMain : totalMoney,
+  const even = !approval.price.mint && shownLines.length > 0 ? evenedTexts(fromMain ? approval.fromMain : totalMoney,
     [approval.price, ...shownLines.map((entry) => entry.label === "Fees, not returned" ? approval.fees : returned)], centsOf, centsText) : null;
   // Details say the same cents as the lines above them (rt5 A 4: "Fees, not returned $0.44" over "$0.45").
   const shownText = (money: Money, label: string): string => {
@@ -280,8 +288,8 @@ export function shortApprovalCard(given: ApprovalView): ShortCard {
     { label: request ? "Reward" : "Price", value: detailMoneyText(approval.price) },
     { label: "Deposits and fees", value: depositsText },
     { label: "Of that, not returned", value: shownText(approval.fees, "Fees, not returned") },
-    ...(approval.total ? [{ label: "Together", value: detailMoneyText(approval.total) }] : []),
-    { label: "From your main balance", value: detailMoneyText(approval.fromMain) },
+    ...(approval.total ? [{ label: approval.price.mint ? "SOL needed now" : "Together", value: detailMoneyText(approval.total) }] : []),
+    payment,
     ...(ifNeeded !== undefined ? [{ label: IF_NEEDED_LABEL, value: detailMoneyText(ifNeeded) }] : []),
     ...(review ? [review] : []),
   ];
@@ -298,7 +306,7 @@ export function shortApprovalCard(given: ApprovalView): ShortCard {
  * marketplace record under it, then the share of the price and the record paid only if needed.
  */
 function splitApprovalCard(approval: ApprovalView, split: readonly SplitLine[], at: {
-  request: boolean; price: string | null; delivery: string | null; total: string | null; ifNeeded: Money | undefined; review: DetailRow | undefined;
+  request: boolean; price: string | null; delivery: string | null; total: string | null; payment: DetailRow; ifNeeded: Money | undefined; review: DetailRow | undefined;
 }): ShortCard {
   const byKey = (key: SplitLine["key"]) => split.find((entry) => entry.key === key);
   // A request pays a reward, a hire a price (w11 5: a request card said "Of the price").
@@ -330,8 +338,8 @@ function splitApprovalCard(approval: ApprovalView, split: readonly SplitLine[], 
     ...(approval.marketFee ? [{ label: `Marketplace share, up to ${approval.marketFee.bps / 100}% of the ${at.request ? "reward" : "price"}`, value: detailMoneyText(approval.marketFee.amount) }] : []),
     ...split.map((entry) => ({ label: entry.label, value: detailMoneyText(entry.amount) })),
     ...contestRegistration(approval).map((entry) => ({ label: entry.label, value: detailMoneyText(entry.amount) })),
-    ...(approval.total ? [{ label: "Together", value: detailMoneyText(approval.total) }] : []),
-    { label: "From your main balance", value: detailMoneyText(approval.fromMain) },
+    ...(approval.total ? [{ label: approval.price.mint ? "SOL needed now" : "Together", value: detailMoneyText(approval.total) }] : []),
+    at.payment,
     ...(at.ifNeeded !== undefined ? [{ label: IF_NEEDED_LABEL, value: detailMoneyText(at.ifNeeded) }] : []),
     ...(at.review ? [at.review] : []),
   ];
@@ -356,7 +364,7 @@ function minus(money: Money, part: Money): Money {
  * and the fees. What comes back is unchanged, since it never held it.
  */
 function withoutIfNeeded(approval: ApprovalView, ifNeeded: Money): ApprovalView {
-  const fromMain = nonZero(approval.fromMain) ? minus(approval.fromMain, ifNeeded) : approval.fromMain;
+  const fromMain = !approval.fromMain?.mint && nonZero(approval.fromMain) ? minus(approval.fromMain, ifNeeded) : approval.fromMain;
   return {
     ...approval,
     deposits: minus(approval.deposits, ifNeeded),

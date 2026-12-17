@@ -222,7 +222,7 @@ it("prices the capped native Gemini request and fits the per-call ceiling", () =
 
 it("leaves the other agents' first-call holds unchanged", () => {
   expect(Object.fromEntries(Object.entries(acpFirstCallPrices).filter(([id]) => !id.startsWith("antigravity"))
-    .map(([id, p]) => [id, p.tokenHold]))).toEqual({ grok: 500000, opencode: 262144, "opencode-go": 262144, hermes: 131072 });
+    .map(([id, p]) => [id, p.tokenHold]))).toEqual({ grok: 500000, opencode: 262144, "opencode-go": 262144, hermes: 131072, dsh: 131072 });
 });
 
 it("admits a Gemini request at the cap and refuses one over it before it leaves the host", async () => {

@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1] / "packaging"
 TAG = "agent-rooms-v1"
 # A rebuilt image goes out under a new tag: a published release's files are never replaced, since every Desktop that
 # pins them downloads them by name. 0.1.23 rebuilt Codex's room with Codex 0.173.0.
-TAGS = {"codex": "agent-rooms-v2"}
+TAGS = {"codex": "agent-rooms-v2", "dsh": "agent-rooms-v3"}
 BLOCK = 1024 * 1024
 HEADER = 4096
 AGENTS = {
@@ -21,8 +21,9 @@ AGENTS = {
     "hermes": ("Hermes Agent", "acp"),
     "antigravity": ("Antigravity CLI", "acp"),
     "pi": ("Pi", "pi"),
+    "dsh": ("DeepSeek Harness", "dsh"),
 }
-PINS = {"claude-code": "job-room-agent", "codex": "job-room-codex", "acp": "job-room-acp", "pi": "job-room-pi"}
+PINS = {"claude-code": "job-room-agent", "codex": "job-room-codex", "acp": "job-room-acp", "pi": "job-room-pi", "dsh": "job-room-dsh"}
 
 
 def checked_image(directory, manifest):
@@ -99,7 +100,7 @@ def prepare(inputs, output, only=None, write_pins=False):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("inputs", type=Path, help="Each CPU folder contains base, claude-code, codex and acp.")
+    parser.add_argument("inputs", type=Path, help="Each CPU folder contains base and the requested image groups.")
     parser.add_argument("output", type=Path, help="A new folder for the release assets.")
     parser.add_argument("--only", action="append", choices=sorted(PINS), help="Prepare only this image group.")
     parser.add_argument("--write-pins", action="store_true", help="Write packaging/job-room-images from these inputs instead of checking them.")

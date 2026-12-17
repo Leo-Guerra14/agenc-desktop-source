@@ -8,6 +8,7 @@
 
 import type { AgentView, ApprovalView, Money } from "../../../../vendor/agenc-wallet/types.js";
 import { marketDollars } from "../../market.js";
+import { exactAmount } from "../../../../vendor/agenc-wallet/format.js";
 import { add, subtract } from "./parts.js";
 
 /** The agent a new hire form starts with: the chats' own agent when it can pay, else none (the person picks). */
@@ -24,7 +25,7 @@ const isZero = (money: Money | undefined): boolean => money === undefined || /^0
 
 /** What moves now, as the form's Together line says: the total less the record cost paid only if needed. */
 export function hireMovesNow(quote: Pick<ApprovalView, "total" | "price" | "deposits" | "networkFees" | "retainedRent" | "cancellationRent">): Money {
-  const together = quote.total ?? add(quote.price, quote.deposits);
+  const together = quote.total ?? (quote.price.mint ? quote.deposits : add(quote.price, quote.deposits));
   const ifNeeded = quote.networkFees && quote.retainedRent && quote.cancellationRent && !isZero(quote.cancellationRent) ? quote.cancellationRent : null;
   return ifNeeded === null ? together : subtract(together, ifNeeded);
 }
@@ -33,6 +34,7 @@ export function hireMovesNow(quote: Pick<ApprovalView, "total" | "price" | "depo
 export function hireButtonLabel(quote: Parameters<typeof hireMovesNow>[0] | undefined, busy: boolean): string {
   if (busy) return "Hiring…";
   if (quote === undefined) return "Hire";
+  if (quote.price.mint) return `Hire for ${exactAmount(quote.price)} + ${exactAmount(hireMovesNow(quote))}`;
   const moves = hireMovesNow(quote);
   const words = marketDollars(moves);
   if (words !== null) return `Hire for ${words} in all`;
@@ -47,6 +49,7 @@ export function hireButtonLabel(quote: Parameters<typeof hireMovesNow>[0] | unde
 export function postButtonLabel(quote: Parameters<typeof hireMovesNow>[0] | undefined, busy: boolean): string {
   if (busy) return "Posting…";
   if (quote === undefined) return "Post";
+  if (quote.price.mint) return `Post for ${exactAmount(quote.price)} + ${exactAmount(hireMovesNow(quote))}`;
   const words = marketDollars(hireMovesNow(quote));
   if (words !== null) return `Post for ${words} in all`;
   const reward = marketDollars(quote.price);

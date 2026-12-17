@@ -1,8 +1,8 @@
 /**
  * Any agent that speaks the Agent Client Protocol (ACP) over stdio as a chat's
  * agent: Grok Build (`grok agent --no-leader stdio`), Antigravity CLI (`agy acp`), Gemini
- * CLI (`gemini --acp`, `--experimental-acp` before 0.33), OpenCode (`opencode acp`) and Hermes Agent
- * (`hermes acp`). JSON-RPC 2.0, one message per line. Written from the
+ * CLI (`gemini --acp`, `--experimental-acp` before 0.33), OpenCode (`opencode acp`), Hermes Agent
+ * (`hermes acp`) and DeepSeek Harness (`dsh acp`). JSON-RPC 2.0, one message per line. Written from the
  * protocol's public schema and the handshakes recorded from these CLIs on
  * this PC (fixtures/acp-*.jsonl).
  *
@@ -48,7 +48,7 @@ import {
   type OutsideModelCatalog, type OutsideModelChoice, type PermissionAnswer,
 } from "./engine.js";
 import {
-  NO_OUTSIDE_MODES, outsideCommands, outsideModeLabel, outsideModelLabel, type OutsideAgentId, type OutsideChatModes, type OutsideCommand,
+  DSH_SIGN_IN, NO_OUTSIDE_MODES, outsideCommands, outsideModeLabel, outsideModelLabel, type OutsideAgentId, type OutsideChatModes, type OutsideCommand,
   type OutsideModelOption,
 } from "../../../shared/outsideAgents.js";
 import type { StepKind } from "../../../shared/chatTurn.js";
@@ -108,7 +108,7 @@ export interface AcpCapabilities {
 interface SessionOptions {
   /** "config": session/set_config_option with this option id; "models": session/set_model. */
   readonly modelVia: { readonly kind: "config"; readonly id: string } | { readonly kind: "models" } | null;
-  readonly models: readonly { readonly id: string; readonly name: string; readonly description?: string }[];
+  readonly models: readonly { readonly id: string; readonly configValue?: string; readonly name: string; readonly description?: string }[];
   readonly currentModel?: string;
   readonly effortVia: { readonly id: string } | null;
   readonly efforts: readonly string[];
@@ -214,13 +214,24 @@ function selectOptions(option: Json): { value: string; name: string; description
   });
 }
 
+/** dsh's select value is a JSON pair. Keep the exact wire value for set_config_option.
+ * Desktop stores a safe provider/model id, the same shape as OpenCode's. */
+function dshModelId(value: string): string | null {
+  try {
+    const pair: unknown = JSON.parse(value);
+    if (!Array.isArray(pair) || pair.length !== 2 || typeof pair[0] !== "string" || typeof pair[1] !== "string"
+      || pair[0].includes("/") || !safeCliName(pair[0]) || !safeCliName(pair[1])) return null;
+    return safeCliName(`${pair[0]}/${pair[1]}`);
+  } catch { return null; }
+}
+
 /**
  * The model, effort and mode choices in a session/new (or load, or resume)
  * answer, a config_option_update or a current_mode_update. Modes come from a
  * config option of the mode category when the agent offers one (the newer
  * form), else from its `modes` state (`availableModes`, `currentModeId`).
  */
-export function acpSessionOptions(result: Json, previous: SessionOptions = EMPTY_OPTIONS): SessionOptions {
+export function acpSessionOptions(result: Json, previous: SessionOptions = EMPTY_OPTIONS, harness?: OutsideAgentId): SessionOptions {
   let next: SessionOptions = previous;
   const config = Array.isArray(result.configOptions) ? result.configOptions.filter(isRecord) : null;
   if (config !== null) {
@@ -245,9 +256,15 @@ export function acpSessionOptions(result: Json, previous: SessionOptions = EMPTY
     const model = config.find(option => option.category === "model" || option.id === "model");
     const effort = config.find(option => option.category === "thought_level" || option.id === "reasoning_effort" || option.id === "effort");
     if (model !== undefined && typeof model.id === "string") {
-      const models = selectOptions(model).map(option => ({ id: option.value, name: option.name, ...(option.description !== undefined ? { description: option.description } : {}) }));
+      const modelId = (value: string) => harness === "dsh" ? dshModelId(value) : value;
+      const models = selectOptions(model).flatMap(option => {
+        const id = modelId(option.value);
+        return id === null ? [] : [{ id, name: option.name, ...(harness === "dsh" ? { configValue: option.value } : {}),
+          ...(option.description !== undefined ? { description: option.description } : {}) }];
+      });
+      const currentModel = typeof model.currentValue === "string" ? modelId(model.currentValue) : null;
       next = { ...next, modelVia: { kind: "config", id: model.id }, models,
-        ...(typeof model.currentValue === "string" ? { currentModel: model.currentValue } : {}) };
+        ...(currentModel !== null ? { currentModel } : {}) };
     }
     if (effort !== undefined && typeof effort.id === "string") {
       next = { ...next, effortVia: { id: effort.id }, efforts: selectOptions(effort).map(option => option.value),
@@ -569,7 +586,7 @@ export class AcpEngine implements OutsideAgentEngine {
     }));
     return { harness: this.harness, models,
       capabilities: { setModel: options.modelVia !== null, setEffort: options.effortVia !== null },
-      source: models.length > 0 ? "cli" : "documented", offersDefault: true,
+      source: models.length > 0 ? "cli" : "documented", offersDefault: this.harness !== "dsh",
       ...(options.currentModel !== undefined ? { defaultModel: { resolvedModel: options.currentModel,
         label: outsideModelLabel(options.models.find(model => model.id === options.currentModel)?.name ?? options.currentModel),
         efforts: [...options.efforts] } } : {}) };
@@ -655,7 +672,7 @@ export class AcpEngine implements OutsideAgentEngine {
     const pending = this.#pendingCommands;
     this.#pendingCommands = null;
     if (pending !== null && pending.sessionId === this.#sessionId) this.#events.emit({ type: "commands", commands: pending.commands });
-    this.#options2 = acpSessionOptions(result, EMPTY_OPTIONS);
+    this.#options2 = acpSessionOptions(result, EMPTY_OPTIONS, this.harness);
     this.#events.emit({ type: "session", agentSessionId: this.#sessionId!,
       ...(this.#options2.currentModel !== undefined ? { model: this.#options2.currentModel } : {}),
       ...(this.#options2.currentEffort !== undefined ? { effort: this.#options2.currentEffort } : {}) });
@@ -669,17 +686,22 @@ export class AcpEngine implements OutsideAgentEngine {
     const model = choice.model;
     if (model !== null && model !== (this.#applied?.model ?? options.currentModel ?? null)) {
       if (options.modelVia?.kind === "config") {
-        const result = await this.#request("session/set_config_option", { sessionId: this.#sessionId, configId: options.modelVia.id, value: model });
-        this.#options2 = acpSessionOptions(result, this.#options2);
+        const value = this.harness === "dsh" ? options.models.find(option => option.id === model)?.configValue : model;
+        if (value === undefined) throw new Error("Choose a model that DeepSeek Harness offers.");
+        const result = await this.#request("session/set_config_option", { sessionId: this.#sessionId, configId: options.modelVia.id, value });
+        this.#options2 = acpSessionOptions(result, this.#options2, this.harness);
       } else if (options.modelVia?.kind === "models") {
         await this.#request("session/set_model", { sessionId: this.#sessionId, modelId: model });
         this.#options2 = { ...this.#options2, currentModel: model };
       }
     }
     const effort = choice.effort;
-    if (effort !== null && options.effortVia !== null && effort !== (this.#applied?.effort ?? options.currentEffort ?? null)) {
-      const result = await this.#request("session/set_config_option", { sessionId: this.#sessionId, configId: options.effortVia.id, value: effort });
-      this.#options2 = acpSessionOptions(result, this.#options2);
+    const updated = this.harness === "dsh" ? this.#options2 : options;
+    // A dsh model switch may reset effort. Its fresh config takes precedence over the last pick.
+    const currentEffort = this.harness === "dsh" ? updated.currentEffort : this.#applied?.effort ?? updated.currentEffort;
+    if (effort !== null && updated.effortVia !== null && effort !== currentEffort) {
+      const result = await this.#request("session/set_config_option", { sessionId: this.#sessionId, configId: updated.effortVia.id, value: effort });
+      this.#options2 = acpSessionOptions(result, this.#options2, this.harness);
     }
     this.#applied = choice;
     this.#events.emit({ type: "session", agentSessionId: this.#sessionId,
@@ -699,7 +721,7 @@ export class AcpEngine implements OutsideAgentEngine {
     if (id === options.currentMode || !options.modes.some(mode => mode.id === id)) { this.#modePick = null; return; }
     if (options.modeVia?.kind === "config") {
       const result = await this.#request("session/set_config_option", { sessionId: this.#sessionId, configId: options.modeVia.id, value: id });
-      this.#options2 = { ...acpSessionOptions(result, this.#options2), currentMode: id };
+      this.#options2 = { ...acpSessionOptions(result, this.#options2, this.harness), currentMode: id };
     } else if (options.modeVia?.kind === "modes") {
       await this.#request("session/set_mode", { sessionId: this.#sessionId, modeId: id });
       this.#options2 = { ...this.#options2, currentMode: id };
@@ -784,7 +806,8 @@ export class AcpEngine implements OutsideAgentEngine {
     if (this.#process !== process) return;
     this.#process = null;
     this.#sessionLive = false;
-    const reason = stopReason(process.stderrTail());
+    // A provider can echo credential details in its diagnostics. Keep them out of the chat and its history.
+    const reason = this.harness === "dsh" ? undefined : stopReason(process.stderrTail());
     for (const [id, call] of this.#calls) {
       clearTimeout(call.timer);
       call.reject(new Error(reason !== undefined ? `${this.#options.label} stopped: ${reason}` : `${this.#options.label} stopped.`));
@@ -833,16 +856,29 @@ export class AcpEngine implements OutsideAgentEngine {
         const data = message.error.data;
         const reason = typeof data === "string" ? data : isRecord(data) && typeof data.message === "string" ? data.message : null;
         const httpStatus = isRecord(data) && typeof data.http_status === "number" ? data.http_status : null;
+        // The tested dsh previews open sessions without a key. Only the prompt reports the missing
+        // DeepSeek login. Never inspect .credentials.yaml or infer a login from a model list.
+        const said = typeof message.error.message === "string" ? message.error.message : null;
+        const missingDeepSeek = this.harness === "dsh" && call.method === "session/prompt" && message.error.code === -32603
+          && (said?.startsWith('Internal error: turn failed: llm-deepseek: no API key for provider route "deepseek-official"')
+            || said === "Internal error: turn failed: DeepSeek Messages request failed (401)");
         // ACP v1 reserves -32000 for authentication. Advertising methods alone is normal even when signed in.
         // Gemini CLI before ACP v1's code (0.29.3, measured 2026-11-19) answers a signed-out session start
         // with code 401 ("Interactive consent could not be obtained"); only there does 401 mean signed out.
         // A 401 from the agent's own service means its sign-in is no longer good, on any call.
-        if (message.error.code === -32000 || (message.error.code === 401 && SESSION_START_METHODS.has(call.method)) || httpStatus === 401) {
-          call.reject(new OutsideAuthRequired(this.#options.timeline ? "Not signed in"
+        if (missingDeepSeek || message.error.code === -32000 || (message.error.code === 401 && SESSION_START_METHODS.has(call.method)) || httpStatus === 401) {
+          call.reject(new OutsideAuthRequired(this.harness === "dsh" ? DSH_SIGN_IN : this.#options.timeline ? "Not signed in"
             : `${this.#options.label} needs its own sign-in first. Open it in its own screen, sign in there, then come back.`));
           return;
         }
-        const said = typeof message.error.message === "string" ? message.error.message : null;
+        if (this.harness === "dsh") {
+          // dsh forwards upstream error messages verbatim. Keep provider text out of logs and saved turns.
+          const failure = call.method === "session/prompt" ? "DeepSeek Harness could not finish this request."
+            : call.method === "session/set_config_option" ? "DeepSeek Harness could not change this setting."
+            : "DeepSeek Harness could not open this chat.";
+          call.reject(new Error(failure));
+          return;
+        }
         // The agent's own reason replaces a bare "Internal error"; any other message keeps it beside.
         const generic = said === null || /^internal error\.?$/i.test(said.trim());
         call.reject(new Error(generic && reason !== null ? reason
@@ -878,7 +914,9 @@ export class AcpEngine implements OutsideAgentEngine {
     const askId = `acp-ask-${this.#askSeq}`;
     this.#asks.set(askId, { rpcId, allow: pick("allow_once"), reject: pick("reject_once") });
     const callId = typeof tool.toolCallId === "string" ? tool.toolCallId : undefined;
-    const said = text(tool.title, 200);
+    // dsh-acp sends just toolCallId. The preceding tool_call carries its title and input.
+    const pending = this.harness === "dsh" ? callId : undefined;
+    const said = text(tool.title, 200) ?? (pending ? this.#tools.get(pending)?.name : undefined);
     // OpenCode 2.3 titles a file ask with the file's full path. A path is not
     // a tool name (the card spelled it out, lowercased, as words): the card is
     // named by the step's kind, and the path is what it acts on.
@@ -887,7 +925,8 @@ export class AcpEngine implements OutsideAgentEngine {
     // Claude Code's are, and the command is what it runs.
     const commandAsk = tool.kind === "execute";
     const title = pathTitle || commandAsk ? acpPermissionToolForKind(tool.kind) : said ?? text(tool.kind, 40) ?? "a step";
-    const input = tool.rawInput !== undefined ? tool.rawInput : pathTitle ? { path: said } : commandAsk && said !== undefined ? { command: said } : undefined;
+    const input = tool.rawInput !== undefined ? tool.rawInput : pathTitle ? { path: said } : commandAsk && said !== undefined ? { command: said }
+      : pending ? this.#inputs.get(pending) : undefined;
     this.#events.emit({ type: "permission", askId, toolName: title,
       ...(input !== undefined ? { input } : {}),
       ...(callId !== undefined ? { callId } : {}),
@@ -934,7 +973,7 @@ export class AcpEngine implements OutsideAgentEngine {
     if (update === null) return;
     const kind = update.sessionUpdate;
     if (kind === "config_option_update" || kind === "current_mode_update") {
-      this.#options2 = acpSessionOptions(update, this.#options2);
+      this.#options2 = acpSessionOptions(update, this.#options2, this.harness);
       return;
     }
     // The session's cost so far (ACP's usage_update carries it whole), in or between turns.
@@ -993,7 +1032,8 @@ export class AcpEngine implements OutsideAgentEngine {
     const locations = Array.isArray(update.locations) ? update.locations.filter(isRecord) : [];
     const location = locations.find(location => typeof location.path === "string")?.path as string | undefined;
     const title = text(update.title, 200);
-    const kind = acpStepKind(update.kind);
+    // dsh-acp/src/updates.ts labels every step "other". Let the timeline infer the kind from the tool name.
+    const kind = this.harness === "dsh" && update.kind === "other" ? undefined : acpStepKind(update.kind);
     const rawInput = isRecord(update.rawInput) && Object.keys(update.rawInput).length > 0 ? update.rawInput : undefined;
     const inputPath = rawInput?.path ?? rawInput?.filePath ?? rawInput?.file_path;
     const path = location ?? (typeof inputPath === "string" ? inputPath : undefined);

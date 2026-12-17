@@ -1,0 +1,826 @@
+import { act, createElement } from "react";
+import { afterEach, describe, it, expect, vi } from "vitest";
+import { renderToStaticMarkup } from "react-dom/server";
+import { buttonNamed, installMiniDom, MiniEvent } from "../../../../../tests/helpers/mini-dom.js";
+import { USDC_MINT } from "../../../../vendor/agenc-wallet/format.js";
+import type { TransferRequest } from "../../../../vendor/agenc-wallet/money-operations.js";
+import type { ActivityView, AgentView, ApprovalView, ServiceView, WalletOverview } from "../../../../vendor/agenc-wallet/types.js";
+import { forgetMarketPanel, marketBalanceTotal, marketDollars, PANEL_READ_MS, useMarketPanel } from "../../market.js";
+import { freshUsdcAmount, historyBalances, MarketHome, transferAmount } from "./MarketHome.js";
+import { matchesTransferQuote } from "./ConnectedJobPanels.js";
+import { TransferQuote } from "./TransferQuote.js";
+import { usdcTakeBackWarning } from "./TakeBackWarning.js";
+import { JobQuoteDetails } from "./parts.js";
+import { exactMoney } from "./SellerQuote.js";
+import { exactSol } from "./DollarsFirst.js";
+import { moneyText, shortApprovalCard } from "./chatCardWords.js";
+import { JobMargin } from "./JobMargin.js";
+import { matchesDisplayedHire } from "./displayedHire.js";
+import { hireButtonLabel, postButtonLabel } from "./hireFormWords.js";
+import { reviewAmount } from "./JobReview.js";
+import { ChatApprovalCard } from "./ChatMarketCard.js";
+const price = { mint: USDC_MINT, decimals: 6, units: "1000001", lamports: "1000001", usdCents: null };
+const token = (units: string) => ({ ...price, units, lamports: units });
+const fee = { lamports: "5000", usdCents: 0.1 };
+const quote = {
+  price,
+  service: null,
+  total: fee,
+  deposits: fee,
+  fees: fee,
+  fromMain: fee,
+  expiresAt: 1000,
+} as ApprovalView;
+describe("USDC in Market", () => {
+  it("keeps the send, give and take back inputs in their chosen currency", () => {
+    expect(transferAmount(false, "28.41")).toEqual({ asset: "SOL", amount: { usdCents: 2841 } });
+    expect(transferAmount(true, "28.41")).toEqual({ asset: "USDC", amount: { units: "28410000" } });
+    expect(transferAmount(true, "0.000001")?.amount).toEqual({ units: "1" });
+    for (const bad of ["0", "1.0000001", "1e3", "-1", "18446744073709.551616"]) expect(transferAmount(true, bad)).toBeNull();
+    expect(usdcTakeBackWarning("Writer", price)).toContain("Leave 1.000001 USDC");
+  });
+  it("offers SOL and USDC without using the job reward input for transfers", () => {
+    const change = vi.fn();
+    const control = CurrencyChoice({ enabled: true, usdc: false, disabled: false, onChange: change })!;
+    const html = renderToStaticMarkup(control);
+    expect(html).toContain("SOL");
+    expect(html).toContain("USDC");
+    control.props.onChange("USDC");
+    control.props.onChange("SOL");
+    expect(change.mock.calls).toEqual([[true], [false]]);
+    for (const action of ["send", "give", "take back"]) {
+      const label = `Amount to ${action} in USDC`;
+      const input = renderToStaticMarkup(createElement(UsdcInput, { transfer: true, label, value: "28.41", disabled: false, onChange() {} }));
+      expect(input).toContain(label);
+      expect(input).toContain("Fees and rent use SOL.");
+      expect(input).not.toContain("USDC jobs");
+    }
+  });
+  it("binds the review to the outside address and exact token amount and shows both debits", () => {
+    const request = { kind: "withdraw", asset: "USDC", to: "A".repeat(44), amount: { units: price.units } } as const;
+    const terms = { id: "q", kind: "withdraw", asset: "USDC", network: "mainnet", payer: "payer", recipient: request.to,
+      feePayer: "payer", feeNote: "Fees and rent use SOL.",
+      fee, credit: price, retained: price, retainedSol: fee, createRecipientAccount: true, rent: { ...fee, lamports: "2039280" },
+      maximumDebit: { ...fee, lamports: "2044280" }, expiresAt: 2000 } as const;
+    expect(matchesTransferQuote(request, terms)).toBe(true);
+    for (const change of [{ recipient: "B".repeat(44) }, { feePayer: request.to }, { credit: { ...price, mint: null } },
+      { credit: { ...price, units: "1000000", lamports: "1000000" } }, { credit: { ...price, decimals: 9 } },
+      { asset: "SOL" as const }, { maximumDebit: fee }]) {
+      expect(matchesTransferQuote(request, { ...terms, ...change })).toBe(false);
+    }
+    const html = renderToStaticMarkup(createElement(TransferQuote, { quote: terms, now: 1000, onConfirm() {} })).split("<details")[0]!;
+    for (const label of [request.to, "1.000001 USDC + 0.00204428 SOL", "0.00203928 SOL", "not returned", "Confirm transfer"])
+      expect(html).toContain(label);
+  });
+  it("keeps a USDC return from the agent separate from SOL paid by the main balance", () => {
+    const request = { kind: "reclaim", asset: "USDC", agentId: "writer", amount: { units: price.units } } as const;
+    const terms = { id: "q", kind: "reclaim", asset: "USDC", network: "mainnet", payer: "agent", recipient: "main",
+      feePayer: "main", feeNote: "Fees and rent use SOL.", fee, credit: price, retained: { ...price, units: "2", lamports: "2" },
+      retainedSol: { ...fee, lamports: "10000000" }, createRecipientAccount: false, rent: { ...fee, lamports: "0" },
+      maximumDebit: fee, expiresAt: 2000 } as const;
+    expect(matchesTransferQuote(request, terms)).toBe(true);
+    const unexpected = { ...terms, feePayer: "other" };
+    expect(matchesTransferQuote(request, unexpected)).toBe(false);
+    const { feePayer: _payer, ...older } = terms;
+    expect(matchesTransferQuote(request, older as typeof terms)).toBe(false);
+    const html = renderToStaticMarkup(createElement(TransferQuote, { quote: terms, agentName: "Writer", now: 1000 }));
+    const open = html.split("<details")[0]!;
+    expect(open).toContain("USDC from Writer</dt><dd>1.000001 USDC");
+    expect(open).toContain("SOL from your main balance</dt><dd>0.000005 SOL");
+    expect(open).toContain("USDC left with Writer</dt><dd>0.000002 USDC");
+    expect(open).toContain("SOL left in your main balance</dt><dd>0.01 SOL");
+    expect(open).toContain("Fees and rent use SOL.");
+    expect(html).not.toContain("USDC +");
+  });
+  it("shows a SOL reserve note before confirmation and reads old SOL quotes without a currency", () => {
+    const terms = { id: "q", kind: "withdraw", network: "mainnet", payer: "main", recipient: "outside",
+      fee, credit: fee, retained: fee, maximumDebit: fee, expiresAt: 2000,
+      reserveNote: "Keeps 0.000005 SOL so you can still move your USDC." } as const;
+    const request = { kind: "withdraw", to: "outside", asset: "SOL", amount: "all" } as const;
+    expect(matchesTransferQuote(request, terms)).toBe(true);
+    const html = renderToStaticMarkup(createElement(TransferQuote, { quote: terms, now: 1000, onConfirm() {} }));
+    expect(html.split("Confirm transfer")[0]).toContain(terms.reserveNote);
+  });
+  it("uses the six-decimal amount on cards, jobs, offers and history", () => {
+    for (const display of [marketDollars, exactMoney, exactSol, moneyText, reviewAmount])
+      expect(display(price)).toBe("1.000001 USDC");
+  });
+  it("names both currencies before posting or hiring", () => {
+    for (const label of [hireButtonLabel, postButtonLabel])
+      expect(label(quote, false)).toContain("1.000001 USDC + 0.000005 SOL");
+    const html = renderToStaticMarkup(createElement(JobQuoteDetails, { approval: quote }));
+    expect(html).toContain("1.000001 USDC");
+    expect(html).toContain('SOL from your main balance</dt><dd class="market-cost-amount">0.000005 SOL');
+    expect(html).not.toContain("0.001000001 SOL");
+  });
+  it("rejects a matching integer with the wrong mint", () => {
+    const service = { listing: "A", price } as ServiceView;
+    expect(matchesDisplayedHire(service, { ...quote, service })).toBe(true);
+    expect(matchesDisplayedHire(service, { ...quote, service, price: { ...price, mint: null } })).toBe(false);
+    const approval = { ...quote, price: { ...price, mint: "other" } };
+    const html = renderToStaticMarkup(createElement(JobQuoteDetails, { approval }));
+    expect(html).toContain("Unsupported token");
+    expect(html).not.toContain("USDC");
+  });
+
+  it.each([true, false])("names the same USDC payer in the quote, card and tool figures with main=%s", (main) => {
+    const approval = {
+      ...quote, agentName: "Ada", agentId: "a1",
+      fromMain: main ? { ...price, lamports: "0" } : { lamports: "0", usdCents: 0 },
+      networkFees: fee, retainedRent: fee, cancellationRent: { lamports: "1000", usdCents: null },
+    };
+    const source = main ? "your main balance" : "Ada's own money";
+    const moves = "1.000001 USDC + 0.000004 SOL";
+    const card = shortApprovalCard(approval);
+    expect(card.total).toBe(`${moves} from ${source}`);
+    expect(card.details).toContainEqual({ label: `From ${source}`, value: moves });
+    expect(card.details).toContainEqual({ label: "SOL needed now", value: "0.000004 SOL" });
+    expect(approvalFigures(approval)).toMatchObject({ moves, from: source });
+    const html = renderToStaticMarkup(createElement(JobQuoteDetails, { approval })).replace(/&#x27;/g, "'");
+    expect(html).toContain(`USDC from ${source}</dt><dd class="market-cost-amount">1.000001 USDC`);
+    expect(html).toContain(`SOL from ${source}</dt><dd class="market-cost-amount">0.000004 SOL`);
+    expect(html).toContain("SOL needed now</dt><dd class=\"market-cost-amount\">0.000004 SOL");
+  });
+
+  it.each([true, false])("keeps the main payment row for an agent's USDC hire with split costs=%s", (split) => {
+    const approval: ApprovalView = {
+      ...quote, kind: "hire", agentName: "Ada", agentId: "a1", service: { price } as ServiceView,
+      fromMain: fee,
+      ...(split && { networkFees: fee, retainedRent: { lamports: "0", usdCents: 0 } }),
+    };
+    const card = shortApprovalCard(approval);
+    const moves = "1.000001 USDC + 0.000005 SOL";
+    expect(card.total).toBe(`${moves} from your main balance`);
+    expect(card.details).toContainEqual({ label: "From your main balance", value: moves });
+    expect(card.details).not.toContainEqual(expect.objectContaining({ label: "From Ada's own money" }));
+    expect(approvalFigures(approval)).toMatchObject({ from: "your main balance", moves });
+  });
+
+  it("values settled USDC at one dollar when showing credit after model costs", () => {
+    const usage = { costUsd: 0.25, reservedCents: 35, runs: 1 };
+    const html = renderToStaticMarkup(createElement(JobMargin, { credit: price, usage }));
+    expect(html).toContain("Settled seller credit</dt><dd>1.000001 USDC");
+    expect(html).toContain("Credit after model cost</dt><dd>$0.75");
+    const capped = renderToStaticMarkup(createElement(JobMargin, { credit: price, usage: { ...usage, costUsd: null } }));
+    expect(capped).toContain("Credit after model cost</dt><dd>At least $0.65");
+  });
+});
+
+it("shows the exact USDC reward, SOL costs and agent on both spend limit cards", () => {
+  const approval = { ...quote, id: "ok_1", agentName: "Ada", agentId: "a1", request: "A poem", spendLimitExceeded: true as const,
+    fromMain: { lamports: "0", usdCents: 0 }, expiresAt: Date.now() + 60_000 };
+  for (const card of [
+    createElement(JobQuoteDetails, { approval }),
+    createElement(ChatApprovalCard, { approval, waiting: true, onDecide: async () => {}, onOpenMarket() {} }),
+  ]) {
+    const text = renderToStaticMarkup(card).replace(/<[^>]+>/g, "").replace(/&#x27;/g, "'");
+    expect(text).toContain("1.000001 USDC");
+    expect(text).toContain("0.000005 SOL");
+    expect(text).toContain("Ada's own money");
+    expect(text).toContain("over the agent's spend limit");
+    expect(text).not.toContain("your main balance");
+  }
+});
+
+describe("marketBalanceTotal", () => {
+  const balance = { lamports: "1193144192", usdCents: 6502 };
+  const main = { balance, balanceKnown: true };
+
+  it("keeps the SOL estimate when the wallet has no USDC field", () => {
+    expect(marketBalanceTotal(main)).toBe("$65.02");
+  });
+
+  it("counts each USDC at one dollar when the SOL estimate stays the same", () => {
+    expect(marketBalanceTotal({ ...main, usdcBalance: token("23132672") })).toBe("$88.15");
+    expect(marketBalanceTotal({ ...main, usdcBalance: token("22132672") })).toBe("$87.15");
+  });
+
+  it("keeps the SOL figure for zero or unread USDC", () => {
+    expect(marketBalanceTotal({ ...main, usdcBalance: token("0") })).toBe("$65.02");
+    expect(marketBalanceTotal({ ...main, usdcBalance: null })).toBe("$65.02");
+    expect(marketBalanceTotal({ ...main, usdcBalance: { ...price, mint: "other" } })).toBe("$65.02");
+    expect(marketBalanceTotal({ ...main, usdcBalance: token("-1000000") })).toBe("$65.02");
+  });
+
+  it("keeps an unread SOL balance unavailable even with known USDC", () => {
+    expect(marketBalanceTotal({ ...main, balanceKnown: false, usdcBalance: price })).toBe("Unavailable");
+  });
+
+  it("leaves the total blank without a SOL dollar estimate", () => {
+    expect(marketBalanceTotal({ ...main, balance: { ...balance, usdCents: null }, usdcBalance: price })).toBeNull();
+  });
+
+  it("adds the exact SOL quote to USDC before rounding once", () => {
+    const usdcBalance = token("5000");
+    expect(marketBalanceTotal({ ...main, balance: { ...balance, usdCents: 1, quotedUsd: "0.005" }, usdcBalance })).toBe("$0.01");
+    expect(marketBalanceTotal({ ...main, balance: { ...balance, usdCents: 29, quotedUsd: "0.29" }, usdcBalance })).toBe("$0.30");
+    expect(marketBalanceTotal({ ...main, balance: { ...balance, usdCents: 0.4999 }, usdcBalance })).toBe("less than $0.01");
+  });
+
+  it("adds fractional quotes across a group before rounding the subtotal", () => {
+    const sol = { ...balance, usdCents: 0, quotedUsd: "0.0049995" };
+    expect(marketBalanceTotal({ balance: [sol, sol], usdcBalance: token("1") })).toBe("$0.01");
+  });
+
+  it("preserves the last quoted digit when a large total is just below a half cent", () => {
+    const sol = { ...balance, usdCents: 12345678901234, quotedUsd: "123456789012.344998" };
+    expect(marketBalanceTotal({ balance: sol, usdcBalance: price })).toBe("$123,456,789,013.34");
+  });
+});
+
+describe("Market Home balance", () => {
+  const address = "A".repeat(36) + "ufZg";
+  const balance = { lamports: "1645508409", usdCents: 8872 };
+  const usdcBalance = { ...price, units: "29358594", lamports: "29358594" };
+  const zero = { lamports: "0", usdCents: 0 };
+  const text = (html: string) => html.replace(/<[^>]+>/g, "");
+
+  function agent(id: string, amounts: Partial<AgentView>): AgentView {
+    return {
+      id, name: id, scope: null, address: id, balance: zero, balanceKnown: true, held: zero, spent: zero, earned: zero,
+      budgetCents: 0, policy: { askAboveCents: 0, refill: { enabled: false, topUpToCents: 0, perDayCents: 0 } },
+      earn: { enabled: false, state: "off", offers: [], offer: null, offerCost: null, wordsCost: null, setAside: zero,
+        retired: false, retire: null, jobsDone: 0, minPayCents: 0, lastError: null },
+      createdAt: 0, ...amounts,
+    };
+  }
+
+  function homeOverview(main: Partial<WalletOverview["main"]>, agents: AgentView[], usdcEnabled: boolean, practice: boolean, capabilities: string[]): WalletOverview {
+    return {
+      network: practice ? "sandbox" : "mainnet", capabilities, usdcEnabled, agents, held: zero, solUsd: main.balance?.usdCents === null ? null : 53.92,
+      main: { address, balance, balanceKnown: true, usdcBalance, spent: zero, ...main },
+      pendingApprovals: 0, offline: false, earning: "off", backup: { at: null, upToDate: false }, postCost: null,
+    };
+  }
+
+  function renderHome(main: Partial<WalletOverview["main"]>, agents: AgentView[], activity: ActivityView[] = [], timeline = true, usdcEnabled = false, practice = false, capabilities: string[] = []): string {
+    vi.stubGlobal("window", { agenc: { timeline } });
+    const overview = homeOverview(main, agents, usdcEnabled, practice, capabilities);
+    return renderToStaticMarkup(createElement(MarketHome, {
+      data: { overview, approvals: [], buying: [], working: [], activity },
+      practice, practiceAvailable: false, chatAgentId: null, projects: [], fee: null,
+      onWantFee() {}, onNotice() {}, refresh() {},
+    }));
+  }
+
+  function home(main: Partial<WalletOverview["main"]>, timeline = true): string {
+    return renderHome(main, [], [], timeline).split("</section>")[0]!;
+  }
+
+  let root: import("react-dom/client").Root | undefined;
+  afterEach(async () => {
+    await act(async () => { root?.unmount(); });
+    root = undefined;
+    forgetMarketPanel();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  const outside = "B".repeat(44);
+  function balances(main: string | null, writer: string | null, enabled = true) {
+    return homeOverview({ usdcBalance: main === null ? null : token(main) }, [
+      agent("Writer", { balance, usdcBalance: writer === null ? null : token(writer) }),
+    ], enabled, false, ["usdc-transfers"]);
+  }
+
+  async function mountHome(initial: WalletOverview) {
+    const dom = installMiniDom();
+    const overview = vi.fn().mockResolvedValue(initial);
+    const wallet = { expired: false, older: false };
+    type UsdcRequest = Extract<TransferRequest, { asset: "USDC" }>;
+    const quote = vi.fn(({ kind, to, amount }: UsdcRequest) => ({
+      id: "q", kind, asset: "USDC", network: "mainnet", payer: kind === "reclaim" ? "Writer" : address,
+      recipient: to ?? address, ...(!wallet.older && { feePayer: address }), feeNote: "Fees and rent use SOL.",
+      fee, rent: zero, maximumDebit: fee, retainedSol: fee, createRecipientAccount: false,
+      credit: token(amount.units), retained: token("0"), expiresAt: wallet.expired ? 1 : Date.now() + 60_000,
+    }));
+    dom.window.agenc = {
+      marketState: async () => ({ status: "ready", network: "mainnet", practiceAvailable: false }),
+      onMarketState: () => () => {}, onMarketEvent: () => () => {},
+      marketCall: async (method: string, params: unknown) => {
+        switch (method) {
+          case "overview": return { ok: true, result: await overview(params) };
+          case "approvals.page": return { ok: true, result: { entries: [] } };
+          case "jobs.list": return { ok: true, result: { jobs: [], next: null } };
+          case "activity.list": return { ok: true, result: { activity: [] } };
+          case "wallet.transferQuote": return { ok: true, result: quote(params as UsdcRequest) };
+          default: throw new Error(`Unexpected call to ${method}`);
+        }
+      },
+    };
+    function Panel() {
+      const { data, refresh } = useMarketPanel();
+      return data && createElement(MarketHome, {
+        data, refresh, practice: false, practiceAvailable: false, chatAgentId: null, projects: [],
+        fee: null, onWantFee() {}, onNotice() {},
+      });
+    }
+    const { createRoot } = await import("react-dom/client");
+    const view = dom.document.body.appendChild(dom.document.createElement("div"));
+    root = createRoot(view as unknown as Element);
+    await act(async () => { root!.render(createElement(Panel)); });
+    overview.mockClear();
+    const press = (label: string) => act(async () => {
+      const button = buttonNamed(dom, label);
+      expect(button, label).toBeDefined();
+      button!.dispatchEvent(new MiniEvent("click"));
+    });
+    const enter = (selector: string, value: string) => act(async () => {
+      const field = view.querySelector(selector)!;
+      if (field.localName === "input") Object.assign(field, { type: "text" });
+      field.value = value;
+      field.dispatchEvent(new MiniEvent(field.localName === "select" ? "change" : "input"));
+    });
+    const openUsdc = async (send = false) => {
+      await press(send ? "Send money out" : "More");
+      if (send) await enter('input[placeholder="A Solana address"]', outside);
+      await enter('select[aria-label="Currency"]', "USDC");
+    };
+    return { view, overview, quote, wallet, press, enter, openUsdc };
+  }
+
+  it("refuses a return quote without a fee payer before showing a confirmation", async () => {
+    const { view, wallet, press, enter, openUsdc } = await mountHome(balances("1000000", "28410000"));
+    wallet.older = true;
+    await openUsdc();
+    await enter('input[aria-label="Amount to take back in USDC"]', "1");
+    await press("Review exact transfer");
+    expect(view.textContent).toContain("This wallet service is out of date. Restart AgenC and try again.");
+    expect(view.textContent).not.toMatch(/Confirm transfer|Maximum debit|Balance after transfer/);
+  });
+
+  it("keeps the SOL estimate and hides the agent currency choice when the network has no USDC", async () => {
+    const { view, press } = await mountHome(balances(null, null, false));
+    await press("More");
+    await press("Send money out");
+    expect(view.querySelector(".market-agent-row")?.textContent).toContain("$88.72 to spend");
+    expect(view.textContent).not.toContain("USDC");
+    expect(view.querySelector('[aria-label="Currency"]')).toBeNull();
+    expect(view.textContent).toContain("Take it all back");
+  });
+
+  it("shows only the SOL estimate when sending all SOL from a mixed balance", async () => {
+    const { view, press, enter } = await mountHome(balances("1000000", "0"));
+    await press("Send money out");
+    await enter('input[placeholder="A Solana address"]', outside);
+    await press("Send everything");
+    expect(view.querySelector(".market-balance-figure")?.textContent).toBe("$89.72");
+    expect(view.textContent).toContain("Send all SOL ($88.72) to this address?");
+  });
+
+  it("offers agent transfers with a main USDC reading even when the network flag is off", async () => {
+    vi.useFakeTimers();
+    const { view, press, enter, overview } = await mountHome(balances("0", null, false));
+    await press("More");
+    expect(view.querySelector(".market-agent-row")?.textContent).toContain("$88.72 to spend");
+    expect(view.querySelector('[aria-label="Currency"]')?.textContent).toContain("USDC");
+    await enter('select[aria-label="Currency"]', "USDC");
+    await enter('input[aria-label="Amount to give in USDC"]', "2");
+    overview.mockResolvedValue(balances(null, "1234567", false));
+    await act(async () => { await vi.advanceTimersByTimeAsync(PANEL_READ_MS); });
+    expect(view.querySelector(".market-agent-row")?.textContent).toContain("1.234567 USDC");
+    expect(view.querySelector('[aria-label="Currency"]')).toBeNull();
+    expect(view.querySelector(".market-agent-panel")?.querySelector(".market-dollar")?.querySelector("input")?.value).toBe("");
+  });
+
+  it("keeps a fresh agent balance when an older panel read finishes later", async () => {
+    vi.useFakeTimers();
+    const old = balances("24130001", "28410000");
+    const { view, overview, press, openUsdc } = await mountHome(old);
+    await openUsdc();
+    let finish!: (value: WalletOverview) => void;
+    overview.mockReturnValueOnce(new Promise<WalletOverview>(resolve => { finish = resolve; }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(PANEL_READ_MS); });
+    overview.mockResolvedValue(balances("18900001", "27620003"));
+    await press("Take it all back");
+    await act(async () => { finish(old); });
+    expect(overview.mock.calls).toEqual([[{}], [{ fresh: true }]]);
+    expect(view.querySelector(".market-balance-main")?.textContent).toContain("18.900001 USDC");
+    expect(view.querySelector(".market-agent-row")?.textContent).toContain("27.620003 USDC");
+  });
+
+  it("discards a return balance for a different main account", async () => {
+    const { view, overview, press, openUsdc } = await mountHome(balances("24130001", "28410000"));
+    await openUsdc();
+    const other = balances("18900001", "27620003");
+    other.main.address = outside;
+    overview.mockResolvedValue(other);
+    await press("Take it all back");
+    expect(view.textContent).toContain("USDC unavailable");
+    expect(view.textContent).not.toContain("Review exact transfer");
+    expect(view.querySelector(".market-agent-row")?.textContent).toContain("28.41 USDC");
+  });
+
+  it("clears the expired amount without asking for another quote when the balance reaches zero", async () => {
+    const { view, wallet, overview, quote, press, openUsdc } = await mountHome(balances("1000000", "28410000"));
+    await openUsdc();
+    await press("Take it all back");
+    wallet.expired = true;
+    await press("Review exact transfer");
+    overview.mockResolvedValue(balances("1000000", "0"));
+    await press("Review a new quote");
+    expect(view.querySelector(".market-agent-row")?.textContent).toContain("0 USDC");
+    expect(view.querySelector('input[aria-label="Amount to take back in USDC"]')?.value).toBe("");
+    expect(view.textContent).toContain("No USDC to transfer.");
+    expect(view.textContent).not.toContain("Confirm transfer");
+    expect(quote).toHaveBeenCalledOnce();
+  });
+
+  it("keeps an edited return amount fixed when the quote expires", async () => {
+    const { wallet, overview, quote, press, enter, openUsdc } = await mountHome(balances("1000000", "28410000"));
+    await openUsdc();
+    await press("Take it all back");
+    await enter('input[aria-label="Amount to take back in USDC"]', "2.000001");
+    wallet.expired = true;
+    await press("Review exact transfer");
+    overview.mockResolvedValue(balances("1000000", "7654321"));
+    await press("Review a new quote");
+    expect(quote.mock.calls.map(([request]) => request.amount.units)).toEqual(["2000001", "2000001"]);
+  });
+
+  it.each(["withdraw", "reclaim"])("updates Home and reads once per full USDC %s, including a new quote", async kind => {
+    const { view, wallet, overview, quote, press, openUsdc } = await mountHome(balances("24130001", "28410000"));
+    const send = kind === "withdraw";
+    await openUsdc(send);
+    expect(overview).not.toHaveBeenCalled();
+    const check = (amount: string) => {
+      expect(view.querySelector(send ? ".market-balance-main" : ".market-agent-row")?.textContent).toContain(`${amount} USDC`);
+      if (send) expect(view.textContent).toContain(`Send ${amount} USDC to this address?`);
+      else expect(view.querySelector('input[aria-label="Amount to take back in USDC"]')?.value).toBe(amount);
+    };
+    overview.mockResolvedValue(balances("18900001", "27620003"));
+    await press(send ? "Send everything" : "Take it all back");
+    check(send ? "18.900001" : "27.620003");
+    expect(view.querySelector(".market-balance-figure")?.textContent).toBe("$107.62");
+    expect(quote).not.toHaveBeenCalled();
+    wallet.expired = true;
+    await press("Review exact transfer");
+    expect(view.textContent).toContain("This quote ran out");
+    expect(overview.mock.calls).toEqual([[{ fresh: true }]]);
+    wallet.expired = false;
+    overview.mockResolvedValue(balances("1234567", "7654321"));
+    await press("Review a new quote");
+    check(send ? "1.234567" : "7.654321");
+    expect(view.querySelector(".market-balance-figure")?.textContent).toBe("$89.95");
+    expect(view.textContent).toContain("Confirm transfer");
+    const destination = send ? { to: outside } : { agentId: "Writer" };
+    expect(quote.mock.calls).toEqual((send ? ["18900001", "1234567"] : ["27620003", "7654321"])
+      .map(units => [{ kind, ...destination, asset: "USDC", amount: { units } }]));
+    expect(overview.mock.calls).toEqual([[{ fresh: true }], [{ fresh: true }]]);
+  });
+
+  it("reads once per full transfer and keeps the main and agent amounts separate", async () => {
+    const worker = agent("Writer", { address: "agent-address", usdcBalance: price });
+    const result = { network: "mainnet", offline: false, main: { address, usdcBalance }, agents: [worker] };
+    const marketCall = vi.fn().mockResolvedValue({ ok: true, result });
+    vi.stubGlobal("window", { agenc: { marketCall } });
+    expect(transferAmount(true, "2")).toEqual({ asset: "USDC", amount: { units: "2000000" } });
+    expect(marketCall).not.toHaveBeenCalled();
+    await expect(freshUsdcAmount("mainnet", address)).resolves.toEqual({ text: "29.358594", units: "29358594" });
+    await expect(freshUsdcAmount("mainnet", worker.address, worker.id)).resolves.toEqual({ text: "1.000001", units: "1000001" });
+    expect(marketCall.mock.calls).toEqual([["overview", { fresh: true }], ["overview", { fresh: true }]]);
+  });
+
+  it("refuses a stale, missing or invalid full balance instead of using another account", async () => {
+    const result = { network: "mainnet", offline: false, main: { address, usdcBalance }, agents: [agent("Writer", { usdcBalance: price })] };
+    const marketCall = vi.fn().mockResolvedValue({ ok: true, result });
+    vi.stubGlobal("window", { agenc: { marketCall } });
+    await expect(freshUsdcAmount("sandbox", address)).rejects.toThrow("USDC unavailable");
+    await expect(freshUsdcAmount("mainnet", "other")).rejects.toThrow("USDC unavailable");
+    await expect(freshUsdcAmount("mainnet", address, "Writer")).rejects.toThrow("USDC unavailable");
+    await expect(freshUsdcAmount("mainnet", address, "missing")).rejects.toThrow("USDC unavailable");
+    result.offline = true;
+    await expect(freshUsdcAmount("mainnet", address)).rejects.toThrow("USDC unavailable");
+    for (const balance of [null, fee, { ...price, units: "bad" }, { ...price, units: "-1" }, { ...price, units: "0" }]) {
+      marketCall.mockResolvedValueOnce({ ok: true, result: { ...result, offline: false, main: { address, usdcBalance: balance } } });
+      await expect(freshUsdcAmount("mainnet", address)).rejects.toThrow(/USDC unavailable|No USDC to transfer/);
+    }
+  });
+
+  it("counts an agent's 28.41 USDC at par and keeps a missing read distinct from zero", () => {
+    const row = (usdcBalance: AgentView["usdcBalance"], balanceKnown = true) => {
+      const worker = agent("Writer", { balance: { ...balance, usdCents: 125 }, balanceKnown, usdcBalance });
+      const html = renderHome({}, [worker], [], true, true, false, ["usdc-transfers"]);
+      return text(html.split('class="market-agent-row">')[1]!.split('class="market-agent-controls">')[0]!);
+    };
+    expect(row({ ...price, units: "28410000", lamports: "28410000" })).toContain("$29.66 to spend · 28.41 USDC");
+    expect(row({ ...price, units: "0", lamports: "0" })).toContain("$1.25 to spend · 0 USDC");
+    expect(row(null)).toContain("USDC unavailable");
+    expect(row(undefined)).toContain("USDC unavailable");
+    expect(row(null)).not.toMatch(/to spend|NaN|(?:0|null) USDC/);
+    expect(row(null, false)).toContain("Unavailable · USDC unavailable");
+    expect(row(price, false)).toContain("Unavailable · 1.000001 USDC");
+    expect(row({ ...price, units: "invalid" })).toContain("USDC unavailable");
+  });
+
+  it.each([true, false])("keeps both exact amounts and the balance label with timeline=%s", (timeline) => {
+    const html = home({}, timeline);
+    expect(html).toContain('aria-label="Your balance"');
+    expect(html).toContain(">$118.08</strong>");
+    expect(text(html)).toContain("1.645508409 SOL 29.358594 USDC");
+    expect(html.match(/data-market-exact-amount=""/g)).toHaveLength(2);
+    expect(html.includes("market-wallet")).toBe(timeline);
+    if (timeline) {
+      expect(html).toContain(`title="${address}"`);
+      expect(html).toContain('<span aria-hidden="true">•••• </span>ufZg');
+    }
+  });
+
+  it("omits unread SOL without hiding a known USDC balance", () => {
+    const html = home({ balanceKnown: false, balance: zero });
+    expect(html).toContain("market-balance-unread");
+    expect(html).toContain(">Unavailable</strong>");
+    expect(html).not.toContain("SOL");
+    expect(text(html)).toContain("29.358594 USDC");
+    expect(html).not.toContain("·");
+  });
+
+  it("keeps the smallest units visible without inventing a dollar price", () => {
+    const html = home({
+      balance: { lamports: "1", usdCents: null },
+      usdcBalance: { ...price, units: "1", lamports: "1" },
+    });
+    expect(html).toContain('class="market-balance-figure"></strong>');
+    expect(text(html)).toContain("0.000000001 SOL 0.000001 USDC");
+  });
+
+  it("fits long figures by changing type size without rounding the amounts", () => {
+    const units = "18446744073709551615";
+    const html = home({
+      balance: { lamports: units, usdCents: 98765432109876 },
+      usdcBalance: { ...price, units, lamports: units },
+    });
+    expect(html).toContain('market-balance-long">$19,434,398,394,808.31</strong>');
+    expect(text(html)).toContain("18446744073.709551615 SOL 18446744073709.551615 USDC");
+  });
+
+  it("switches to the long style when USDC takes the headline past 13 characters", () => {
+    const sol = { ...balance, usdCents: 999_999_999 };
+    expect(home({ balance: sol, usdcBalance: token("0") })).toContain('class="market-balance-figure">$9,999,999.99</strong>');
+    expect(home({ balance: sol, usdcBalance: token("10000") })).toContain('market-balance-long">$10,000,000.00</strong>');
+  });
+
+  it("keeps the practice balance in dollars without a USDC line", () => {
+    const html = renderHome({ balance: { ...balance, usdCents: 5000 }, usdcBalance: undefined }, [], [], true, false, true);
+    expect(html).toContain('class="market-balance-figure">$50.00</strong>');
+    expect(html).not.toContain("market-currencies");
+  });
+
+  it("distinguishes an unavailable USDC balance from an older wallet without USDC", () => {
+    const missing = renderHome({ usdcBalance: null }, [], [], true, true);
+    expect(missing).toContain('class="market-balance-figure">$88.72</strong>');
+    expect(text(missing)).toContain("1.645508409 SOL USDC unavailable");
+    const disabled = home({ usdcBalance: null });
+    expect(text(disabled)).toContain("1.645508409 SOL");
+    expect(text(disabled)).not.toContain("USDC");
+    const older = home({ balance: zero, usdcBalance: undefined });
+    expect(older).toContain(">$0.00</strong>");
+    expect(older).not.toContain("market-currencies");
+  });
+
+  it("matches the three agent balances and the expanded agent panel after a 1 USDC transfer", async () => {
+    const { view, press } = await mountHome(homeOverview({
+      balance: { lamports: "1200066218", usdCents: 6535 }, usdcBalance: token("22132672"),
+    }, [
+      agent("Claude Code", { balance: { ...balance, usdCents: 155 }, usdcBalance: token("1000000") }),
+      agent("Codex", { balance: { ...balance, usdCents: 334 }, usdcBalance: token("0") }),
+      agent("Writer", { usdcBalance: token("0") }),
+    ], true, false, []));
+    expect(view.querySelector(".market-balance-figure")?.textContent).toBe("$87.48");
+    expect(view.textContent).toContain("$3.34 to spend · 0 USDC");
+    expect(view.textContent).toContain("$2.55 to spend · 1 USDC");
+    expect(view.textContent).toContain("$0.00 to spend · 0 USDC");
+    expect(view.textContent).toContain("With your agents$5.89");
+    expect(view.textContent).toContain("USDC with agents1 USDC");
+    await press("More");
+    expect(view.textContent).toContain("$2.55 is set aside for this agent.");
+  });
+
+  it("adds main and agent USDC to the corresponding job figures", async () => {
+    const overview = homeOverview({
+      spent: { ...balance, usdCents: 500 }, usdcSpent: token("1500000"), usdcHeld: token("2000000"),
+    }, [agent("Writer", {
+      spent: { ...balance, usdCents: 325 }, usdcSpent: token("2500000"), usdcHeld: token("3000000"),
+      earned: { ...balance, usdCents: 75 }, usdcEarned: token("1250000"),
+    })], true, false, []);
+    overview.held = { ...balance, usdCents: 50 };
+    const { view } = await mountHome(overview);
+    const stats = view.querySelector(".market-stats")?.textContent;
+    expect(stats).toContain("Held in jobs$5.50");
+    expect(stats).toContain("Spent on jobs$12.25");
+    expect(stats).toContain("Earned$2.00");
+    expect(stats).toContain("USDC held in jobs5 USDC");
+    expect(stats).toContain("USDC spent4 USDC");
+    expect(stats).toContain("USDC earned1.25 USDC");
+  });
+
+  it("keeps exact USDC lines when SOL estimates are missing", async () => {
+    const missing = { lamports: "0", usdCents: null };
+    const worker = agent("Writer", { balance: missing, usdcBalance: price, spent: missing, earned: missing, usdcEarned: price });
+    const overview = homeOverview({ usdcSpent: price, usdcHeld: price }, [worker], true, false, []);
+    overview.held = missing;
+    const { view } = await mountHome(overview);
+    expect(view.querySelector(".market-agent-row")?.textContent).not.toContain("to spend");
+    const stats = view.querySelector(".market-stats")?.textContent;
+    expect(stats).not.toMatch(/With your agents|Held in jobs|Spent on jobs|Earned/);
+    expect(stats?.match(/1\.000001 USDC/g)).toHaveLength(4);
+  });
+
+  it("marks the agent subtotal unavailable if an agent's SOL balance is unread", () => {
+    const worker = agent("Writer", { balanceKnown: false, usdcBalance: price });
+    expect(renderHome({}, [worker])).toContain("With your agents</dt><dd>Unavailable");
+  });
+
+  it("adds each USDC subtotal independently and marks unread or incompatible rows", () => {
+    const html = renderHome({ usdcSpent: price, usdcHeld: price }, [
+      agent("A", { usdcBalance: null, usdcHeld: price, usdcEarned: price }),
+      agent("B", { usdcBalance, usdcSpent: price, usdcEarned: { ...price, mint: "other" } }),
+      agent("C", { usdcBalance: { ...price, lamports: "0" }, usdcSpent: price, usdcHeld: price,
+        usdcEarned: { ...price, decimals: 9 } }),
+    ]);
+    expect(html).toContain("With your agents</dt><dd>$30.36");
+    expect(html).toContain("Held in jobs</dt><dd>$3.00");
+    expect(html).toContain("Spent on jobs</dt><dd>$3.00");
+    expect(html).toContain("Earned</dt><dd>$1.00");
+    expect(html).toContain("USDC with agents</dt><dd>30.358595 USDC · 1 not read");
+    expect(html).toContain("USDC held in jobs</dt><dd>3.000003 USDC · 1 not read");
+    expect(html).toContain("USDC spent</dt><dd>3.000003 USDC · 1 not read");
+    expect(html).toContain("USDC earned</dt><dd>1.000001 USDC · 2 not read");
+  });
+
+  it.each([true, false])("hides unread agent balances when USDC is off with practice=%s", (practice) => {
+    const unread = agent("A", { usdcBalance: null });
+    expect(renderHome({ usdcBalance: null }, [unread], [], true, false, practice)).not.toContain("USDC with agents");
+    expect(renderHome({ usdcBalance }, [unread], [], true, false, practice)).not.toContain("USDC with agents");
+  });
+
+  it("keeps a known zero in a partial sum and avoids a made-up zero for an unread group", () => {
+    const unread = agent("A", { usdcBalance: null });
+    expect(renderHome({}, [unread], [], true, true)).toContain("USDC with agents</dt><dd>USDC unavailable");
+    const empty = agent("B", { usdcBalance: { ...price, units: "0", lamports: "0" } });
+    expect(renderHome({}, [empty, unread])).toContain("USDC with agents</dt><dd>0 USDC · 1 not read");
+    expect(renderHome({}, [empty])).not.toContain("USDC with agents");
+    expect(renderHome({}, [agent("old", {})])).not.toContain("USDC with agents");
+  });
+
+  it("adds base units beyond safe integer precision without a SOL rate", () => {
+    const large = agent("A", { usdcBalance: { ...price, units: "9007199254740993" } });
+    const html = renderHome({ balance: { ...zero, usdCents: null } }, [large, agent("B", { usdcBalance: price })]);
+    expect(html).toContain("USDC with agents</dt><dd>9007199255.740994 USDC</dd>");
+  });
+
+  it("reminds the owner to protect USDC in either wallet and treats an unread balance cautiously", () => {
+    const empty = { balance: zero, usdcBalance: { ...price, units: "0", lamports: "0" } };
+    const reminder = "Save a backup to protect your money.";
+    expect(renderHome({ balance: zero }, [])).toContain(reminder);
+    expect(renderHome(empty, [agent("A", { usdcBalance: { ...price, units: "1", lamports: "0" } })])).toContain(reminder);
+    expect(renderHome(empty, [agent("A", { usdcBalance: null })])).toContain(reminder);
+    expect(renderHome({ usdcBalance: undefined }, [])).toContain(reminder);
+    expect(renderHome(empty, [agent("A", empty)])).not.toContain(reminder);
+    expect(renderHome({ balance: zero, usdcBalance: undefined }, [])).not.toContain(reminder);
+  });
+
+  it("keeps a USDC payment in Lately without a SOL price", () => {
+    const html = renderHome({}, [], [
+      { id: "paid", ts: 1, kind: "paid", text: "Job paid.", agentId: null, jobId: "job", amount: price, signature: null },
+    ]);
+    expect(html).toContain('class="market-activity-amount">1.000001 USDC</span>');
+  });
+
+  it("keeps history still while main or agent USDC is unread and detects a changed balance after recovery", () => {
+    const main = agent("main", { usdcBalance });
+    const agents = [agent("A", { usdcBalance: price }), agent("B", { usdcBalance })];
+    const start = historyBalances({ network: "sandbox", main, agents }, new Map());
+    const missing = historyBalances({
+      network: "sandbox", main: { ...main, usdcBalance: null },
+      agents: agents.map(a => ({ ...a, usdcBalance: null })).reverse(),
+    }, start.usdc);
+    expect(missing.seen).toBe(start.seen);
+    const restored = historyBalances({ network: "sandbox", main, agents }, missing.usdc);
+    expect(restored.seen).toBe(start.seen);
+    const changed = agents.map(a => a.id === "A" ? { ...a, usdcBalance } : a);
+    expect(historyBalances({ network: "sandbox", main, agents: changed }, missing.usdc).seen).not.toBe(start.seen);
+    expect(historyBalances({ network: "sandbox", main: { ...main, usdcBalance: price }, agents }, missing.usdc).seen).not.toBe(start.seen);
+    expect(historyBalances({ network: "sandbox", main: { ...main, balance }, agents }, missing.usdc).seen).not.toBe(start.seen);
+    const other = historyBalances({ network: "sandbox", main: agent("new", { usdcBalance: null }), agents: [] }, missing.usdc);
+    expect(other.usdc.size).toBe(0);
+  });
+});
+
+import { UsdcInput, CurrencyChoice } from "./CurrencyChoice.js";
+import type { HistoryRow } from "../../../../vendor/agenc-wallet/money-operations.js";
+import { joinTransfers, MoneyHistory } from "./MoneyHistory.js";
+import { atPriceRate } from "./sellerAmounts.js";
+import { approvalFigures } from "../../../../main/market/answerFigures.js";
+import { workFigures } from "../../../../main/market/workFigures.js";
+import type { WorkerQuote } from "../../../../vendor/agenc-wallet/types.js";
+
+it("offers the enabled currency, shows the fee reminder and rejects sub-unit input", () => {
+  const selector = (enabled: boolean) =>
+    renderToStaticMarkup(createElement(CurrencyChoice, { enabled, usdc: true, disabled: false, onChange() {} }));
+  expect(selector(true)).toContain("USDC");
+  expect(
+    renderToStaticMarkup(
+      createElement(CurrencyChoice, { enabled: false, usdc: false, disabled: false, onChange() {} }),
+    ),
+  ).toBe("");
+  const input = renderToStaticMarkup(
+    createElement(UsdcInput, { label: "Reward", value: "1.0000001", disabled: false, onChange() {} }),
+  );
+  expect(input).toContain("six decimal places");
+  expect(input).toContain("Fees and rent use SOL.");
+  expect(exactMoney(atPriceRate("250001", price))).toBe("0.250001 USDC");
+});
+
+it("waits for a price before adding figures to an approval reply", () => {
+  expect(approvalFigures({ id: "pending" } as ApprovalView)).toBeNull();
+});
+
+it("uses only the SOL deposits when the optional token quote total is missing", () => {
+  const { total: _total, ...partial } = quote;
+  expect(approvalFigures({ ...partial, fromMain: { ...fee, lamports: "0" } })?.moves)
+    .toBe("1.000001 USDC + 0.000005 SOL");
+});
+
+it("quotes each asset separately for the agent and the owner", () => {
+  expect(approvalFigures(quote)?.moves).toBe("1.000001 USDC + 0.000005 SOL");
+  const work = workFigures({
+    job: { reward: price, deposit: price, payout: price },
+    action: "claim",
+    charge: fee,
+  } as WorkerQuote);
+  expect(work?.moves).toBe("1.000001 USDC + 0.000005 SOL");
+  expect(work?.words).toContain("1.000001 USDC");
+});
+
+it("displays the signed token delta next to the native change on a receipt", () => {
+  const html = renderToStaticMarkup(
+    createElement(MoneyHistory, {
+      rows: [
+        {
+          signature: "sig",
+          account: "buyer",
+          kind: "job funding",
+          failed: false,
+          externalSender: null,
+          at: null,
+          delta: "-5000",
+          payerFee: "5000",
+          tokenDelta: { ...price, units: "-1000001", lamports: "-1000001" },
+        },
+      ],
+      gaps: [],
+      onReceipt() {},
+      amount: (lamports) => ({ lamports, usdCents: null }),
+    }),
+  );
+  expect(html).toContain("-1.000001 USDC");
+  expect(html).toContain("0.000005 SOL");
+  expect(html).not.toContain("0.001000001 SOL");
+});
+
+describe("USDC receipts", () => {
+  const credit: HistoryRow = { signature: "receipt", account: "agent", kind: "transfer", failed: false,
+    externalSender: null, at: null, delta: "0", payerFee: "0", tokenDelta: price };
+  const debit = { ...credit, account: "main", tokenDelta: { ...price, units: "-1000001", lamports: "0" } };
+  function history(rows: HistoryRow[]) {
+    const html = renderToStaticMarkup(createElement(MoneyHistory, {
+      rows, gaps: [], onReceipt() {}, amount: () => { throw new Error("Unexpected SOL conversion"); },
+    }));
+    return html.replace(/<[^>]+>/g, "");
+  }
+
+  it("uses the token direction for a payment received while paying a SOL fee", () => {
+    const text = history([{ ...credit, kind: "settlement", delta: "-5000", payerFee: "5000" }]);
+    expect(text).toContain("Job paid · Money in 1.000001 USDC · Fee 0.000005 SOL");
+    expect(text).toContain("Change 1.000001 USDC");
+    expect(text).not.toContain("Money out");
+  });
+
+  it("shows a token debit without inventing a zero SOL receipt", () => {
+    const text = history([debit]);
+    expect(text).toContain("Transfer · Money out 1.000001 USDC");
+    expect(text).toContain("Change -1.000001 USDC");
+    expect(text).not.toContain("SOL");
+  });
+
+  it("joins matching token changes in either order and keeps rent and fees in SOL", () => {
+    const from = { ...debit, delta: "-2044280", payerFee: "5000" };
+    for (const rows of [[credit, from], [from, credit]]) {
+      expect(joinTransfers(rows)).toEqual([{ pair: [from, credit] }]);
+      const text = history(rows);
+      expect(text).toContain("Moved 1.000001 USDC · SOL change -0.00204428 SOL (includes 0.000005 SOL fee)");
+      expect(text).toContain("From account main");
+      expect(text).toContain("To account agent");
+      expect(text).not.toContain("Moved 0 SOL");
+    }
+    expect(joinTransfers([credit, debit])).toEqual([{ pair: [debit, credit] }]);
+  });
+
+  it("leaves incomplete, mismatched and failed transfers separate", () => {
+    for (const other of [{ ...credit, tokenDelta: undefined }, { ...credit, failed: true },
+      { ...credit, tokenDelta: { ...price, units: "2" } }, { ...credit, tokenDelta: { ...price, mint: "other" } }]) {
+      expect(joinTransfers([{ ...debit, delta: "-5000" }, other])).toHaveLength(2);
+    }
+  });
+});

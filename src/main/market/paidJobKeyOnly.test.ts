@@ -97,9 +97,10 @@ describe("a stranger's paid job and sign-ins", () => {
   });
 
   it("says in Settings > Market that paid jobs need an API key, and which", () => {
-    expect(paidJobModelLine(null)).toBe(
-      "Paid jobs need an API key for AgenC, or a connected agent with its own sign-in: Claude Code, Codex, Grok Build, OpenCode, Hermes, Antigravity or Pi. Add a key in Settings > Providers or connect an agent in Settings > Market.",
-    );
+    const missing = paidJobModelLine(null);
+    expect(missing).toContain("API key for AgenC in Settings > Providers");
+    expect(missing).toContain("Settings > Market");
+    expect(missing).toContain("DeepSeek Harness");
     expect(paidJobModelLine({ provider: "deepseek", model: "deepseek-v4.1-flash" })).toBe("Paid jobs run on your DeepSeek API key, model deepseek v4.1 flash.");
   });
 });

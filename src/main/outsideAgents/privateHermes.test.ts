@@ -373,7 +373,10 @@ describe("a home's gateway, ready", () => {
   it("is ready once its control socket is open in the home, or in its runtime folder named by the home's pointer", async () => {
     const { createServer } = await import("node:net");
     const home = personHome();
-    const desktop = hermes(home);
+    // Give the socket its own short directory, as Desktop does for long home paths.
+    const runtimeRoot = mkdtempSync(join(tmpdir(), "gw-"));
+    cleanup.push(runtimeRoot);
+    const desktop = hermes(home, { runtimeRoot });
     const made = desktop.prepareHome("oa-5", { provider: "deepseek", model: "m" });
     expect(desktop.gatewayReady(made)).toBe(false);
     // A long home: the socket in the runtime folder, and the pointer Hermes leaves in the home.

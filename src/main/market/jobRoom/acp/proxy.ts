@@ -202,6 +202,9 @@ export function roomModelProxy(
           ? { ...data, generationConfig: { maxOutputTokens: max, candidateCount: 1 } }
           : { ...data, ...(id === "grok" ? { max_completion_tokens: max } : { max_tokens: max }) };
         const bodyToSend = serialize(request);
+        // Keep the paid Flash turn within the smaller room window even when
+        // the provider accepts a larger context. Reserve space for framing too.
+        if (id === "dsh" && Buffer.byteLength(bodyToSend) + max + 4096 > profile.context) throw new Error();
         if (!live()) throw new Error();
         let sent = false;
         let raw;
@@ -219,6 +222,7 @@ export function roomModelProxy(
           throw error;
         }
         if (isPiRoomAgent(id) && raw.model !== profile.model) throw new Error();
+        if (id === "dsh" && raw.model !== undefined && raw.model !== profile.model) throw new Error();
         const response = openai ? piOpenAiReply(raw, profile.model) : raw;
         let proposed: ToolGrant | undefined;
         const boundCommand = (command: string) => {

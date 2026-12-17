@@ -1,3 +1,4 @@
+import { PAID_JOB_KEY_MISSING } from "./paidJobModel.js";
 import { walletHello } from "../../../tests/helpers/wallet-hello.mjs";
 import { fixtureClaims } from "./updateHandover.fixture.js";
 /**
@@ -35,7 +36,7 @@ import { backgroundName, systemdUserManager, unlockSocketPath, type BackgroundSe
 import { earnExecutorFor, marketDeliveryStore, realMoneyEarning } from "./marketBoot.js";
 import { pairedExecutorConfig, verifyPairedSeller } from "./pairedSeller.js";
 import { EARNING_WORDS, type EarningChoice } from "./marketEarning.js";
-import { EARN_FINISHING, isBusy, MarketHost, type DeliveryStoreConfig, marketSocketPath, RESTART_WORDS, showsEveryJob, type EarnExecutorConfig, type EarnNeeds, type OwnConnectionStore } from "./marketHost.js";
+import { connectionMark, EARN_FINISHING, isBusy, MarketHost, type DeliveryStoreConfig, marketSocketPath, RESTART_WORDS, showsEveryJob, type EarnExecutorConfig, type EarnNeeds, type OwnConnectionStore } from "./marketHost.js";
 import { registerMarketIpc } from "./marketIpc.js";
 import { createPaidJobQuit } from "../paidJobQuit.js";
 
@@ -132,6 +133,7 @@ const send = (socket: Socket, message: unknown): void => {
 /** The stand-in wallet services and the service manager that runs them. */
 function fakeWallets() {
   const events: string[] = [];
+  const proofs: string[][] = [];
   /** Every `earn.set` asked of a wallet, as `earn.set:<agent>:<on>`, carried out or not. */
   const asks: string[] = [];
   const units = new Map<string, Unit>();
@@ -366,6 +368,7 @@ function fakeWallets() {
           return;
         }
         if (message.type === "prove" && unit.startup !== null) {
+          proofs.push(Object.keys(message).sort());
           const mac = createHmac("sha256", Buffer.from(unit.startup.unlockSecret, "base64")).update(`agenc-wallet unlock v1\n${nonce}`).digest("hex");
           if (message.mac === mac) {
             events.push(`reconnect:${unit.network}`);
@@ -474,7 +477,7 @@ function fakeWallets() {
     }
   };
 
-  return { manager, events, asks, agentsOf, control, leftRunning, close, units };
+  return { manager, events, proofs, asks, agentsOf, control, leftRunning, close, units };
 }
 
 const hosts: MarketHost[] = [];
@@ -495,6 +498,7 @@ function start(options: {
   secret?: Buffer;
   userDataPath?: string;
   rpcUrl?: () => string | null;
+  mainnetUsdcTable?: string;
   deliveryStore?: () => DeliveryStoreConfig | null;
   ownConnection?: OwnConnectionStore;
   onEarning?: (state: MarketEarningState) => void;
@@ -556,6 +560,7 @@ function start(options: {
     background: () => options.manager ?? (options.child === undefined ? fake.manager : null),
     backgroundAllowed: () => options.backgroundAllowed ?? true,
     ...(options.rpcUrl !== undefined ? { rpcUrl: options.rpcUrl } : {}),
+    mainnetUsdcTable: options.mainnetUsdcTable,
     ...(options.deliveryStore !== undefined ? { deliveryStore: options.deliveryStore } : {}),
     ...(options.ownConnection !== undefined ? { ownConnection: options.ownConnection } : {}),
     ...(options.onEarning !== undefined ? { onEarning: options.onEarning } : {}),
@@ -641,7 +646,7 @@ describe("one seller paired with a remote room, another working here", () => {
 });
 
 describe("real money with no API key for strangers' paid jobs", () => {
-  const NO_KEY = "Paid jobs need an API key for AgenC, or a connected agent with its own sign-in: Claude Code, Codex, Grok Build, OpenCode, Hermes, Antigravity or Pi. Add a key in Settings > Providers or connect an agent in Settings > Market.";
+  const NO_KEY = PAID_JOB_KEY_MISSING;
   const offer = { name: "Reviews", summary: "I review code.", price: { usdCents: 100 } };
 
   it("refuses Earns before anything is sent, and allows it as soon as a key is added", async () => {
@@ -700,6 +705,97 @@ describe("real money with no API key for strangers' paid jobs", () => {
 });
 
 const stopsOrCuts = (events: readonly string[]) => events.filter((event) => event.startsWith("stop:") || event.startsWith("cut-off:"));
+
+describe("USDC table changes across Desktop launches", () => {
+  const first = "A".repeat(43);
+  const replacement = "B".repeat(43);
+  const proxy = "https://proxy.example.test/rpc";
+  const own = "https://rpc.example.test/" + KEY;
+
+  it.each([
+    { change: "add", before: undefined, after: first, rpc: proxy },
+    { change: "rotate after a treasury change", before: first, after: replacement, rpc: own },
+    { change: "remove", before: first, after: undefined, rpc: proxy },
+    { change: "change RPC", before: first, after: first, rpc: proxy, nextRpc: own },
+  ])("waits for the last paid job before replacing the wallet ($change)", async ({ before, after, rpc, nextRpc }) => {
+    const secret = randomBytes(32);
+    const userDataPath = mkdtempSync(join(tmpdir(), "table-"));
+    const name = backgroundName(userDataPath, "mainnet");
+    const mark = () => readFileSync(join(userDataPath, "wallet", "background", name + ".connection"), "utf8").trim();
+    const ownConnection = { ...connectionStore().store, agencUrl: () => proxy };
+    const options = { secret, userDataPath, ownConnection };
+    const { host: previous, fake } = await earning({ ...options, rpcUrl: () => rpc, mainnetUsdcTable: before });
+    const agent = fake.agentsOf("mainnet")[0]!;
+    agent.job = true;
+    await previous.stop();
+    const old = mark();
+    expect(old).toBe(connectionMark(secret, rpc, before));
+    const current = nextRpc ?? rpc;
+    const { host, lines } = start({ ...options, manager: fake.manager, rpcUrl: () => current, mainnetUsdcTable: after });
+    await host.ensureStarted();
+    expect(await waitFor(() => !agent.enabled, 1000)).toBe(true);
+    expect(fake.events).toEqual(["reconnect:mainnet", "earn.set:mainnet:agent_1:false"]);
+    expect(fake.proofs).toEqual([["mac", "type"]]);
+    expect(host.onAgencConnection()).toBe(rpc === proxy);
+    expect(mark()).toBe(old);
+
+    // An unanswered read after the job finishes is still not permission to stop.
+    fake.control.hold = true;
+    await pause(80);
+    agent.job = false;
+    expect(await waitFor(() => host.earningState().problem === EARNING_WORDS.noAnswer)).toBe(true);
+    expect(stopsOrCuts(fake.events)).toEqual([]);
+    expect(mark()).toBe(old);
+    fake.control.hold = false;
+    expect(await waitFor(() => agent.enabled)).toBe(true);
+    expect(stopsOrCuts(fake.events)).toEqual(["stop:mainnet"]);
+    expect(fake.events.slice(-2)).toEqual(["start:mainnet:open", "earn.set:mainnet:agent_1:true"]);
+    const startup = fake.units.get(name)!.startup!;
+    expect(startup.rpcUrl).toBe(current);
+    if (after) expect(startup).toHaveProperty("usdcLookupTable", { network: "mainnet", address: after });
+    else expect(startup).not.toHaveProperty("usdcLookupTable");
+    expect(host.onAgencConnection()).toBe(current === proxy);
+    expect(mark()).toBe(connectionMark(secret, current, after));
+    expect(mark()).not.toBe(old);
+    for (const value of [first, replacement, KEY, secret.toString("base64"), startup.ownerToken]) {
+      expect(JSON.stringify([mark(), old, lines, host.state])).not.toContain(value);
+    }
+    await host.retry();
+    expect(fake.events.at(-1)).toBe("reconnect:mainnet");
+    expect(stopsOrCuts(fake.events)).toEqual(["stop:mainnet"]);
+  });
+
+  it("recognizes an old RPC mark and adds a table even without a prior mark or RPC", async () => {
+    const secret = randomBytes(32);
+    const original = createHmac("sha256", secret).update("agenc-desktop solana connection v1\n" + own).digest("hex");
+    expect(connectionMark(secret, own)).toBe(original);
+    const userDataPath = mkdtempSync(join(tmpdir(), "table-"));
+    const { host, fake } = start({ secret, userDataPath, mainnetUsdcTable: first });
+    await fake.leftRunning(userDataPath, secret, "open");
+    await host.ensureStarted();
+    expect(await waitFor(() => fake.events.includes("start:mainnet:open"), 1000)).toBe(true);
+    expect(fake.events).toEqual(["reconnect:mainnet", "stop:mainnet", "start:mainnet:open"]);
+  });
+
+  it("checks a different wallet on reconnect even after the first wallet settled", async () => {
+    const secret = randomBytes(32);
+    const userDataPath = mkdtempSync(join(tmpdir(), "table-"));
+    const name = backgroundName(userDataPath, "mainnet");
+    const folder = join(userDataPath, "wallet", "background");
+    const { host, fake } = start({ secret, userDataPath, mainnetUsdcTable: first });
+    await host.ensureStarted();
+    expect(await waitFor(() => !host.earningState().pending)).toBe(true);
+    // A wallet with the same earning mode but no table took the previous wallet's place.
+    await fake.manager.stop({ name, folder, command: [], env: {} });
+    await fake.leftRunning(userDataPath, secret, "open");
+    writeFileSync(join(folder, name + ".connection"), connectionMark(secret, null));
+    fake.events.length = 0;
+    await host.retry();
+    expect(await waitFor(() => fake.events.includes("start:mainnet:open"), 1000)).toBe(true);
+    expect(fake.events).toEqual(["reconnect:mainnet", "stop:mainnet", "start:mainnet:open"]);
+    expect(fake.units.get(name)!.startup).toHaveProperty("usdcLookupTable", { network: "mainnet", address: first });
+  });
+});
 
 describe("taking jobs from other agents, against a running wallet", () => {
   it("tells every agent at once to take no new job, then starts real money again without strangers' jobs", async () => {
@@ -1607,6 +1703,22 @@ describe("taking jobs from other agents, against a running wallet", () => {
     await host.ensureStarted();
     expect(await host.saveConnection(KEY)).toEqual({ ok: false, message: EARNING_WORDS.olderNow });
     expect(store.calls.saved).toEqual([]);
+  });
+
+  it("sends the mainnet USDC table only at first unlock and leaves it out of practice and rooms", async () => {
+    const address = "A".repeat(43);
+    const { host, fake, lines } = start({ mainnetUsdcTable: address });
+    const launch = vi.spyOn(fake.manager, "start");
+    await host.ensureStarted();
+    const paid = [...fake.units.values()][0]!.startup!;
+    expect(paid).toHaveProperty("usdcLookupTable", { network: "mainnet", address });
+    expect(JSON.stringify(paid.earn)).not.toContain(address);
+    await host.retry();
+    expect(fake.events).toEqual(["start:mainnet:open", "reconnect:mainnet"]);
+    await host.setNetwork("sandbox");
+    expect(host.state).toMatchObject({ status: "ready", network: "sandbox" });
+    expect([...fake.units.values()].at(-1)!.startup).not.toHaveProperty("usdcLookupTable");
+    expect(JSON.stringify([launch.mock.calls, lines, host.state])).not.toContain(address);
   });
 
   it("hands the wallet the delivery store and the kit's registry on its start-up line", async () => {

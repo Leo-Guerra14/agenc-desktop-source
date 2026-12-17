@@ -235,7 +235,7 @@ export const TurnCards = memo(function TurnCards(props: TurnCardsProps): ReactNo
         <JobCard key={job.id} job={job} />
       ))}
       {turn.source === "outside" && turn.end?.state === "failed" && turn.end.code === OUTSIDE_AUTH_REQUIRED
-        ? <SignedOutLine turnId={turn.id} action={turn.end.canSignIn ? props.login : undefined} retry={props.retry} />
+        ? <SignedOutLine turnId={turn.id} message={turn.end.message} action={turn.end.canSignIn ? props.login : undefined} retry={props.retry} />
         : turn.end !== undefined && (turn.end.state !== "done" || props.unanswered === true) && <TurnEndNotice end={turn.end} onContinue={props.onContinue} retry={props.retry} changeModel={props.changeModel} compact={props.compact} model={turn.result?.timeline?.recovery?.model ?? turn.providerWait?.model ?? props.model} paused={turn.providerWait?.capped || turn.result?.timeline?.recovery?.kind === "paused"} unanswered={props.unanswered} />}
       {turn.end !== undefined && (hideUsage !== true
         ? <TurnUsageRow usage={turn.usage} ranOn={turn.ranOn} />

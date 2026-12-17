@@ -1,6 +1,6 @@
 // Local preview wallet and an authenticated recovery/notification fixture.
 // review: "Waiting for you" shows one row per item; it presses Review and Details as a person would.
-module.exports = async function checkBusiness({review,js,place,until,untilText,clickText,gone,assert,reload}) {
+module.exports = async function checkBusiness({review,js,place,until,untilText,panelText,clickText,gone,assert,reload}) {
   await reload();
   await until('.market-balance');
   await place('Jobs');
@@ -59,14 +59,14 @@ module.exports = async function checkBusiness({review,js,place,until,untilText,c
       window.__mockMarketEarning({takeJobs:true,room:null});`);
   }
   await install();
-  await untilText('Earlier reminder');
+  await panelText('Earlier reminder', '.market-needs');
   assert.equal(await js("return document.querySelector('.market-needs').innerText.includes('Repeated reminder')"),false,'a reminder that repeats a row is not drawn');
   await review();
   await clickText('Dismiss reminder','[aria-label="Earlier reminder"]');
   await reload();
   await until('.market-balance');
   await install();
-  await untilText('Missed reminder');
+  await panelText('Missed reminder', '.market-needs');
   assert.equal(await js("return document.querySelector('.market-needs').innerText.includes('Earlier reminder')"),false);
   await clickText('Open job','[aria-label="Missed reminder"]');
   await until('.market-job.open .market-job-panel');

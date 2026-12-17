@@ -13,6 +13,10 @@ import { createHash } from "node:crypto";
 import { accessSync, constants, existsSync, readFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
+import { z } from "zod";
+import usdcRelease from "../../../packaging/market-usdc.json";
+import { USDC_MINT } from "../../vendor/agenc-wallet/format.js";
+import { DSH_LOGIN_MISSING } from "./hostLogin/ownKeys.js";
 import { hostLogins, pinnedBinary, LoginRefused, ownKeyReaders } from "./hostLogin/index.js";
 import { paidLoginSelection } from "./hostLogin/selection.js";
 import { businessGrant } from "./hostLogin/agy.js";
@@ -164,6 +168,29 @@ export function walletServiceEnv(
 
 export function marketDeliveryStore(env: NodeJS.ProcessEnv = process.env): DeliveryStoreConfig | null {
   return env.AGENC_WALLET_DELIVERY_STORE?.trim().toLowerCase() === "off" ? null : MARKET_DELIVERY_STORE;
+}
+
+// A public key must decode to exactly 32 bytes, including any leading zeroes.
+function tableAddress(address: string): boolean {
+  if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(address)) return false;
+  const alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+  let value = 0n;
+  for (const digit of address) value = value * 58n + BigInt(alphabet.indexOf(digit));
+  const leading = address.length - address.replace(/^1+/, "").length;
+  return value !== 0n && leading + Math.ceil(value.toString(16).length / 2) === 32;
+}
+
+/** Compiled into the main process. The wallet verifies the table and current treasury before use. */
+export function mainnetUsdcTable(log: (line: string) => void, release: unknown = usdcRelease): string | null {
+  const parsed = z.object({
+    network: z.literal("mainnet"),
+    program: z.literal("HJsZ53Zb27b8QMRbQpuDngE44AdwCGxvEZr61Zmxw1xK"),
+    mint: z.literal(USDC_MINT),
+    address: z.string().refine(tableAddress).nullable(),
+  }).strict().safeParse(release);
+  if (parsed.success) return parsed.data.address;
+  log("market: invalid USDC table configuration in this build");
+  return null;
 }
 
 /**
@@ -1023,7 +1050,8 @@ export function createMarketHost(options: {
         baseFiles:[place.program,...files(place.assetsDir)],agentFiles:files(join(place.assetsDir,"claude-code")),
         codexFiles:files(join(place.assetsDir,"codex")),
         codexPlanMinimumCents:PLAN_MIN_CENTS,
-        acpFiles:files(join(place.assetsDir,"acp")),acpPrices:{...acpFirstCallPrices,hermes:hermesFirstCall()},
+        acpFiles: files(join(place.assetsDir, paidAgent.choice() === "dsh" ? "dsh" : "acp")),
+        acpPrices:{...acpFirstCallPrices,hermes:hermesFirstCall()},
         managedSettingsRoot:managedSettingsRoot(process.platform),
         piFiles: files(join(place.assetsDir, "pi")),
         piPrices: piFirstCallPrices,
@@ -1056,7 +1084,7 @@ export function createMarketHost(options: {
       const piOffered = piInstalled || (local && images.some(image => image.group === "pi"));
       const acpChoices = local && (acpInstalled || images.some(image => image.group === "acp"))
         ? (Object.keys(acpProfiles) as AcpRoomAgent[])
-          .filter(id => fitsClaimTokenLimit(id))
+          .filter(id => id !== "dsh" && fitsClaimTokenLimit(id))
           .map(id => ({id, saved:acpInstalled && paidAgent.hasSaved(id), ...(id === "hermes" && hermesRow()), ...(id === businessAgent && paidAgent.choice() === id && paidAgent.savedBusinessProject() && {own:"Uses your Antigravity login on this computer (Google Cloud project " + paidAgent.savedBusinessProject() + ")."}), ...((paidAgent.choice() !== id || paidAgent.isOwnKey(id)) && (ownKeys as Record<string, { read(): string | null; label: string; provider: string } | undefined>)[id]?.read() && {own:"Uses your " + (ownKeys as Record<string, { label: string; provider: string }>)[id]!.label + " key on this computer (" + (ownKeys as Record<string, { provider: string }>)[id]!.provider + ")."})}))
         : [];
       const piChoices = piOffered
@@ -1067,7 +1095,13 @@ export function createMarketHost(options: {
             firstCallCents: Math.ceil(piFirstCallPrices[id]!.baseTicks / 100_000_000),
           }))
         : [];
-      const profiles = [...acpChoices, ...piChoices];
+      const dshOffered = local && fitsClaimTokenLimit("dsh") && (agentReady("dsh") || images.some(image => image.group === "dsh"));
+      const dshProblem = dshOffered && ownKeys.dsh!.unavailable?.();
+      const dshChoices = dshOffered ? [{
+        id: "dsh" as const, saved: false, firstCallCents: Math.ceil(acpFirstCallPrices.dsh!.baseTicks / 100_000_000),
+        ...(dshProblem ? { unavailable: dshProblem } : { own: "Uses your dsh login on this computer (DeepSeek Flash)." }),
+      }] : [];
+      const profiles = [...acpChoices, ...piChoices, ...dshChoices];
       // Why the room got no login the last time it asked (`doorLogin`), from memory only: no login is read for this.
       const loginLine = paidAgent.loginProblem();
       // A refusal file's line only when it is one of Desktop's own (`keptRefusalLine`): never the file's text as such.
@@ -1103,6 +1137,13 @@ export function createMarketHost(options: {
           if (!agentReady(choice) || pairedFile() || agentRooms.removing(choice)) throw new Error("This room is unavailable.");
         } finally { if (pendingBusinessLogin === stop) pendingBusinessLogin = undefined; }
       }
+      if (choice === "dsh") {
+        const reader = ownKeys.dsh!;
+        const key = token === undefined && await reader.readAsync();
+        if (!key) throw new LoginRefused(reader.unavailable?.() ?? DSH_LOGIN_MISSING, false);
+        if (!agentReady(choice) || pairedFile() || agentRooms.removing(choice)) throw new Error("This room is unavailable.");
+        return paidAgent.saveOwn(choice, key);
+      }
       // An agent that keeps its own key on this computer: the job reads that one entry, no paste field.
       if (token === undefined) {
         const own = await (ownKeys as Record<string, { readAsync(): Promise<string | null> } | undefined>)[choice]?.readAsync();
@@ -1127,6 +1168,7 @@ export function createMarketHost(options: {
     paidJobKeyMissing: () => {
       const choice = paidAgent.choice();
       if (choice === "core") return paidJobModelNow(paidJobSessionEnv(), options.agencHome()) === null;
+      if (choice === "dsh") return !agentReady(choice) || !ownKeys.dsh!.read();
       return !agentReady(choice) || !(hostHarnessOf(choice) ? paidAgent.hostSession(choice as Exclude<PaidAgentChoice, "core">) : paidAgent.credential());
     },
     earningChoice: {
@@ -1158,6 +1200,7 @@ export function createMarketHost(options: {
       },
     },
     rpcUrl: () => ownRpcUrl(process.env, () => loadSavedConnection(connectionStore()), options.log, agencUrl),
+    mainnetUsdcTable: mainnetUsdcTable(options.log),
     ownConnection: {
       agencUrl,
       savedHost: () => savedConnectionHost(userDataPath),

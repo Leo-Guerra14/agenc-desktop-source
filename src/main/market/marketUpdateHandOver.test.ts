@@ -1,11 +1,12 @@
 import { hasShippedSource, shippedMarketHost } from "../../../tests/fixtures/shipped-025/marketHost.js";
+import walletPin from "../../../packaging/wallet-service.json";
 import { walletHello } from "../../../tests/helpers/wallet-hello.mjs";
 import type { WalletProcessTarget } from "./walletProcess.js";
 import { unlockServerProof } from "../../vendor/agenc-wallet/unlock.js";
 import * as unlock from "../../vendor/agenc-wallet/unlock.js";
 import { fixtureClaims } from "./updateHandover.fixture.js";
-import { clearPreviousHolds, HANDOVER_WORDS, holdNewClaims, inactiveClaims, liveService, paidClaims, serviceGeneration, retireWallet, retiringRegistration } from "./updateHandover.js";
-import { randomBytes } from "node:crypto";
+import { clearPreviousHolds, HANDOVER_WORDS, holdNewClaims, inactiveClaims, liveService, paidClaims, registration, serviceGeneration, retireWallet, retiringRegistration } from "./updateHandover.js";
+import { createHash, randomBytes } from "node:crypto";
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { once } from "node:events";
@@ -14,7 +15,7 @@ import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { findOnPath } from "../../shared/commandLaunch.js";
 import { backgroundName, launchdManager, systemdUserManager, unlockSocketPath, type BackgroundSpec, type BackgroundServiceManager } from "./marketBackground.js";
-import { EARN_FINISHING, UPDATE_WAITS_FOR_PAID_JOB, MarketHost, marketSocketPath } from "./marketHost.js";
+import { connectionMark, EARN_FINISHING, UPDATE_WAITS_FOR_PAID_JOB, WALLET_UPDATE_LINE, MarketHost, marketSocketPath, type MarketServiceEntry } from "./marketHost.js";
 
 const node = findOnPath("node", process.env);
 /** Everything this build's wallet names: it is this build's, so the host sends it everything. */
@@ -23,8 +24,15 @@ const CAPABILITIES = [EARN_FINISHING, "job-terms", "job-spend-quotes", "contests
 
 type Job = "busy" | "idle" | "unreadable" | "silent";
 
+const PIN_031 = "05084d786762f042edbafb260b2b5e546393b7d1de18a752d0e5ed0df81f8c1e";
+const PIN_025 = "9bc296b9314117c3d9d35359fbe36bd7f6db1eab6d8d6ad123966ffa5fcfd361";
+const ROTATED = "-12345678-1234-1234-1234-123456789abc";
+type Fault = "locked" | "bad hello" | "bad proof" | "wrong socket" | "wrong owner";
+
 interface Wallet {
   readonly calls: Array<[string, unknown]>;
+  readonly frames: string[];
+  readonly usdcLookupTable: unknown;
   close(): Promise<void>;
 }
 
@@ -50,8 +58,17 @@ async function listen(server: Server, path: string): Promise<void> {
  * This build's wallet in the background, with one agent that takes jobs. `job` says what that agent is doing.
  * Whether its Earns are on is kept in the profile (`earns`), as the wallet keeps it in its store across starts.
  */
-async function wallet(socketPath: string, job: () => Job, earns: { enabled: boolean }, enableDelayMs = 0, unlockPath = unlockSocketPath(socketPath), stallHandshake = false, legacyKey?: Buffer, unlockError?: string, shipped = false): Promise<Wallet> {
+async function wallet(socketPath: string, job: () => Job, earns: { enabled: boolean }, options: {
+  enableDelayMs?: number;
+  unlockPath?: string;
+  stallHandshake?: boolean;
+  unlockError?: string;
+  shipped?: boolean;
+  auth?: { key: Buffer; secret: Buffer; open: boolean; fault?: Fault };
+} = {}): Promise<Wallet> {
+  const { enableDelayMs = 0, unlockPath = unlockSocketPath(socketPath), stallHandshake, unlockError, shipped, auth } = options;
   const calls: Array<[string, unknown]> = [];
+  const frames: string[] = [];
   let reads = 0;
   let sellerQueue = Promise.resolve();
   const open = new Set<Socket>();
@@ -60,17 +77,40 @@ async function wallet(socketPath: string, job: () => Job, earns: { enabled: bool
     socket.on("close", () => open.delete(socket));
   };
   mkdirSync(dirname(socketPath), { recursive: true, mode: 0o700 });
-  let credential = "kept-token";
-  const unlock = createServer((socket) => {
+  let credential = auth ? randomBytes(32).toString("hex") : "kept-token";
+  let unlocked = auth?.open;
+  let usdcLookupTable: unknown;
+  const listener = createServer((socket) => {
     track(socket);
+    let clientNonce = "";
+    let nonce = "";
     lines(socket, (message) => {
       const reply = (value: unknown): void => void socket.write(`${JSON.stringify(value)}\n`);
-      if (message.type === "hello") reply({ state: "locked", ...(legacyKey && {
-        proof: unlockServerProof(legacyKey, "locked", String(message.nonce), null),
-      }) });
+      frames.push(String(message.type));
+      if (message.type === "hello") {
+        clientNonce = String(message.nonce);
+        if (unlocked && auth) {
+          nonce = randomBytes(32).toString("hex");
+          const proof = unlockServerProof(auth.key, "open", clientNonce, nonce);
+          return reply({ state: "open", nonce, proof: auth.fault === "bad hello" ? "" : proof });
+        }
+        return reply({ state: "locked", ...(auth && { proof: unlockServerProof(auth.key, "locked", clientNonce, null) }) });
+      }
+      if (message.type === "prove" && auth && nonce) {
+        if (Object.keys(message).sort().join() !== "mac,type" || message.mac !== unlock.unlockProof(auth.secret, nonce)) {
+          return reply({ ok: false });
+        }
+        const socket = auth.fault === "wrong socket" ? socketPath + ".wrong" : socketPath;
+        const ownerToken = auth.fault === "wrong owner" ? "wrong" : credential;
+        const proof = unlock.unlockOpenProof(auth.secret, clientNonce, nonce, socket, ownerToken);
+        nonce = "";
+        return reply({ ok: true, socket, ownerToken, proof: auth.fault === "bad proof" ? "" : proof });
+      }
       if (message.type === "unlock") {
+        usdcLookupTable = (message.startup as Record<string, unknown>).usdcLookupTable;
         if (unlockError) return reply({ ok: false, error: unlockError });
-        if (legacyKey) calls.push(["legacy unlock", {}]);
+        if (auth && (unlocked || (message.startup as Record<string, unknown>).unlockSecret !== auth.secret.toString("base64"))) return reply({ ok: false });
+        unlocked = true;
         credential = (message.startup as { ownerToken: string }).ownerToken;
         reply({ ok: true, socket: socketPath });
       }
@@ -124,13 +164,14 @@ async function wallet(socketPath: string, job: () => Job, earns: { enabled: bool
       reply({ id, ok: true, result: {} });
     });
   });
-  await listen(unlock, unlockPath);
+  await listen(listener, unlockPath);
   await listen(server, socketPath);
   return {
-    calls,
+    calls, frames,
+    get usdcLookupTable() { return usdcLookupTable; },
     close: async () => {
       for (const socket of open) socket.destroy();
-      await new Promise<void>((done) => unlock.close(() => done()));
+      await new Promise<void>((done) => listener.close(() => done()));
       await new Promise<void>((done) => server.close(() => done()));
     },
   };
@@ -151,9 +192,10 @@ async function until(check: () => boolean, what: string): Promise<void> {
  * it (`open`): the app before the update, then the relaunched one. `stops` says whether the manager's stop works.
  */
 async function profile(job: () => Job, options: {
+  readonly mainnetUsdcTable?: string;
   readonly service?: string;
-  readonly bundleSha?: string;
-  readonly resident?: boolean;
+  readonly suffix?: string;
+  readonly resident?: boolean | { digest: string; suffix?: string; fault?: Fault };
   readonly lockedPredecessor?: boolean;
   readonly emptyRegistration?: boolean;
   readonly shared?: { userDataPath: string; earns: { enabled: boolean } };
@@ -185,6 +227,16 @@ async function profile(job: () => Job, options: {
   const userDataPath = options.shared?.userDataPath ?? mkdtempSync(join(tmpdir(), "agenc-update-handover-"));
   const socketPath = marketSocketPath(userDataPath, "mainnet");
   const claims = fixtureClaims(userDataPath);
+  const suffix = options.suffix ?? "";
+  if (suffix) writeFileSync(join(dirname(claims.owner), "registration.json"), JSON.stringify({ suffix }));
+  const secret = randomBytes(32);
+  const key = randomBytes(32);
+  const resident = typeof options.resident === "object" ? options.resident : undefined;
+  const mark = (name: string) => join(userDataPath, "wallet", "background", backgroundName(userDataPath, "mainnet") + name + ".connection");
+  if (resident) {
+    mkdirSync(dirname(mark(suffix)), { recursive: true });
+    writeFileSync(mark(suffix), connectionMark(secret, null));
+  }
   if (options.resident || options.obsolete || options.emptyRegistration) writeFileSync(join(dirname(claims.lock), "vault.json"), "existing fixture");
   if (job() === "busy") claims.job("working");
   let current: Wallet | null = null;
@@ -193,6 +245,7 @@ async function profile(job: () => Job, options: {
   let stops = 0;
   if (options.legacy) rmSync(claims.owner);
   const unlockPaths: string[] = [];
+  const steps: string[] = [];
   const statusPath = join(userDataPath, "saved-status");
   const saved = (word: string) => writeFileSync(statusPath, word);
   saved("idle");
@@ -202,22 +255,36 @@ async function profile(job: () => Job, options: {
     `import { readFileSync } from "node:fs";
      if (process.argv[2] === "update-status") console.log(process.argv.at(-1) === ${JSON.stringify(join(userDataPath, "wallet"))}
        ? readFileSync(${JSON.stringify(statusPath)}, "utf8") : "idle");`);
+  // Exercise the same size and digest checks as a release, using a local status reader.
+  const bundle = (name: string) => {
+    const file = join(userDataPath, name + ".mjs");
+    const bytes = Buffer.alloc(walletPin.bundle.bytes, " ");
+    bytes.write("// " + name + "\n" + readFileSync(reader, "utf8"));
+    writeFileSync(file, bytes);
+    return { file, kind: "bundle" as const, sha256: createHash("sha256").update(bytes).digest("hex") };
+  };
 
   let empty = options.emptyRegistration === true;
   // The fake manager publishes a live PID in start(). Only a resident or a
   // predecessor about to retire can own the lock before then.
-  if ((!options.resident && !options.obsolete) || empty || options.lockedPredecessor) rmSync(claims.lock);
+  if ((!options.resident && !options.obsolete) || empty || options.lockedPredecessor || resident?.fault === "locked") rmSync(claims.lock);
   const manager: BackgroundServiceManager = {
     kind: options.managerKind ?? (options.emptyRegistration || options.obsolete || options.collecting ? "launchd" : "process"),
     pid: options.pid ?? (async () => empty ? null : !current && options.obsolete ? options.obsolete === "loaded" ? null : process.pid + 1 : process.pid),
     running: async spec => empty || current !== null || (!!options.obsolete && !spec.name.match(/-[a-f0-9-]{36}$/)),
     async start(spec) {
+      steps.push("start");
       unlockPaths.push(spec.command.at(-1)!);
       fixtureClaims(userDataPath);
-      current = await wallet(socketPath, job, earns, options.enableDelayMs, spec.command.at(-1), options.stallHandshake, undefined, options.unlockError);
+      writeFileSync(unlock.unlockServerKeyFile(join(userDataPath, "wallet")), key);
+      current = await wallet(socketPath, job, earns, {
+        unlockPath: spec.command.at(-1), enableDelayMs: options.enableDelayMs, stallHandshake: options.stallHandshake,
+        unlockError: options.unlockError, auth: { key, secret, open: false },
+      });
       builds.push(current);
     },
     async stop(spec) {
+      steps.push("stop by name");
       if (options.stopRegistration) return options.stopRegistration(spec);
       if (empty) { empty = false; stops++; return; }
       if (options.legacy) { stops++; await current?.close(); current = null; rmSync(claims.lock, { force: true }); return; }
@@ -237,23 +304,38 @@ async function profile(job: () => Job, options: {
       return await manager.pid!(spec) === null ? "idle" : "running";
     };
   }
-  if (options.resident) {
-    const key = options.lockedPredecessor ? randomBytes(32) : undefined;
-    if (key) writeFileSync(unlock.unlockServerKeyFile(join(userDataPath, "wallet")), key);
-    const socket = key ? unlockSocketPath(socketPath, "9bc296b9314117c3d9d35359fbe36bd7f6db1eab6d8d6ad123966ffa5fcfd361") : undefined;
-    current = await wallet(socketPath, job, earns, options.enableDelayMs, socket, false, key);
+  const startResident = async (activeSuffix: string) => {
+    const digest = resident?.digest ?? (options.lockedPredecessor ? PIN_025 : "");
+    const auth = resident || options.lockedPredecessor
+      ? { key, secret, open: !!resident && resident.fault !== "locked", fault: resident?.fault } : undefined;
+    if (auth) writeFileSync(unlock.unlockServerKeyFile(join(userDataPath, "wallet")), key);
+    current = await wallet(socketPath, job, earns, {
+      enableDelayMs: options.enableDelayMs, unlockPath: unlockSocketPath(socketPath, digest + (resident?.suffix ?? activeSuffix)), auth,
+    });
     builds.push(current);
-  }
+  };
+  if (options.resident) await startResident(suffix);
+  const restartResident = async () => {
+    await current?.close();
+    fixtureClaims(userDataPath);
+    await startResident(registration(dirname(claims.lock)).suffix);
+  };
   const log: string[] = [];
   const hosts: MarketHost[] = [];
-  const open = async (awaitStartup: boolean | "closed" = true): Promise<MarketHost> => {
+  const open = async (awaitStartup: boolean | "closed" = true, entry?: MarketServiceEntry): Promise<MarketHost> => {
     const bind = async (target: WalletProcessTarget) => {
       expect(target.pid).toBe(process.pid);
+      expect(target.socket).toBe(socketPath);
+      expect(target.generation).toBe(serviceGeneration(dirname(claims.lock))?.generation);
+      steps.push("bind");
       const captured = current;
       expect(options.legacy).not.toBe(true);
       return {
         release() {},
         async stop() {
+          const live = paidClaims(dirname(claims.lock));
+          steps.push(claims.held() && live.status === "idle" && live.retiring && live.generation === target.generation
+            ? "stop idle generation" : "unsafe stop");
           stops++;
           if (await options.stop?.() === false) return false;
           if (options.exitsAfterMs) await new Promise(resolve => setTimeout(resolve, options.exitsAfterMs));
@@ -265,12 +347,13 @@ async function profile(job: () => Job, options: {
     };
     const host = new MarketHost({
       userDataPath,
-      resolveService: () => ({ file: options.service ?? join(userDataPath, "this-build-service.mjs"), kind: "checkout", sha256: options.bundleSha }),
+      resolveService: () => entry ?? { file: reader, kind: "checkout" },
       bindUpdateProcess: options.retainedOnly ? async () => { throw new Error("backlog full"); } : bind,
       pinUpdateProcess: options.retainedOnly ? async () => ({ closed: false, close: async () => {}, bind }) : undefined,
       resolveNode: () => node!,
       serviceEnv: () => ({ PATH: process.env.PATH }),
-      unlockSecret: () => randomBytes(32),
+      mainnetUsdcTable: options.mainnetUsdcTable,
+      unlockSecret: () => Buffer.from(secret),
       earnExecutor: () => ({ argv: [node!, "-e", "0"], mode: "sandboxed", envAllowlist: [], timeoutMs: 60_000 }),
       realMoneyEarning: () => "open",
       earningChoice: { takeJobs: () => true, setTakeJobs: () => {}, environment: () => null, room: () => ({ available: true }) },
@@ -298,16 +381,251 @@ async function profile(job: () => Job, options: {
   closers.push(async () => {
     for (const host of hosts) await host.stop().catch(() => undefined);
     await current?.close();
+    key.fill(0);
+    secret.fill(0);
     rmSync(userDataPath, { recursive: true, force: true });
   });
   const paused = (): string[] => {
     const file = join(userDataPath, "wallet", "paused.json");
     return existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as { agents?: string[] }).agents ?? [] : [];
   };
-  return { open, saved, manager, userDataPath, socketPath, unlockPaths, builds, claims, earns, stops: () => stops, running: () => current !== null, log, paused };
+  const markMatches = (name: string, table?: string) => readFileSync(mark(name), "utf8").trim() === connectionMark(secret, null, table);
+  return {
+    open, bundle, restartResident, mark, markMatches, steps, saved, manager, userDataPath, socketPath, unlockPaths,
+    builds, claims, earns, stops: () => stops, running: () => current !== null, log, paused,
+  };
 }
 
 const wallets = node === null || process.platform === "win32" ? describe.skip : describe;
+
+wallets("a change of wallet pin", () => {
+  it("drains before installation and starts only the selected digest on relaunch", async () => {
+    let job: Job = "idle";
+    const test = await profile(() => job);
+    const before = test.bundle("before");
+    const after = test.bundle("after");
+    expect(before.sha256).not.toBe(after.sha256);
+    const host = await test.open(true, before);
+    expect(host.state.status).toBe("ready");
+    expect(test.unlockPaths).toEqual([unlockSocketPath(test.socketPath, before.sha256)]);
+    job = "busy";
+    test.claims.job("working");
+    const lines: string[] = [];
+    const install = host.handOverForUpdate(undefined, line => lines.push(line));
+    await until(() => lines.includes(HANDOVER_WORDS.working), "paid work");
+    expect(test.claims.held()).toBe(true);
+    expect(test.steps).toEqual(["start"]);
+    job = "idle";
+    test.claims.job(null);
+    expect(await install).toEqual({ ok: true });
+    expect(test.steps).toEqual(["start", "bind", "stop idle generation"]);
+    expect(test.running()).toBe(false);
+    await host.stop();
+    const data = dirname(test.claims.lock);
+    clearPreviousHolds(data);
+    const suffix = registration(data).suffix;
+    expect(suffix).not.toBe("");
+    const next = await test.open(true, after);
+    expect(next.state.status).toBe("ready");
+    expect(test.unlockPaths.at(-1)).toBe(unlockSocketPath(test.socketPath, after.sha256 + suffix));
+    expect(test.builds[1]!.frames).toEqual(["hello", "unlock"]);
+    expect(test.earns.enabled).toBe(true);
+  });
+
+  it.each([
+    { name: "original", suffix: "", table: undefined },
+    { name: "rotated", suffix: ROTATED, table: "A".repeat(43) },
+  ])("drains an open 0.1.31 wallet on its $name registration", async ({ suffix, table }) => {
+    let job: Job = "busy";
+    const test = await profile(() => job, { resident: { digest: PIN_031 }, suffix, mainnetUsdcTable: table });
+    const old = test.builds[0]!;
+    const data = dirname(test.claims.lock);
+    const prior = paidClaims(data);
+    const written = () => statSync(test.mark(suffix), { bigint: true }).mtimeNs;
+    const before = written();
+    const entry = test.bundle("successor");
+    const host = await test.open(false, entry);
+    await expect.poll(() => old.frames, { timeout: 2500 }).toEqual(["hello", "prove"]);
+    await host.ensureStarted();
+    await until(() => test.claims.held() && host.state.message === HANDOVER_WORDS.working, "paid hold");
+    expect(host.state.status).toBe("ready");
+    expect(await host.roomWalletPid()).toBe(process.pid);
+    expect(test.markMatches(suffix)).toBe(true);
+    expect(written()).toBe(before);
+    expect(old.usdcLookupTable).toBeUndefined();
+    expect(await host.call("wallet.post", {})).toMatchObject({ ok: false, error: { message: WALLET_UPDATE_LINE } });
+    const { client } = await host.agentConnection();
+    await expect(client.call("market.hire", {} as never)).rejects.toMatchObject({ code: "NOT_AVAILABLE" });
+    test.claims.job("unreadable");
+    await until(() => host.state.message === HANDOVER_WORDS.unknown, "unknown work");
+    expect(test.steps).toEqual([]);
+    expect(test.running()).toBe(true);
+    expect(test.claims.held()).toBe(true);
+    job = "idle";
+    test.claims.job(null);
+    await until(() => test.builds.length === 2 && host.state.status === "ready", "verified replacement");
+    expect(test.steps).toEqual(["bind", "stop idle generation", "start"]);
+    expect(old.calls.map(([method]) => method)).toEqual(["overview", "polls.set"]);
+    expect(old.frames).toEqual(["hello", "prove"]);
+    expect(written()).toBe(before);
+    const next = registration(data).suffix;
+    expect(next).not.toBe(suffix);
+    expect(paidClaims(data).generation).not.toBe(prior.generation);
+    expect(test.unlockPaths).toEqual([unlockSocketPath(test.socketPath, entry.sha256 + next)]);
+    expect(test.claims.held()).toBe(false);
+    expect(test.markMatches(next, table)).toBe(true);
+    const current = test.builds[1]!;
+    expect(current.usdcLookupTable).toEqual(table && { network: "mainnet", address: table });
+    const saved = statSync(test.mark(next), { bigint: true }).mtimeNs;
+    await host.retry();
+    expect(host.state.status).toBe("ready");
+    expect(current.frames).toEqual(["hello", "unlock", "hello", "prove"]);
+    expect(statSync(test.mark(next), { bigint: true }).mtimeNs).toBe(saved);
+    expect(test.stops()).toBe(1);
+  }, 15_000);
+
+  it("drains another 0.1.31 generation after an earlier handover in this host", async () => {
+    const test = await profile(() => "idle", { resident: { digest: PIN_031 } });
+    const host = await test.open(true, test.bundle("successor"));
+    await until(() => test.builds.length === 2 && host.state.status === "ready", "first replacement");
+    await test.restartResident();
+    test.claims.job("working");
+    await host.retry();
+    expect(test.builds[2]!.frames).toEqual(["hello", "prove"]);
+    await expect.poll(test.claims.held, { timeout: 2000 }).toBe(true);
+    expect(test.stops()).toBe(1);
+    test.claims.job(null);
+    await until(() => test.builds.length === 4 && host.state.status === "ready", "second replacement");
+    expect(test.stops()).toBe(2);
+  }, 15_000);
+
+  it("never tries the predecessor when the selected socket refuses", async () => {
+    const test = await profile(() => "idle", { resident: { digest: PIN_031 } });
+    const entry = test.bundle("successor");
+    const selected = createServer(socket => lines(socket, () => socket.end('{"ok":false}\n')));
+    await listen(selected, unlockSocketPath(test.socketPath, entry.sha256));
+    try {
+      const host = await test.open(true, entry);
+      expect(host.state.status).toBe("error");
+      expect(test.builds[0]!.frames).toEqual([]);
+      expect(test.steps).toEqual([]);
+    } finally { await new Promise<void>(resolve => selected.close(() => resolve())); }
+  });
+
+  it("refuses a predecessor without a matching claim owner", async () => {
+    const test = await profile(() => "idle", { resident: { digest: PIN_031 } });
+    rmSync(test.claims.owner);
+    const host = await test.open(true, test.bundle("successor"));
+    expect(host.state.status).toBe("error");
+    expect(await host.roomWalletPid()).toBeNull();
+    expect(test.steps).toEqual([]);
+    expect(test.running()).toBe(true);
+  });
+
+  it.each(["locked", "bad hello", "bad proof", "wrong socket", "wrong owner"] as const)(
+    "leaves a 0.1.31 service alone after %s", async fault => {
+      const test = await profile(() => "idle", { resident: { digest: PIN_031, fault }, mainnetUsdcTable: "A".repeat(43) });
+      const host = await test.open(true, test.bundle("successor"));
+      expect(host.state.status).toBe("error");
+      expect(await host.roomWalletPid()).toBeNull();
+      expect(test.builds[0]!.frames).toEqual(fault === "locked" || fault === "bad hello" ? ["hello"] : ["hello", "prove"]);
+      expect(test.builds[0]!.calls).toEqual([]);
+      expect(test.markMatches("")).toBe(true);
+      expect(test.steps).toEqual([]);
+      expect(test.running()).toBe(true);
+    });
+
+  it.each([{ name: "0.1.25", digest: PIN_025 }, { name: "unversioned", digest: "" }])(
+    "still proves ownership on the $name socket", async ({ digest }) => {
+      const test = await profile(() => "busy", { resident: { digest } });
+      const host = await test.open(true, test.bundle("successor"));
+      await until(test.claims.held, "paid hold");
+      expect(await host.roomWalletPid()).toBe(process.pid);
+      expect(test.builds[0]!.frames).toEqual(["hello", "prove"]);
+      expect(test.steps).toEqual([]);
+    });
+
+  it.each([
+    { name: "an unknown digest", digest: "a".repeat(64), suffix: "" },
+    { name: "an abandoned registration", digest: PIN_031, suffix: ROTATED },
+    { name: "a paid wallet from practice", digest: PIN_031, suffix: ROTATED, practice: true },
+  ])("does not probe $name", async ({ digest, suffix, practice }) => {
+    const test = await profile(() => "busy", { resident: { digest, suffix: practice ? suffix : "" }, suffix });
+    const base = join(test.userDataPath, "wallet");
+    const flag = join(base, "mainnet", "update-handover", "resume-background");
+    if (practice) {
+      writeFileSync(join(base, "desktop.json"), JSON.stringify({ network: "sandbox" }));
+      writeFileSync(flag, "");
+    }
+    const entry = test.bundle("successor");
+    const host = await test.open("closed", entry);
+    const opening = vi.spyOn(unlock, "openBackgroundWallet");
+    const path = (pin: string) => unlockSocketPath(test.socketPath, pin);
+    const selected = path(entry.sha256 + suffix);
+    const previous = practice ? [] : [path(PIN_031 + suffix), ...(suffix ? [] : [path(PIN_025), path("")])];
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const start = practice ? host.stopLeftovers() : host.ensureStarted();
+      await until(() => opening.mock.calls.length > previous.length, "first socket attempts");
+      vi.setSystemTime(Date.now() + 31_000);
+      await start;
+    } finally { vi.useRealTimers(); }
+    expect(opening.mock.calls.map(([o]) => o.socketPath)).toEqual([selected, ...previous, selected]);
+    expect(test.builds[0]!.frames).toEqual([]);
+    expect(test.steps).toEqual([]);
+    expect(await host.roomWalletPid()).toBeNull();
+    if (practice) {
+      expect(host.state).toMatchObject({ network: "sandbox", message: "Open Market on mainnet to resume earning after the update." });
+      expect(existsSync(flag)).toBe(true);
+      await host.setNetwork("mainnet");
+      await until(test.claims.held, "paid hold on mainnet");
+      expect(test.builds[0]!.frames).toEqual(["hello", "prove"]);
+      expect(existsSync(flag)).toBe(false);
+    }
+  });
+
+  it.each(["generation", "registration"])("keeps the wallet running if its %s changes during the drain", async change => {
+    let job: Job = "busy";
+    const test = await profile(() => job, { resident: { digest: PIN_031 } });
+    const host = await test.open(true, test.bundle("successor"));
+    await until(() => host.state.message === HANDOVER_WORDS.working, "paid hold");
+    if (change === "generation") {
+      linkSync(test.claims.lock, test.claims.lock + ".prior");
+      fixtureClaims(test.userDataPath);
+    } else writeFileSync(join(dirname(test.claims.owner), "registration.json"), JSON.stringify({ suffix: ROTATED }));
+    job = "idle";
+    test.claims.job(null);
+    await until(() => test.steps.length > 0 || host.state.message === HANDOVER_WORDS.unknown, "identity check");
+    expect(test.steps).toEqual([]);
+    expect(test.running()).toBe(true);
+    expect(await host.roomWalletPid()).toBeNull();
+  });
+
+  it("keeps new work and spending off 0.1.31 while an existing job can finish", async () => {
+    const test = await profile(() => "busy", { resident: { digest: PIN_031 } });
+    const host = await test.open(true, test.bundle("successor"));
+    await until(test.claims.held, "paid hold");
+    for (const [method, params] of [
+      ["work.startManual", {}], ["work.quoteManual", {}], ["work.choose", { manual: true }], ["work.quote", { action: "claim" }],
+      ["work.decide", { id: "claim", approve: true }], ["business.resume", {}], ["child.request", {}], ["child.decide", { approve: true }],
+      ["wallet.transferQuote", {}], ["wallet.confirmTransfer", {}], ["wallet.withdraw", {}], ["wallet.quotePost", {}], ["wallet.quoteHire", {}],
+      ["agents.setBudget", {}], ["agents.setPolicy", {}], ["agents.fund", {}], ["agents.reclaim", {}], ["agents.retire", {}],
+      ["jobs.rate", {}], ["jobs.retireRegistration", {}],
+    ] as const) {
+      expect.soft((await host.call(method, params)).ok, method).toBe(false);
+    }
+    const { client } = await host.agentConnection();
+    await expect.soft(client.call("work.quote", { agentId: "agent_1", task: "task", action: "claim" })).rejects.toMatchObject({ code: "NOT_AVAILABLE" });
+    for (const action of ["submit", "release"]) {
+      expect((await host.call("work.quote", { action })).ok).toBe(true);
+      expect((await host.call("work.decide", { id: action, approve: true })).ok).toBe(true);
+    }
+    expect(test.builds[0]!.calls.map(([method]) => method)).toEqual([
+      "overview", "polls.set", "work.pending", "work.quote", "work.decide", "work.quote", "work.decide",
+    ]);
+    expect(test.steps).toEqual([]);
+  });
+});
 
 wallets("the background wallet at an update (0.1.20 D5)", () => {
   it("quitting for an update without the hand-over left the wallet running, as on 2026-11-30", async () => {
@@ -662,7 +980,7 @@ wallets("the background wallet at an update (0.1.20 D5)", () => {
     const socket = marketSocketPath(userDataPath, "mainnet");
     const manager: BackgroundServiceManager = {
       kind: "process", running: async () => resident !== null,
-      start: async () => { resident = await wallet(socket, () => job, earns, 0, unlockSocketPath(socket), false, undefined, undefined, true); },
+      start: async () => { resident = await wallet(socket, () => job, earns, { shipped: true }); },
       stop: async () => { await resident?.close(); resident = null; },
     };
     const host = new OldHost({ userDataPath, resolveService: () => ({ file: join(scratch, "service.mjs"), kind: "checkout" }),
@@ -697,6 +1015,33 @@ wallets("the background wallet at an update (0.1.20 D5)", () => {
     await test.open();
     expect(test.log.join("\n")).not.toContain("fixture-private-header");
     expect(test.log).toContain("market: background wallet failed (WALLET_OPEN_FAILED)");
+    expect(existsSync(join(test.userDataPath, "wallet", "background", backgroundName(test.userDataPath, "mainnet") + ".connection"))).toBe(false);
+  });
+
+  it.each(["refusal", "wrong socket", "proof only"])("keeps the previous mark during paid recovery on practice (%s)", async mode => {
+    const address = "A".repeat(43);
+    const test = await profile(() => "idle", { resident: true, mainnetUsdcTable: address });
+    const base = join(test.userDataPath, "wallet");
+    const mark = join(base, "background", backgroundName(test.userDataPath, "mainnet") + ".connection");
+    mkdirSync(dirname(mark), { recursive: true });
+    writeFileSync(mark, "previous");
+    writeFileSync(join(base, "desktop.json"), JSON.stringify({ network: "sandbox" }));
+    writeFileSync(join(base, "mainnet", "update-handover", "resume-background"), "");
+    const host = await test.open("closed");
+    let sent: unknown;
+    const opening = vi.spyOn(unlock, "openBackgroundWallet").mockImplementation(async options => {
+      if (mode === "proof only") return { socket: test.socketPath, ownerToken: "kept-token", unlocked: false };
+      const line = options.startup();
+      sent = line.usdcLookupTable;
+      if (mode === "refusal") throw new Error("refused");
+      return { socket: test.socketPath + ".wrong", ownerToken: line.ownerToken, unlocked: true };
+    });
+    await host.stopLeftovers();
+    expect(opening).toHaveBeenCalledOnce();
+    expect(sent).toEqual(mode === "proof only" ? undefined : { network: "mainnet", address });
+    expect(readFileSync(mark, "utf8")).toBe("previous");
+    expect(test.stops()).toBe(0);
+    expect(test.log.join("\n")).not.toContain(address);
   });
 
   it.each(["systemd", "launchd"] as const)("leaves a successor under the same %s registration running", async kind => {
@@ -837,7 +1182,8 @@ wallets("the background wallet at an update (0.1.20 D5)", () => {
   });
 
   it("restarts the paid service after a cancelled update while practice stays selected", async () => {
-    const test = await profile(() => "idle", { resident: true });
+    const address = "A".repeat(43);
+    const test = await profile(() => "idle", { resident: true, mainnetUsdcTable: address });
     writeFileSync(join(test.userDataPath, "wallet", "desktop.json"), JSON.stringify({ network: "sandbox" }));
     const host = await test.open("closed");
     test.claims.job("decision");
@@ -854,6 +1200,7 @@ wallets("the background wallet at an update (0.1.20 D5)", () => {
     expect(test.claims.held()).toBe(false);
     expect(test.earns.enabled).toBe(true);
     expect(await host.roomWalletPid()).toBe(process.pid);
+    expect(test.builds.at(-1)!.usdcLookupTable).toEqual({ network: "mainnet", address });
     linkSync(test.claims.lock, test.claims.lock + ".prior");
     fixtureClaims(test.userDataPath); // Same PID, different wallet generation.
     expect(await host.roomWalletPid()).toBeNull();

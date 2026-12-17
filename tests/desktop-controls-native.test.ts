@@ -53,6 +53,9 @@ it("drives real Desktop UI, browser tabs and PTY through private MCP in an isola
       window.agenc.providerStatus=async()=>[{provider:'anthropic',model:'claude-sonnet-5',usable:true,status:'usable'}];
       // Keep the actual capture/segmenter/controller and App session binding;
       // only the hardware device and local transcription RPC are synthetic.
+      // The preview refuses microphone access. Arm only the synthetic device, once per capture.
+      let armed=false;
+      window.agenc.armVoiceCapture=async()=>{armed=true};
       const voice={starts:0,stops:0,installs:0,cancels:0,transcriptions:0,prompts:[],creates:[]};
       let audioNode,resolveTranscript,resolveCreation,state;
       const getState=window.agenc.getState;window.agenc.getState=async()=>state=await getState();
@@ -70,7 +73,7 @@ it("drives real Desktop UI, browser tabs and PTY through private MCP in an isola
         cancel:async()=>{voice.cancels++;return{cancelled:true}},
       };
       class FakeTrack extends EventTarget {readyState='live';stop(){if(this.readyState==='live')voice.stops++;this.readyState='ended'}}
-      Object.defineProperty(navigator.mediaDevices,'getUserMedia',{configurable:true,value:async()=>{voice.starts++;const track=new FakeTrack();return{getTracks:()=>[track]}}});
+      Object.defineProperty(navigator.mediaDevices,'getUserMedia',{configurable:true,value:async()=>{if(!armed)throw Error("Capture was not armed");armed=false;voice.starts++;const track=new FakeTrack();return{getTracks:()=>[track]}}});
       window.AudioContext=class {sampleRate=16000;state='running';destination={};audioWorklet={addModule:async()=>{}};async resume(){}async close(){this.state='closed'}createMediaStreamSource(){return{connect(){},disconnect(){}}}};
       window.AudioWorkletNode=class {constructor(){audioNode=this}port={onmessage:null,postMessage(){},close(){}};connect(){}disconnect(){}};
       let whisperState;function WhisperStateProbe(){whisperState=useWhisperMode();return null}
@@ -80,7 +83,7 @@ it("drives real Desktop UI, browser tabs and PTY through private MCP in an isola
         releaseCreation(){if(!resolveCreation)throw Error('No pending creation');resolveCreation();resolveCreation=null},
         delayed:()=>!!resolveCreation,
         snapshot:()=>({calls:voice,active:document.querySelector('.session-item.active')?.dataset.sessionId??null,
-          phase:whisperState?.phase??null,pressed:document.querySelector('.whisper-mode-toggle')?.getAttribute('aria-pressed'),
+          reason:whisperState?.error,phase:whisperState?.phase??null,pressed:document.querySelector('.whisper-mode-toggle')?.getAttribute('aria-pressed'),
           welcome:!!document.querySelector('.welcome'),hidden:document.hidden,back:document.querySelector('[aria-label="Go back"]')?.disabled}),
       };
       window.fixtureErrors=[];addEventListener('error',e=>window.fixtureErrors.push(String(e.error?.stack||e.message)));addEventListener('unhandledrejection',e=>window.fixtureErrors.push(String(e.reason)));
@@ -251,6 +254,8 @@ it("drives real Desktop UI, browser tabs and PTY through private MCP in an isola
     `, resolveDir: repo, loader: "ts", sourcefile: "desktop-controls-native-main.ts" }, bundle: true, platform: "node", format: "cjs", outfile: join(directory, "main.cjs"), logLevel: "silent", external: ["electron", "node-pty"] });
     const output = await new Promise<string>((resolveRun, reject) => {
       const child = spawn(electron, [join(directory, "main.cjs")], { cwd: repo, env: { ...process.env, ELECTRON_RUN_AS_NODE: "", NODE_PATH: join(repo, "node_modules"),
+        // Use a plain POSIX prompt on Linux. A custom login prompt can redraw the PTY output under test.
+        ...(process.platform === "linux" ? { SHELL: "/bin/sh" } : {}),
         CONTROL_PROFILE: join(directory, "profile"), CONTROL_CWD: directory, CONTROL_PRELOAD: join(directory, "preload.cjs"), CONTROL_HTML: join(directory, "index.html"), CONTROL_CAPTURES: captures }, stdio: ["ignore", "pipe", "pipe"] });
       let stdout = "", stderr = ""; const timer = setTimeout(() => child.kill("SIGKILL"), 45_000);
       child.stdout.on("data", chunk => { stdout += String(chunk); }); child.stderr.on("data", chunk => { stderr += String(chunk); });

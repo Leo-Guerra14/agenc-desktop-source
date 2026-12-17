@@ -66,7 +66,7 @@ function Note({ note, refresh, confirmed, onConfirmed, onClose }: {
         : note.text}</span>
       {open ? (
         <TransferDecision
-          request={{ kind: "fund", agentId: note.agentId, amount: fundAmount(note) }}
+          request={{ kind: "fund", asset: "SOL", agentId: note.agentId, amount: fundAmount(note) }}
           agentName={note.agentName}
           refresh={refresh}
           onDone={() => { onConfirmed(); refresh(); }}

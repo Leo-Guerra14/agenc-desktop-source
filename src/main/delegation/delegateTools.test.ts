@@ -4,7 +4,7 @@ import { delegateToolShapes } from "./delegateTools.js";
 describe("market_delegate's agents", () => {
   it("offers AgenC and the person's own agents, but not the retired Gemini CLI", () => {
     const agents: readonly string[] = delegateToolShapes.market_delegate.agent.options;
-    expect(agents).toEqual(expect.arrayContaining(["agenc", "claude-code", "codex", "antigravity"]));
+    expect(agents).toEqual(expect.arrayContaining(["agenc", "claude-code", "codex", "antigravity", "dsh"]));
     expect(agents).not.toContain("gemini");
   });
 

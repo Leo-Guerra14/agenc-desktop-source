@@ -43,7 +43,7 @@ import { agentRoomReleases } from "../../shared/agentRoomReleases.js";
 
 import { DEFAULT_SELLER_TERMS } from "../../vendor/agenc-wallet/seller-terms.js";
 import { outputAgreementCriterion, type OutputAgreement } from "../../vendor/agenc-wallet/job-exchange.js";
-import type { SellerOfferInput, AmountInput } from "../../vendor/agenc-wallet/protocol.js";
+import type { SellerOfferInput, PriceInput } from "../../vendor/agenc-wallet/protocol.js";
 import type { AgencPreloadApi } from "../../preload/index.js";
 import type {
   MarketBackupInfo,
@@ -58,7 +58,7 @@ import type {
 } from "../../shared/market.js";
 import type { ReviewAction, ReviewConfirmation, ReviewDraft, ReviewEntry, ReviewRecord } from "../../vendor/agenc-wallet/reviews.js";
 import type { WalletEvent } from "../../vendor/agenc-wallet/protocol.js";
-import { isRetiredAgent } from "../../shared/outsideAgents.js";
+import { isRetiredAgent, DSH_MARKET_CHAT, type ConnectAgentId } from "../../shared/outsideAgents.js";
 import type {
   ActivityView,
   AgentView,
@@ -132,7 +132,7 @@ const bondCents = (priceCents: number): number => Math.max(Math.round(priceCents
 /** Practice SOL, as the wallet writes it in a sentence: a dollar is 0.01 SOL here. */
 const solText = (cents: number): string => `${Number((cents / 10_000).toFixed(6))} SOL`;
 
-const mockPrice = (price: AmountInput): Money => "usdCents" in price ? usd(price.usdCents) :
+const mockPrice = (price: PriceInput): Money => "mint" in price ? {...price, lamports:price.units, usdCents:null} : "usdCents" in price ? usd(price.usdCents) :
   { lamports: price.lamports, usdCents: Number(price.lamports) / Number(CENT) };
 
 const usd = (cents: number): Money => ({
@@ -250,7 +250,10 @@ export function createMockMarket(): MarketApi {
       ...(roomDownload === null ? {} : { download: roomDownload }),
       paidAgent: {choice:paidAgent, available:hasRoom && demoImages[0]!.installed,
         codexAvailable:hasRoom && demoImages.some(image => image.id === "codex" && image.installed), chatgptConfigured:false,
-        ...(hasRoom && {images:demoImages.map(image=>({...image})), profiles:(["grok","opencode","opencode-go","hermes","antigravity"] as const).map(id=>({id,saved:false}))})},
+        ...(hasRoom && {images:demoImages.map(image=>({...image})), profiles:[
+          ...(["grok","opencode","opencode-go","hermes","antigravity"] as const).map(id=>({id,saved:false})),
+          {id:"dsh" as const,saved:false,own:"Uses your dsh login on this computer (DeepSeek Flash).",firstCallCents:16},
+        ]})},
       paidJobModel: paidAgent === "codex-api" ? "Paid jobs use Codex on your OpenAI API key." : paidAgent === "claude-code" ? "Paid jobs use Claude Code in the job room." : "Paid jobs run on your DeepSeek API key, model deepseek v4.1 flash.",
     };
   };
@@ -2031,11 +2034,12 @@ export function createMockMarket(): MarketApi {
  * app's own list (marketConnections.ts).
  */
 export function createMockConnections(market: Pick<MarketApi, "marketCall">) {
-  type Id = "claude-code" | "codex" | "grok" | "antigravity" | "gemini" | "opencode" | "pi" | "hermes";
+  type Id = ConnectAgentId;
   const rows: Array<[Id, string, boolean, string | null]> = [
     ["claude-code", "Claude Code", true, null], ["codex", "Codex", true, null], ["grok", "Grok Build", true, null],
     ["antigravity", "Antigravity CLI", true, null], ["gemini", "Gemini CLI", false, null], ["opencode", "OpenCode", true, null],
     ["pi", "Pi", true, "Pi 0.73.1 cannot use Market yet: update it to 0.99.0 or later."], ["hermes", "Hermes Agent", false, null],
+    ["dsh", "DeepSeek Harness", true, DSH_MARKET_CHAT],
   ];
   const connected = new Map<Id, number | null>();
   const undo = new Set<Id>();

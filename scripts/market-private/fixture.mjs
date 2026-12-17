@@ -1,6 +1,7 @@
 // Local two-wallet test process for the Electron panel checks. All chain
 // reads and transactions use the protocol test suite's stock LiteSVM.
 import { createRequire } from "node:module";
+import { pathToFileURL } from "node:url";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,7 +11,8 @@ import assert from "node:assert/strict";
 
 const w = resolve(process.env.AGENC_PROTOCOL_DIR, "packages/agenc-wallet");
 const require = createRequire(import.meta.url);
-const { startWorld, eventually, setEarnWithApproval, REVIEW_ALLOWANCE } = require(join(w, "tests-e2e/harness.ts"));
+const { startWorld, eventually, privateRoomDouble, setEarnWithApproval, REVIEW_ALLOWANCE } =
+  await import(pathToFileURL(join(w, "tests-e2e/harness.ts")).href);
 const { AgencWallet } = require(join(w, "src/wallet.ts"));
 const { ExchangeRelay } = require(join(w, "src/exchange-relay.ts"));
 const { stageInputSelection } = require(join(w, "src/client/job-exchange.ts"));
@@ -28,11 +30,14 @@ const room = hash("named local room");
 const program = "const fs=require('node:fs');const t=setInterval(()=>{if(fs.existsSync(process.argv[1])){clearInterval(t);process.stdout.write(fs.readFileSync(process.argv[1]))}},50)";
 const seller = await AgencWallet.open({ dataDir: join(root, "provider"), unlockSecret: randomBytes(32), chain: sandbox.chain,
   services: sandbox.services, prices: sandbox.prices, earn: { checkExecutionReady: async () => {}, pollIntervalMs: 120,
-    executor: { argv: [process.execPath, "-e", program, pointerFile, "{prompt}"], mode: "sandboxed", envAllowlist: [], timeoutMs: 90000 } } });
+    roomWork: privateRoomDouble(),
+    executor: { argv: [process.execPath, "-e", program, pointerFile, "{prompt}"], mode: "sandboxed",
+      jobRoom: true, isolatedJobRoom: true, envAllowlist: [], timeoutMs: 90000 } } });
 sandbox.fund(seller.mainAddress, 5000000000n);
 const provider = await seller.createAgent("Provider"), buyer = await wallet.createAgent("Buyer");
 await wallet.fundAgent(buyer.id, { usdCents: 900 });
-await wallet.setPolicy(buyer.id, { askAboveCents: 500, refill: REVIEW_ALLOWANCE });
+// Require the buyer's approval of the post as well as the separate file release.
+await wallet.setPolicy(buyer.id, { askAboveCents: 0, refill: REVIEW_ALLOWANCE });
 const events = [];
 const relay = new ExchangeRelay("http://127.0.0.1", async (_, init) => {
   const packet = JSON.parse(init.body);
@@ -61,7 +66,22 @@ async function call(op, arg) {
   switch (op) {
     case "stage": {
       const req = await stageInputSelection(arg, parts => wallet.stageJobInputs(parts, provider.address, processing, agreement));
-      ({ job } = await wallet.post({ agentId: buyer.id, request: brief, reward: { usdCents: 45 }, acceptance: [...criteria, privateInputCriterion(req)] }));
+      const approved = await wallet.approvedJobInputs(req.commitment);
+      assert.deepEqual(approved, req);
+      const post = { agentId: buyer.id, request: brief, reward: { usdCents: 45 } };
+      const expected = [...criteria, privateInputCriterion(approved)];
+      // Even the correct digest is reserved when supplied as plain text.
+      await assert.rejects(wallet.post({ ...post, acceptance: expected }), {
+        code: "BAD_REQUEST", message: /reserves \(Private input handoff v1:\)/,
+      });
+      const quoted = await wallet.post({ ...post, acceptance: criteria, privateCommitment: approved.commitment });
+      assert.ok(quoted.approval);
+      assert.equal(quoted.approval.jobId, quoted.job.id);
+      assert.deepEqual(quoted.approval.acceptance, expected);
+      job = await wallet.decideApproval(quoted.approval.id, true);
+      assert.equal(job.id, quoted.job.id);
+      assert.deepEqual((await wallet.getJob(job.id, true)).acceptance, expected);
+      console.log("Refused raw private criterion. Verified the approved commitment in the quote and stored request.");
       await setEarnWithApproval(seller, provider.id, true, 10);
       await eventually(async () => (await wallet.getJob(job.id, true)).status === "working");
       workerJob = "earn_" + provider.id + "_" + job.task;
@@ -71,6 +91,9 @@ async function call(op, arg) {
       break;
     }
     case "release": {
+      assert.deepEqual(arg, await client.grantPreview());
+      assert.equal(arg.parties.authority, provider.address);
+      assert.equal(arg.parties.room, room);
       await client.release(arg.parties, arg.keySignature); await worker.refresh();
       await assert.rejects(createPrivateJobRoomHooks(worker, hash("a different room"), processing));
       hooks = await createPrivateJobRoomHooks(worker, room, processing);
@@ -80,6 +103,7 @@ async function call(op, arg) {
       await assert.rejects(hooks.privateInput.acknowledge("imported wrong"));
       await hooks.privateInput.acknowledge(line);
       receipt = (await worker.status()).receipt;
+      assert.equal(receipt.commitment, arg.commitment);
       await client.refresh(); assert.deepEqual((await client.status()).receipt, receipt);
       await worker.send({ id: randomBytes(16).toString("hex"), kind: "question", parent: null, body: "Which sample period?" });
       await client.refresh(); assert.equal(await worker.roomTurnState(), "parked");
@@ -114,10 +138,12 @@ async function call(op, arg) {
       break;
     }
     case "file": {
+      assert.equal(arg.bytes, 60_000);
       let offset = 0; const chunks = [];
       while (offset < arg.bytes) {
         const part = await wallet.readOwnerDeliveryChunk(job.id, arg.name, offset);
         const bytes = Buffer.from(part.base64, "base64");
+        assert.ok(bytes.length > 0 && offset + bytes.length <= arg.bytes);
         chunks.push(bytes); offset += bytes.length;
       }
       assert.deepEqual(Buffer.concat(chunks), resultBytes);

@@ -126,12 +126,12 @@ it("shows and selects OpenAI reasoning tiers in native Electron without provider
     }
     for (const appearance of result.deepseekAppearances) {
       // DeepSeek Flash is V4.1 since db62842; the saved deepseek-v4-flash alias shows the V4.1 label. V4 Pro is unchanged.
-      expect(appearance.pill).toBe(appearance.model.endsWith('pro') ? 'V4 ProMax' : 'V4.1 FlashMax');
+      expect(appearance.pill).toBe(appearance.model.endsWith('pro') ? 'V4 ProMax' : 'V4.1 Flash-1214Max');
       expect(appearance.choices).toEqual(['Low', 'High', 'Max']);
       expect(appearance.selected).toBe('Max');
     }
     for (const choice of result.deepseekChoices) expect(choice.calls).toEqual([{ effort: choice.label.toLowerCase() }]);
-    expect(result.deepseekModels.choices).toEqual(['DeepSeek V4.1 Flash', 'DeepSeek V4 Pro']);
+    expect(result.deepseekModels.choices).toEqual(['DeepSeek V4.1 Flash-1214', 'DeepSeek V4 Pro']);
     expect(result.invalidEffort.pill).toBe("V4 ProHigh");
     expect(result.unsetEffort.rows).toContain("Effort");
     expect(result.network).toEqual([]); expect(result.errors).toEqual([]);

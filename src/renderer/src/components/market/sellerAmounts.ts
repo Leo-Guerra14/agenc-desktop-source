@@ -13,6 +13,7 @@ function decimal(text: string): { readonly units: bigint; readonly scale: bigint
 /** `lamports` as Money at the rate `price` was given in. Without a dollar price, SOL only. */
 export function atPriceRate(lamports: string, price: Money): Money {
   const base: Money = { lamports, usdCents: null };
+  if (price.mint) return {...base, mint:price.mint, decimals:price.decimals, units:lamports};
   const priceLamports = BigInt(price.lamports);
   const usd = price.quotedUsd !== undefined ? decimal(price.quotedUsd)
     : price.usdCents === null ? null : { units: BigInt(price.usdCents), scale: 100n };

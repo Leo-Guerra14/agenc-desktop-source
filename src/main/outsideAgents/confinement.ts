@@ -33,12 +33,13 @@
  */
 
 import {windowsLauncher} from "./windowsHarness.js";
+import { DSH_HARNESS } from "../../shared/outsideAgents.js";
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { AGENT_OWN_VARIABLES, AGENT_PREFIXES, AGENT_SESSION_PREFIXES, AGENT_SESSION_VARIABLES, PROVIDER_VARIABLES } from "./agentEnvironmentNames.js";
-import { HARNESSES, type HarnessId } from "./harnesses.js";
+import { HARNESSES, dshSystemEnv, type HarnessId } from "./harnesses.js";
 
 /** Folders and files under the home folder that no outside agent reads. */
 export const DENIED_HOME_PATHS: readonly string[] = [
@@ -101,6 +102,8 @@ export interface ConfinementPlan {
   readonly harness: HarnessId;
   readonly home: string;
   readonly cwd: string;
+  /** The person's DSH_HOME, if set. Only dsh may use it, just as for ~/.dsh. */
+  readonly dshHome?: string;
   /** Desktop's user data folder (the wallet store lives inside it). */
   readonly userDataPath: string;
   /** Desktop's private control socket folder: the bridge needs it. */
@@ -125,11 +128,19 @@ function projectOnlyWrites(plan: Pick<ConfinementPlan, "harness" | "writes">): b
   return (plan.writes ?? HARNESSES[plan.harness].writes) === "project";
 }
 
+/** Resolve dsh's home before changing to the project. Its documented tilde and blank handling are in dsh-home-paths. */
+export function dshHomePath(home: string, setting: string | undefined): string {
+  if (!setting?.trim()) return join(home, DSH_HARNESS.ownHome[0]);
+  if (setting === "~") return home;
+  return resolve(/^~[\\/]/.test(setting) ? join(home, setting.slice(2)) : setting);
+}
+
 /**
  * The folders a project-only wall leaves writable for this harness: its own under the home folder, then those it also
  * writes; a run from a home of Desktop's own writes that home instead.
  */
-function ownWritableFolders(plan: Pick<ConfinementPlan, "harness" | "home" | "privateHome">): string[] {
+function ownWritableFolders(plan: ConfinementPlan): string[] {
+  if (plan.harness === "dsh" && plan.dshHome) return [plan.dshHome];
   if (plan.privateHome !== undefined) return [plan.privateHome.home, plan.privateHome.runtime];
   const spec = HARNESSES[plan.harness];
   return [...spec.ownHome, ...(spec.projectWallWrites?.folders ?? [])].map(own => join(plan.home, own));
@@ -193,7 +204,7 @@ export function standaloneWalletSocketDir(tempDir: string, uid: number): string 
  * Every path this launch must not read: absolute, links resolved, de-duplicated. Desktop's Hermes Agent homes are
  * among them for every agent; a run from one of them gets its own home back (PrivateHomeRules), never the others.
  */
-export function deniedPaths(plan: Pick<ConfinementPlan, "harness" | "home" | "userDataPath" | "walletSocketDir" | "extraDenied" | "tempDir">
+export function deniedPaths(plan: Pick<ConfinementPlan, "harness" | "home" | "userDataPath" | "walletSocketDir" | "extraDenied" | "tempDir" | "dshHome">
   & { readonly uid?: number; readonly privateHome?: PrivateHomeRules | undefined }): string[] {
   const otherHarnesses = (Object.keys(HARNESSES) as HarnessId[]).filter(id => id !== plan.harness)
     .flatMap(id => HARNESSES[id].ownHome)
@@ -205,6 +216,7 @@ export function deniedPaths(plan: Pick<ConfinementPlan, "harness" | "home" | "us
   const all = [
     ...DENIED_HOME_PATHS.map(path => join(plan.home, path)),
     ...keychain,
+    ...(plan.harness !== "dsh" && plan.dshHome ? [plan.dshHome] : []),
     ...[...otherHarnesses, ...own].map(path => join(plan.home, path)),
     plan.userDataPath,
     desktopHermesRoot(plan.userDataPath),
@@ -225,7 +237,16 @@ function inside(path: string, folder: string): boolean {
 /** The project folder may not be, or be inside, a denied place. */
 export function assertProjectAllowed(plan: ConfinementPlan): void {
   const cwd = canonicalPath(plan.cwd);
-  for (const denied of deniedPaths(plan)) {
+  const deniedFolders = deniedPaths(plan);
+  if (plan.harness === "dsh" && plan.dshHome) {
+    // A configured home is a writable mount. Never bind a private folder or a whole home or system tree.
+    const root = canonicalPath(plan.dshHome);
+    if (inside(canonicalPath(plan.home), root) || inside("/tmp", root) || inside(`/run/user/${plan.uid}`, root)
+      || deniedFolders.some(denied => inside(root, denied) || inside(denied, root))) {
+      throw new Error("Choose a separate folder for DSH_HOME.");
+    }
+  }
+  for (const denied of deniedFolders) {
     if (inside(cwd, denied)) throw new Error("This folder holds private files, so an outside agent cannot be started in it.");
   }
   // On Linux the project is bound into the wall as it is: one that holds /tmp or the runtime folder would bring back
@@ -290,6 +311,11 @@ export function outsideAgentEnv(base: NodeJS.ProcessEnv, harness: HarnessId): Re
   const hosts = Object.entries(SESSION_MARKERS).filter(([, markers]) => markers.some(marker => base[marker] !== undefined)).map(([id]) => id);
   const sessions = new Set(hosts.flatMap(id => AGENT_OWN_VARIABLES[id] ?? []));
   const own = new Set((AGENT_OWN_VARIABLES[harness] ?? []).filter(name => !sessions.has(name)));
+  if (harness === "dsh") {
+    const env = dshSystemEnv(base);
+    for (const key of own) if (base[key] !== undefined) env[key] = base[key]!;
+    return env;
+  }
   const ownPrefixes = AGENT_PREFIXES[harness] ?? [];
   const otherPrefixes = Object.entries(AGENT_PREFIXES).filter(([id]) => id !== harness).flatMap(([, prefixes]) => prefixes);
   const env: Record<string, string> = {};

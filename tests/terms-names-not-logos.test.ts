@@ -13,7 +13,7 @@ import { AgentMark as TimelineMark } from "../src/renderer/src/components/timeli
 import { PluginIcon } from "../src/renderer/src/components/plugins/PluginIcon.js";
 import { icons } from "../src/renderer/src/icons.js";
 
-const COMPANY_AGENTS = ["claude-code", "codex", "grok", "antigravity", "gemini"] as const;
+const COMPANY_AGENTS = ["claude-code", "codex", "grok", "antigravity", "gemini", "dsh"] as const;
 const asset = (path: string) => new URL(`../src/renderer/assets/${path}`, import.meta.url);
 
 describe("company agents are shown by name, not by logo", () => {

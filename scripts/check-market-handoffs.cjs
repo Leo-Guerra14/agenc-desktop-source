@@ -1,6 +1,6 @@
 // Panels F mounts for tracks A, B and G, against the preview wallet with the
 // feature methods answered by a recording double. Nothing here signs or pays.
-module.exports = async function checkHandoffs({ js, place, until, untilText, clickText, assert, reload }) {
+module.exports = async function checkHandoffs({ js, place, until, untilText, panelText, clickText, assert, reload }) {
   await reload();
   await until('.market-balance');
   const install = () => js(`
@@ -86,7 +86,7 @@ module.exports = async function checkHandoffs({ js, place, until, untilText, cli
 
   // Jobs: a delivered hire gets the private collection, the supplier share and stars quoted with payment.
   await place('Jobs');
-  await untilText('Approve and pay $0.20', 20000);
+  await panelText('Approve and pay $0.20', '.market-jobs');
   const row = `[...document.querySelectorAll('.market-jobs .market-job')].find(e=>e.innerText.includes('A handoff poem'))`;
   await js(`const r = ${row}; if (!r.classList.contains('open')) r.querySelector('button').click();`);
   await untilText('Collect private delivery');

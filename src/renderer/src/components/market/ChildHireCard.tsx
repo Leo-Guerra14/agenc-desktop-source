@@ -10,7 +10,7 @@ import { childSharePayload } from "../../../../vendor/agenc-wallet/child-hire.js
 import type { Money } from "../../../../vendor/agenc-wallet/types.js";
 import { marketDollars } from "../../market.js";
 import { whenWords } from "./JobTerms.js";
-import { formatDuration } from "../../../../vendor/agenc-wallet/format.js";
+import { exactAmount, formatDuration } from "../../../../vendor/agenc-wallet/format.js";
 
 const sol = (lamports: string) => {
   const amount = BigInt(lamports);
@@ -18,6 +18,7 @@ const sol = (lamports: string) => {
   return (amount / 1_000_000_000n).toString() + (part ? "." + part : "") + " SOL";
 };
 const amount = (value: Money) => {
+  if (value.mint != null) return exactAmount(value);
   // In cents, as every Market figure: never the wallet's long exact decimal.
   const dollars = marketDollars(value);
   return dollars ? dollars + " (" + sol(value.lamports) + ")" : sol(value.lamports);

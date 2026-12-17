@@ -12,11 +12,12 @@ import { beginDecisionWatch } from "../../readGate.js";
 import { useState, type ReactNode } from "react";
 import type { Money, WorkerQuote } from "../../../../vendor/agenc-wallet/types.js";
 import { jobRoomSize, paidSetupSteps, setupCardId, type WorkerSetupCard } from "../../../../shared/market.js";
+import { usdcWork, workAmount } from "../../../../shared/usdcWork.js";
 import { SetupSignIn } from "./WorkerSetup.js";
 import { businessCall, marketCall, selectMarketJob, useNow } from "../../market.js";
 import { CardReadyNote, useCardGuard } from "./parts.js";
 import { detailMoneyText, moneyText, quoteDetailRows, sellerLines, type DetailRow, type ShortLine } from "./chatCardWords.js";
-import { dailyAmountYesWords, durationWords, workButtonLabel } from "./plainWords.js";
+import { dailyAmountYesWords, durationWords, partyWords, workApprovalLabel } from "./plainWords.js";
 import { whenWords } from "./JobTerms.js";
 import { releaseNoticeWords } from "./releaseWords.js";
 import { noteChatCardOutcome } from "./chatCardRecords.js";
@@ -42,9 +43,42 @@ function lineOf(label: string, money: Money | null | undefined): ShortLine | nul
   return amount === null ? null : { label, amount };
 }
 
-/** The short lines and the Details rows of a worker quote, every amount in cents (SOL only in Details). */
+/** The short lines and the Details rows of a worker quote. */
 export function shortWorkCard(quote: WorkerQuote): { readonly lines: readonly ShortLine[]; readonly details: readonly DetailRow[]; readonly note: string | null } {
   const { job } = quote;
+  const token = usdcWork(quote, seconds => whenWords(seconds * 1000));
+  const details: DetailRow[] = [];
+  if (token) {
+    for (const { label, amount, flow } of token.rows) {
+      const parties = flow && !flow.amount.mint ? `. ${partyWords(flow.from, job)} to ${partyWords(flow.to, job)}.` : "";
+      details.push({ label, value: workAmount(amount) + parties });
+    }
+    details.push({ label: "Left of today's amount", value: workAmount(quote.dailyRemaining) });
+  } else {
+    const flows = quote.flows ?? [];
+    for (const flow of flows) details.push({
+      label: flow.label,
+      value: `${detailMoneyText(flow.amount)}. From ${flow.from} to ${flow.to}.`,
+    });
+    // Use the transfer itself when the same figure also has a summary label.
+    const flowLabels = new Set(flows.map(flow => flow.label.toLowerCase()));
+    const add = (label: string, money: Money | null | undefined): void => {
+      if (positive(money)) details.push({ label, value: detailMoneyText(money) });
+    };
+    if (quote.action === "claim") {
+      if (!flowLabels.has("claim rent")) add("Claim rent", job.rent);
+      if (!flowLabels.has("worker record rent") && !flowLabels.has("first worker record cost")) add("First worker record cost", job.recordRent);
+      add("Set aside for delivery rent", job.futureRent);
+      add("Balance kept for network fees", job.feeReserve);
+    }
+    if (!flowLabels.has("network fee") && !flowLabels.has("estimated network fee")) add("Estimated network fee", job.networkFee);
+    add("Left of today's amount", quote.dailyRemaining);
+  }
+  if (job.deadline > 0) details.push({ label: "Deliver by", value: whenWords(job.deadline * 1000) });
+  if (!job.direct && job.reviewSeconds > 0) details.push({ label: "Buyer review window", value: durationWords(job.reviewSeconds) });
+  if (job.releaseBy !== null) details.push({ label: "Deposit return window ends", value: whenWords(job.releaseBy * 1000) });
+  details.push({ label: "Quote expires", value: whenWords(quote.expiresAt) });
+  if (token) return { lines: token.lines, details, note: token.note || null };
   const lines = [
     lineOf("Reward", job.reward),
     quote.action === "claim" ? lineOf(job.contest ? "Prize after fees if selected" : "Your agent gets after fees", job.payout) : null,
@@ -54,28 +88,6 @@ export function shortWorkCard(quote: WorkerQuote): { readonly lines: readonly Sh
     quote.action === "claim" ? lineOf("First worker record cost", job.recordRent) : null,
     lineOf("From your agent's own money", quote.charge),
   ].filter((line): line is ShortLine => line !== null);
-  const flows = quote.flows ?? [];
-  const details: DetailRow[] = flows.map(flow => ({
-    label: flow.label,
-    value: `${detailMoneyText(flow.amount)}. From ${flow.from} to ${flow.to}.`,
-  }));
-  // Use the transfer itself when the same figure also has a summary label.
-  const flowLabels = new Set(flows.map(flow => flow.label.toLowerCase()));
-  const add = (label: string, money: Money | null | undefined): void => {
-    if (positive(money)) details.push({ label, value: detailMoneyText(money) });
-  };
-  if (quote.action === "claim") {
-    if (!flowLabels.has("claim rent")) add("Claim rent", job.rent);
-    if (!flowLabels.has("worker record rent") && !flowLabels.has("first worker record cost")) add("First worker record cost", job.recordRent);
-    add("Set aside for delivery rent", job.futureRent);
-    add("Balance kept for network fees", job.feeReserve);
-  }
-  if (!flowLabels.has("network fee") && !flowLabels.has("estimated network fee")) add("Estimated network fee", job.networkFee);
-  add("Left of today's amount", quote.dailyRemaining);
-  if (job.deadline > 0) details.push({ label: "Deliver by", value: whenWords(job.deadline * 1000) });
-  if (!job.direct && job.reviewSeconds > 0) details.push({ label: "Buyer review window", value: durationWords(job.reviewSeconds) });
-  if (job.releaseBy !== null) details.push({ label: "Deposit return window ends", value: whenWords(job.releaseBy * 1000) });
-  details.push({ label: "Quote expires", value: whenWords(quote.expiresAt) });
   const note = quote.action === "release" ? releaseNoticeWords(job)?.text ?? null
     : quote.action === "claim" && !job.contest ? "The deposit comes back on delivery, or if the job is given back within its first hour." : null;
   return { lines, details, note };
@@ -170,6 +182,7 @@ export function ChatWorkCard({ quote, waiting, onOpenMarket, job: worked }: {
       {quote.action === "submit" && preview !== null && preview.text !== "" && <blockquote className="market-request" aria-label="Room result" style={{ whiteSpace: "pre-wrap" }}>{preview.text}</blockquote>}
       <Lines lines={card.lines} />
       {card.note !== null && <p className="market-muted">{card.note}</p>}
+      {job.reward.mint && <p>USDC jobs need a little SOL for fees and rent.</p>}
       {overDaily && phase.kind === "asking" && <p className="market-warn">{dailyAmountYesWords("your agent", quote.charge, quote.dailyRemaining)}</p>}
       <DetailRows rows={card.details}>
         {job.criteria.length > 0 && <ul className="market-acceptance">{job.criteria.map((line, i) => <li key={i}>{line}</li>)}</ul>}
@@ -182,7 +195,7 @@ export function ChatWorkCard({ quote, waiting, onOpenMarket, job: worked }: {
       {waiting && phase.kind !== "done" && phase.kind !== "working" && (
         <div className="market-actions">
           <button type="button" className="market-button market-button-primary" disabled={!guard.settled || expired} onClick={() => void answer(true)}>
-            {phase.kind === "failed" ? "Retry" : workButtonLabel(quote.action === "submit" && job.direct ? "Complete job and collect pay" : title, quote.charge)}
+            {phase.kind === "failed" ? "Retry" : workApprovalLabel(title, quote)}
           </button>
           <button type="button" className="market-button" disabled={!guard.settled} onClick={() => void answer(false)}>Decline</button>
           <CardReadyNote guard={guard} />

@@ -26,7 +26,7 @@ export function refuseRealHomeInTests(dir: string) {
   let real: string;
   try { real = userInfo().homedir; } catch { return; }
   const inside = (base: string) => { const d = resolve(dir); return d === base || d.startsWith(base + sep); };
-  const bad = [".claude", ".codex", ".config", ".local", ".antigravity", ".agy", ".gemini", ".grok", ".pi", ".hermes", ".opencode"].map(n => join(real, n));
+  const bad = [".claude", ".codex", ".config", ".local", ".antigravity", ".agy", ".gemini", ".grok", ".dsh", ".pi", ".hermes", ".opencode"].map(n => join(real, n));
   let resolved = resolve(dir);
   try { resolved = realpathSync(dir); } catch { /* a missing folder is judged by its name */ }
   if (bad.some(b => inside(b) || resolved === b || resolved.startsWith(b + sep)) || resolve(dir) === real)

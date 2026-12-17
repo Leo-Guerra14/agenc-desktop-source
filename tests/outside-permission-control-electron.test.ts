@@ -76,7 +76,7 @@ async function run(): Promise<ControlResult> {
             const root = createRoot(holder);
             const draw = (running) => flushSync(() => root.render(React.createElement(Composer, {
               running, disabled: false, onStop: () => {}, onSend: () => true,
-              projectSessionId: "oa-" + harness, modelSeesImages: true,
+              projectSessionId: "oa-" + harness, modelSeesImages: harness !== "dsh",
               outsideControls: { mode: false, lead: React.createElement("span", { className: "lead-stand-in" }),
                 trail: React.createElement("span", { className: "trail-stand-in" }),
                 permission: { harness, ...(mode !== undefined ? { mode } : {}), onPick: (value) => picks.push([harness, value]),
@@ -128,6 +128,8 @@ async function run(): Promise<ControlResult> {
             out.askedOff = calls.length;
 
             stubs.timeline = true;
+            // Keep the switch-off fixture for the agents that predate this control.
+            agents.push(["dsh", undefined]);
             for (const [harness, mode] of agents) {
               const mounted = mount({ harness, mode });
               await settle(200);
@@ -143,7 +145,7 @@ async function run(): Promise<ControlResult> {
               if (harness === "antigravity") { await pick(mounted.holder, "Bypass permissions"); }
               if (harness === "hermes" && out.on.hermes !== null) { await pick(mounted.holder, "Don't Ask"); out.hermesAfter = control(mounted.holder); }
               if (harness === "opencode") { await pick(mounted.holder, "Bypass permissions"); }
-              if (harness === "pi") { await pick(mounted.holder, "Approve edits automatically"); }
+              if (harness === "pi" || harness === "dsh") { await pick(mounted.holder, "Approve edits automatically"); }
               unmount(mounted);
             }
             out.picks = picks;
@@ -262,8 +264,8 @@ describe("an outside chat's permission control, per agent", () => {
     expect(on.hermes).toEqual({ label: "Default", name: "Mode, Default", menu: "Mode",
       options: ["Default (on)", "Accept Edits", "Don't Ask"] });
     expect(result.hermesAfter).toMatchObject({ label: "Don't Ask", options: ["Default", "Accept Edits", "Don't Ask (on)"] });
-    // OpenCode and Pi: Desktop's own choices, the ones each really enforces (no Plan), in the same words.
-    for (const harness of ["opencode", "pi"]) {
+    // OpenCode, Pi and dsh take the three permission choices without Plan.
+    for (const harness of ["opencode", "pi", "dsh"]) {
       expect(on[harness]).toEqual({ label: "Ask", name: "Permissions, Ask", menu: "Permissions",
         options: ["Ask for every tool (on)", "Approve edits automatically", "Bypass permissions"] });
     }
@@ -274,9 +276,10 @@ describe("an outside chat's permission control, per agent", () => {
       "claude-code": ["# Add", "Files and pictures", "Plan mode"], codex: ["# Add", "Files and pictures", "Plan"],
       grok: ["# Add", "Files and pictures"], antigravity: ["# Add", "Files and pictures"],
       hermes: ["# Add", "Files and pictures"], opencode: ["# Add", "Files and pictures", "# Mode", "Build (on)", "Plan"], pi: ["# Add", "Files and pictures"],
+      dsh: null,
     });
     // Desktop's choices go to the app, which asks the chat host; an agent's own mode to the host by the agent's own id.
-    expect(result.picks).toEqual([["grok", "default"], ["antigravity", "bypassPermissions"], ["opencode", "bypassPermissions"], ["pi", "acceptEdits"]]);
+    expect(result.picks).toEqual([["grok", "default"], ["antigravity", "bypassPermissions"], ["opencode", "bypassPermissions"], ["pi", "acceptEdits"], ["dsh", "acceptEdits"]]);
     expect(result.modeCalls).toEqual([["mode", "oa-hermes", "session"]]);
     // Each pick the agent took is handed to the app by the mode's own name, for the notice line.
     expect(result.agentModes).toEqual([["hermes", "Don't Ask"]]);

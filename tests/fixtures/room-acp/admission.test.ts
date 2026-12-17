@@ -90,6 +90,7 @@ it.skipIf(!assets)(
   async (ctx) => {
     const { store, check, fake, folder } = await fixture(ctx);
     for (const id of Object.keys(acpProfiles) as AcpRoomAgent[]) {
+      if (id === "dsh") continue; // Its separate image has no saved key. See AGENC_DSH_NATIVE.
       const value =
         id === "antigravity-business"
           ? "vertex." +

@@ -20,7 +20,7 @@ import {
 import { deadlineSignal, monotonicMs } from "../claimClock.js";
 import { openModelChannel } from "./channel.js";
 import { takeClaimReservation } from "./claimSpend.js";
-import { isCodexChoice } from "../../../../shared/paidAgent.js";
+import { isCodexChoice, roomLoginWords } from "../../../../shared/paidAgent.js";
 import { createCodexProxy, isPlanModel } from "./codex/responses.js";
 import { createProviderProxy } from "./provider.js";
 
@@ -117,7 +117,7 @@ export async function runRoomAgent(
     if (proxy.loginRefused())
       return {
         ok: false,
-        reason: codex ? "Sign in to Codex again." : id === "claude-code" ? "Sign in to Claude Code again." : id === "antigravity-business" ? "Sign in to Antigravity again." : "Replace the " + label + " login in Settings > Market.",
+        reason: id === "dsh" ? roomLoginWords({ code: "sign-in", agent: id }) : codex ? "Sign in to Codex again." : id === "claude-code" ? "Sign in to Claude Code again." : id === "antigravity-business" ? "Sign in to Antigravity again." : "Replace the " + label + " login in Settings > Market.",
         keyMissing: id,
       };
     if (stop.signal.aborted || result.timedOut) return refuse("The " + label + " job stopped or reached its deadline.");

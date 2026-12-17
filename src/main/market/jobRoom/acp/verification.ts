@@ -177,9 +177,9 @@ export async function verifyAcpLogin(
         ? "ok"
         : "unavailable";
     }
-    if (id === "hermes") {
-      const url = hermes!.profile.modelsUrl;
-      if (hermes!.profile.inferenceCheck && !(await checksInferenceAccess())) return "unavailable";
+    if (id === "hermes" || id === "dsh") {
+      const url = id === "dsh" ? acpProfiles.dsh.modelsUrl : hermes!.profile.modelsUrl;
+      if (hermes?.profile.inferenceCheck && !(await checksInferenceAccess())) return "unavailable";
       const { data } = await probe(url, undefined, CATALOG_BYTES);
       return Array.isArray(data) && data.some((entry) => object(entry) && entry.id === model)
         ? "ok"

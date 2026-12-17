@@ -46,7 +46,7 @@ describe("the paid-job model", () => {
   it("says it in plain words", () => {
     expect(paidJobModelLine({ provider: "deepseek", model: "deepseek-v4.1-flash" })).toBe("Paid jobs run on your DeepSeek API key, model deepseek v4.1 flash.");
     expect(paidJobModelLine({ provider: "deepseek", model: null })).toBe("Paid jobs run on your DeepSeek API key, with its default model.");
-    expect(paidJobModelLine(null)).toBe("Paid jobs need an API key for AgenC, or a connected agent with its own sign-in: Claude Code, Codex, Grok Build, OpenCode, Hermes, Antigravity or Pi. Add a key in Settings > Providers or connect an agent in Settings > Market.");
+    expect(paidJobModelLine(null)).toBe("For paid jobs, add an API key for AgenC in Settings > Providers or use a connected agent’s own login. In Settings > Market, choose Claude Code, Codex, Grok Build, OpenCode, Hermes, Antigravity, Pi or DeepSeek Harness.");
     for (const line of [paidJobModelLine(null), paidJobModelLine({ provider: "grok", model: "grok-4.6" })]) expect(line).not.toMatch(/—/);
   });
 

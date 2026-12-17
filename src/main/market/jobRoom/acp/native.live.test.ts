@@ -1,22 +1,30 @@
+import { createHash } from "node:crypto";
+import { splitDelivery } from "../../../../vendor/agenc-wallet/delivery-files.js";
+import { readDshKey } from "../../hostLogin/ownKeys.js";
+import { marketJobRoomsDir } from "../../marketRooms.js";
+import { paidAgentStore } from "../../paidAgent.js";
+import { verifyRoomProvider } from "../../verifyRoomProvider.js";
+import { dshMarketBridge } from "./dshJob.js";
 import { standinKey } from "../../../../../tests/fixtures/room-acp/standin-key.mjs";
 import { monotonicMs } from "../claimClock.js";
 import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { expect, it, vi } from "vitest";
 import type { AcpRoomAgent } from "../../../../shared/paidRoomAgents.js";
 import { checkCapture, extractCapture } from "../../../../../tests/fixtures/room-acp/capture.mjs";
 import { roomClaim } from "../../../../../tests/fixtures/room-agent/claim.js";
 import { loadRoomAssets, readyRoomHost } from "../room.js";
+import { runJob, type JobOptions } from "../job.js";
 import { runRoomAgent } from "../connected/run.js";
-import { acpPins } from "./images.js";
+import { acpPins, dshPins } from "./images.js";
 import { vertexModelUrl } from "./businessGrant.js";
 import { acpFirstCallPrices, acpProfiles, isGoogleAgent, object } from "./profiles.js";
 
 // The local model accepts no more than 32,768 input tokens. This cap belongs only to the stand-in.
 vi.mock("./googleLimits.js", async (original) => ({...(await original<typeof import("./googleLimits.js")>()), googleLimits:{input:32768,output:65536}}));
-const transport = vi.hoisted(() => ({ send: vi.fn<typeof fetch>(), trace: [] as unknown[], id: "", permissionMs: 0 }));
+const transport = vi.hoisted(() => ({ send: vi.fn<typeof fetch>(), trace: [] as unknown[], id: "", permissionMs: 0, forbidden: "", methods: [] as string[] }));
 vi.mock("../connected/upstream.js", () => ({ providerFetch: transport.send }));
 vi.mock("../connected/channel.js", async (original) => {
   const base = await original<typeof import("../connected/channel.js")>();
@@ -33,6 +41,14 @@ vi.mock("../connected/channel.js", async (original) => {
             msg.params.toolCall.rawInput.timeout = transport.permissionMs;
           }
           const result = await handle(v);
+          if (transport.forbidden) {
+            if (JSON.stringify([v, result]).includes(transport.forbidden)) throw new Error("A credential crossed the room channel.");
+            if (object(result) && object(result.send) && typeof result.send.method === "string") {
+              transport.methods.push(result.send.method);
+              if (result.send.method === "session/new")
+                expect(result.send.params).toMatchObject({ cwd: "/work", mcpServers: [dshMarketBridge] });
+            }
+          }
           transport.trace.push({
             type: record.acp,
             method: msg.method,
@@ -49,7 +65,8 @@ vi.mock("../connected/channel.js", async (original) => {
 });
 
 const evidence = process.env.AGENC_ACP_CAPTURE;
-const image = process.env.AGENC_ACP_NATIVE;
+const sharedImage = process.env.AGENC_ACP_NATIVE;
+const dshImage = process.env.AGENC_DSH_NATIVE;
 vi.mock("../room.js", async (original) => {
   const base = await original<typeof import("../room.js")>();
   return {
@@ -78,7 +95,7 @@ const arch = process.arch === "arm64" ? "aarch64" : "x86_64";
 const macHost = () => readyRoomHost(process.env.AGENC_VFKIT ? { vfkit: process.env.AGENC_VFKIT } : {});
 // Native startup and the optional exporter share this synthetic claim deadline.
 const jobSeconds = 180;
-it.skipIf(!image || evidence || process.platform !== "linux")(
+it.skipIf(!sharedImage || evidence || process.platform !== "linux")(
   "allows only the pinned process to own the gateway socket",
   () => {
     const guest = join(process.cwd(), "src/main/market/jobRoom/guest/acp/toolroom.py");
@@ -122,7 +139,8 @@ it.skipIf(!image || evidence || process.platform !== "linux")(
   },
 );
 for (const id of Object.keys(acpProfiles) as AcpRoomAgent[]) {
-  it.skipIf(!image)(
+  const image = id === "dsh" ? dshImage : sharedImage;
+  it.skipIf(!image || (id === "dsh" && !!evidence))(
     id + " completes a native ACP turn inside the VM",
     async () => {
       const root = await mkdtemp(join(tmpdir(), "native-acp-"));
@@ -139,6 +157,8 @@ for (const id of Object.keys(acpProfiles) as AcpRoomAgent[]) {
         : token;
       const url = business ? vertexModelUrl("fake-test-project") + ":generateContent" : profile.url;
       transport.id = id;
+      transport.forbidden = id === "dsh" ? token : "";
+      transport.methods.length = 0;
       transport.trace.length = 0;
       const calls: string[] = [];
       transport.send.mockImplementation(async (input, init) => {
@@ -173,7 +193,7 @@ for (const id of Object.keys(acpProfiles) as AcpRoomAgent[]) {
       try {
         const pin = evidence
           ? JSON.parse(await readFile(join(image!, "manifest.json"), "utf8"))
-          : acpPins[arch];
+          : (id === "dsh" ? dshPins : acpPins)[arch];
         const assets = await loadRoomAssets(image!, arch, pin);
         const r = await runRoomAgent(
           {
@@ -199,6 +219,7 @@ for (const id of Object.keys(acpProfiles) as AcpRoomAgent[]) {
           ok: true,
           answer,
         });
+        if (id === "dsh") expect(transport.methods).toEqual(["initialize", "session/new", "session/prompt"]);
         expect(calls.filter(called => called === url)).toHaveLength(1);
         if (evidence) {
           const dir = join(evidence, id);
@@ -206,6 +227,7 @@ for (const id of Object.keys(acpProfiles) as AcpRoomAgent[]) {
         }
         expect(await readdir(join(root, "room"))).toEqual([]);
       } finally {
+        transport.forbidden = "";
         transport.permissionMs = 0;
         await rm(root, { recursive: true, force: true });
       }
@@ -214,20 +236,47 @@ for (const id of Object.keys(acpProfiles) as AcpRoomAgent[]) {
   );
 }
 
+async function practiceLogin(root: string, token: string) {
+  const dshHome = join(root, "dsh");
+  await mkdir(dshHome);
+  const read = async () => readDshKey({ DSH_HOME: dshHome, DEEPSEEK_API_KEY: token }, root);
+  const store = paidAgentStore(join(root, "seller"), {
+    isEncryptionAvailable: () => true,
+    encryptString: (s: string) => Buffer.from(s),
+    decryptString: (b: Buffer) => b.toString(),
+  }, {}, { dsh: read });
+  const current = await read();
+  if (!current) throw new Error("No practice login.");
+  await store.saveOwn("dsh", current);
+  const login = await store.doorLogin();
+  if (!login?.version || login.token !== token) throw new Error("Practice login refused.");
+  const problem = await verifyRoomProvider(join(root, "seller"), "dsh", login.version, login.token, new AbortController().signal,
+    store.freshLogin, async (url, init) => {
+      expect(String(url)).toBe("https://api.deepseek.com/v1/models");
+      expect(new Headers(init?.headers).get("authorization") === "Bearer " + token).toBe(true);
+      return Response.json({ data: [{ id: "deepseek-flash" }] });
+    });
+  expect(problem).toBeNull();
+  return login.token;
+}
+
 const commandCases = [
-  ...(["grok", "opencode", "hermes", "antigravity"] as const).map((id) => ({ id, stop: null })),
+  ...(["grok", "opencode", "hermes", "antigravity", "dsh"] as const).map((id) => ({ id, stop: null })),
   { id: "grok" as const, stop: "short approval" },
   { id: "antigravity" as const, stop: "exit" },
   { id: "antigravity" as const, stop: "timeout" },
 ];
 for (const { id, stop } of commandCases) {
+  const image = id === "dsh" ? dshImage : sharedImage;
   it.skipIf(!image || !!evidence)(
     stop
       ? "reaps the " + id + " command cgroup on " + stop
       : id + " writes a delivery file with the allowed room command",
     async () => {
       const root = await mkdtemp(join(tmpdir(), "acp-outbox-"));
-      const token = standinKey();
+      const token = id === "dsh" ? await practiceLogin(root, standinKey()) : standinKey();
+      transport.forbidden = id === "dsh" ? token : "";
+      transport.methods.length = 0;
       const profile = acpProfiles[id];
       const minimum = Math.ceil(2 * acpFirstCallPrices[id].baseTicks / 100_000_000);
       let proposed = false;
@@ -248,6 +297,11 @@ for (const { id, stop } of commandCases) {
       transport.send.mockImplementation(async (url, init) => {
         const body = JSON.parse(String(init?.body));
         expect(String(url)).toBe(profile.url);
+        if (id === "dsh") {
+          expect(new Headers(init?.headers).get("authorization") === "Bearer " + token).toBe(true);
+          expect(body.tools?.map((t: { function: { name: string } }) => t.function.name)).toEqual([profile.tool]);
+          expect(body.model).toBe(profile.model);
+        }
         if (id === "antigravity") {
           const promptBytes = Buffer.byteLength(String(init?.body));
           if (promptBytes > 32768) return Response.json({}, {status:413});
@@ -302,24 +356,28 @@ for (const { id, stop } of commandCases) {
       try {
         const out = join(root, "out");
         await mkdir(out);
-        const r = await runRoomAgent(
-          {
-            agencCommand: "room-agent",
-            assetsDir: image!,
-            roomDir: join(root, "room"),
-            env: {},
-            seconds: jobSeconds,
-            roomAgent: { id, token },
-            request: "Create note.txt in the outbox, then explain the delivery.",
-            payCents: minimum,
-            claimSpend: roomClaim(root, minimum, minimum, id),
-            outboxDir: out,
-            filesPrefix: "agenc://files/",
-            log: () => {},
-          },
-          token,
-          await macHost(),
-          await loadRoomAssets(image!, arch, acpPins[arch]),
+        const options: JobOptions = {
+          ...(process.env.AGENC_VFKIT && { vfkit: process.env.AGENC_VFKIT }),
+          agencCommand: "room-agent",
+          assetsDir: id === "dsh" ? dirname(image!) : image!,
+          // runJob probes the parent of the rooms folder. A flat fixture would
+          // probe /tmp on Linux, which also exists inside the guest.
+          roomDir: join(marketJobRoomsDir(root), "room"),
+          env: {},
+          seconds: jobSeconds,
+          roomAgent: { id, token },
+          request: "Create note.txt in the outbox, then explain the delivery.",
+          payCents: minimum,
+          claimSpend: roomClaim(root, minimum, minimum, id),
+          ...(id === "dsh" && { outputAgreement: { requiredFiles: ["note.txt"], allowTextOnly: false } }),
+          outboxDir: out,
+          filesPrefix: "agenc://files/",
+          log: () => {},
+        };
+        // Exercise the selected image, both room self-test boots and the buyer's output agreement.
+        if (id === "dsh") expect(dirname(dirname(options.roomDir))).toBe(root);
+        const r = id === "dsh" ? await runJob(options) : await runRoomAgent(
+          options, token, await macHost(), await loadRoomAssets(image!, arch, acpPins[arch]),
           monotonicMs() + jobSeconds * 1000,
         );
         expect(r, JSON.stringify({ r, requests, trace: transport.trace.slice(-30) })).toMatchObject({
@@ -332,7 +390,18 @@ for (const { id, stop } of commandCases) {
         const files = await readdir(out);
         expect(files).toHaveLength(1);
         expect(await readFile(join(out, files[0]!), "utf8")).toBe(marker);
+        if (id === "dsh" && r.ok) {
+          expect(transport.methods).toEqual(["initialize", "session/new", "session/prompt"]);
+          // The practice buyer accepts only the agreed file and verifies the delivery address.
+          const delivery = splitDelivery(r.answer);
+          expect(delivery.text).toBe(answer);
+          expect(delivery.files).toEqual([{ name: "note.txt", type: "text/plain", bytes: marker.length, sha256: files[0] }]);
+          const received = await readFile(join(out, delivery.files[0]!.sha256));
+          expect(createHash("sha256").update(received).digest("hex")).toBe(delivery.files[0]!.sha256);
+          expect(received.toString()).toBe(marker);
+        }
       } finally {
+        transport.forbidden = "";
         transport.permissionMs = 0;
         await rm(root, { recursive: true, force: true });
       }

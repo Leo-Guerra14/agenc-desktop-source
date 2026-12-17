@@ -16,7 +16,7 @@
  * CLI exiting or the app quitting revokes the bearer and removes the folder.
  */
 
-import { OPENCODE_CONFIG_CONTENT_ENV, opencodePermissionEnv, piPermissionLaunch } from "./agentPermissions.js";
+import { OPENCODE_CONFIG_CONTENT_ENV, dshPermissionPatch, opencodePermissionEnv, piPermissionLaunch } from "./agentPermissions.js";
 import {stageWindowsBridge,windowsBridge,windowsCommand} from "./windowsHarness.js";
 import { codexMarketToolApprovals } from "./chat/marketToolAsk.js";
 import { readCliPlanWindows, type PlanCommandAgent } from "./cliPlanWindows.js";
@@ -25,7 +25,7 @@ import { readSignInState, type CheckedAgent, type SignInState } from "./signInSt
 import { spawn as spawnChild } from "node:child_process";
 import { OWN_SESSION, signalStarted } from "./ownSession.js";
 import { createInterface } from "node:readline";
-import { chmodSync, lstatSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, sep } from "node:path";
 import type { MarketToolHost } from "../market/marketTools.js";
 import type { MarketOnlyBindingHandle, PermissionPromptHandler } from "../browserMcp.js";
@@ -38,7 +38,7 @@ import {
 } from "./harnesses.js";
 import { antigravityKeyEnv, antigravityUnavailable, type GeminiKeySource } from "./antigravityKey.js";
 import {
-  assertProjectAllowed, canonicalPath, deniedPaths, bubblewrapCommand, confinementAvailable, outsideAgentEnv, seatbeltCommand,
+  assertProjectAllowed, canonicalPath, deniedPaths, dshHomePath, bubblewrapCommand, confinementAvailable, outsideAgentEnv, seatbeltCommand,
   type ConfinementPlan,
 } from "./confinement.js";
 
@@ -62,7 +62,7 @@ export interface OutsideAgentLauncherDeps {
   readonly bridge: () => BridgeCommand;
   readonly instructions: string;
   /** The environment the CLI starts from (PATH and the like), before scrubbing. */
-  readonly baseEnv: () => NodeJS.ProcessEnv;
+  readonly baseEnv: (chat?: HarnessId) => NodeJS.ProcessEnv;
   readonly home: string;
   readonly userDataPath: string;
   readonly walletSocketDir: string;
@@ -137,7 +137,8 @@ export class OutsideAgentLauncher {
   /** A copied checkout must not carry files out of a private folder. */
   checkWorktreePath(harness: HarnessId, folder: string): void {
     const real = canonicalPath(folder);
-    for (const denied of deniedPaths({ ...this.deps, harness })) {
+    const dshHome = dshHomePath(this.deps.home, this.deps.baseEnv().DSH_HOME);
+    for (const denied of deniedPaths({ ...this.deps, harness, dshHome })) {
       if (real === denied || real.startsWith(denied + sep) || denied.startsWith(real.endsWith(sep) ? real : real + sep)) {
         throw new Error("Pick a project outside the private agent folders.");
       }
@@ -178,6 +179,7 @@ export class OutsideAgentLauncher {
     const confine = this.deps.unconfinedForTests === true ? null
       : (this.deps.confinementToolForTests ?? confinementAvailable)(platform);
     if (confine !== null && !confine.ok) throw new Error(confine.reason);
+    if (request.harness === "dsh") throw new Error("Open DeepSeek Harness from the Agent menu in a chat.");
     // Its own login (setup) runs no chat. Its conversation screen would run in the person's own gateway: a chat's home
     // and gateway are Desktop's, and open in the chat only.
     if (request.harness === "hermes" && request.login === undefined) {
@@ -195,6 +197,7 @@ export class OutsideAgentLauncher {
       chmodSync(configDir, 0o700);
       const plan: ConfinementPlan = {
         harness: request.harness, home: this.deps.home, cwd, userDataPath: this.deps.userDataPath,
+        dshHome: dshHomePath(this.deps.home, this.deps.baseEnv().DSH_HOME),
         ...(binding ? { controlSocketDir: dirname(binding.socketPath) } : {}), walletSocketDir: this.deps.walletSocketDir, configDir,
         ...(this.deps.extraDenied ? { extraDenied: this.deps.extraDenied } : {}),
         uid: this.deps.uid ?? (typeof process.getuid === "function" ? process.getuid() : 0),
@@ -295,18 +298,23 @@ export class OutsideAgentLauncher {
       if (permissionHandle !== null) extra.push(permissionHandle);
       configDir = mkdtempSync(join(this.deps.tmpRoot, "agenc-oa-"));
       chmodSync(configDir, 0o700);
+      const baseEnv = this.deps.baseEnv(request.harness);
+      const dshHome = dshHomePath(this.deps.home, baseEnv.DSH_HOME);
       // Claude Code's wall leaves writes open because Claude Code asks before it runs a command. In its bypass mode it
       // asks no one, so that run keeps its writes in the project, its own folders and the temporary folders, as Codex's.
       const asksNoOne = request.harness === "claude-code" && request.permissionMode === "bypassPermissions";
       const plan: ConfinementPlan = {
         harness: request.harness, home: this.deps.home, cwd, userDataPath: this.deps.userDataPath,
-        controlSocketDir: dirname(binding.socketPath), walletSocketDir: this.deps.walletSocketDir, configDir,
+        dshHome, controlSocketDir: dirname(binding.socketPath), walletSocketDir: this.deps.walletSocketDir, configDir,
         ...(this.deps.extraDenied ? { extraDenied: this.deps.extraDenied } : {}),
         ...(asksNoOne ? { writes: "project" as const } : {}),
         ...(hermes !== null ? { privateHome: hermes.wall } : {}),
         uid: this.deps.uid ?? (typeof process.getuid === "function" ? process.getuid() : 0),
       };
       assertProjectAllowed(plan);
+      // Linux can bind only existing folders. An environment-only login may not have run dsh yet.
+      // Use its normal home, never a Desktop profile. Only dsh opens the credential store.
+      if (request.harness === "dsh" && platform === "linux") mkdirSync(dshHome, { recursive: true, mode: 0o700 });
       const bridge = platform === "win32" ? stageWindowsBridge(configDir,this.deps.bridge()) : this.deps.bridge();
       // A Claude Code chat answers its Market tools' asks by server name: new names for every launch (harnesses.ts).
       const serverNames = request.harness === "claude-code" ? (this.deps.chatServerNames ?? chatServerNames)() : undefined;
@@ -323,6 +331,11 @@ export class OutsideAgentLauncher {
       const piAsks = request.harness === "pi" ? piPermissionLaunch(request.permissionMode, configDir, join) : { files: [], args: [] };
       program = { file: program.file, args: [...program.args, ...piAsks.args] };
       let files = [...launch.files, ...piAsks.files];
+      if (request.harness === "dsh") {
+        const name = "dsh-permissions.yml";
+        files.push({ name, content: dshPermissionPatch(request.permissionMode) });
+        program.args = [...program.args, "--patch", join(configDir, name)];
+      }
       let confinement: OutsideAgentLaunch["confinement"] = "none";
       if (confine !== null && confine.ok) {
         const confined = platform === "win32" ? windowsCommand(plan,program,confine.tool) : platform === "darwin"
@@ -334,10 +347,14 @@ export class OutsideAgentLauncher {
       }
       for (const file of files) writePrivate(join(configDir, file.name), file.content);
       if (platform === "win32") proxy = await windowsBridge(cwd,spec.id,binding,extra);
-      const agentEnv = { ...outsideAgentEnv(this.deps.baseEnv(), request.harness), ...geminiEnv };
+      const agentEnv = { ...outsideAgentEnv(baseEnv, request.harness), ...geminiEnv };
       const env = {
-        ...(hermes !== null ? privateHermesEnv(agentEnv, hermes.home, hermes.wall.runtime, hermes.keyEnv) : agentEnv), ...ownTerminalServers(configDir),
-        [BRIDGE_SOCKET_ENV]: proxy?.socketPath ?? binding.socketPath, [BRIDGE_TOKEN_ENV]: binding.token,
+        ...(hermes !== null ? privateHermesEnv(agentEnv, hermes.home, hermes.wall.runtime, hermes.keyEnv) : agentEnv),
+        // The dsh bridge receives its private connection only in ACP's mcpServers.
+        ...(request.harness === "dsh" ? { DSH_HOME: dshHome } : {
+          ...ownTerminalServers(configDir),
+          [BRIDGE_SOCKET_ENV]: proxy?.socketPath ?? binding.socketPath, [BRIDGE_TOKEN_ENV]: binding.token,
+        }),
         ...(permissionHandle !== null ? { [PERMISSION_TOKEN_ENV]: permissionHandle.token } : {}),
         // OpenCode's own permission settings for the chat's choice, over every config it reads, in the variables 1.19.6
         // and 2.x read, the person's own config content kept (agentPermissions.ts).

@@ -1,6 +1,6 @@
 // Plain words for figures the wallet gives in raw units: lengths of time in
 // seconds, the parties of a transfer by address, a capability mask.
-import type { Money } from "../../../../vendor/agenc-wallet/types.js";
+import type { Money, WorkerQuote } from "../../../../vendor/agenc-wallet/types.js";
 import { marketDollars } from "../../market.js";
 import { capabilityWords } from "./sellerAmounts.js";
 
@@ -62,6 +62,13 @@ export function dailyAmountShortWords(name: string, need: Money, left: Money): s
 export function workButtonLabel(label: string, charge: Money): string {
   const dollars = BigInt(charge.lamports) > 0n ? marketDollars(charge) : null;
   return dollars === null ? label : `${label} for ${dollars}`;
+}
+
+/** A token claim's SOL charge alone would leave the deposit out of the button's price. */
+export function workApprovalLabel(label: string, quote: WorkerQuote): string {
+  const complete = quote.action === "submit" && quote.job.direct;
+  if (quote.job.reward.mint) return complete ? "Complete job" : label;
+  return workButtonLabel(complete ? "Complete job and collect pay" : label, quote.charge);
 }
 
 /** Above today's amount the person's yes to this exact quote covers it, for this job only (as a hire's does). */

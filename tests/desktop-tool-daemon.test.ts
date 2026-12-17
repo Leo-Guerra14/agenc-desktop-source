@@ -134,6 +134,65 @@ describe("session effort for every provider", () => {
     await expect(bridge.resumeSession(canonical)).rejects.toThrow("attachment identity mismatch");
     expect(bridge.snapshot.sessions.find(row => row.sessionId === canonical)?.reasoningEffort).toBeUndefined();
   });
+  it("keeps the native DeepSeek billed estimate separate from the budget", async () => {
+    mocks.rows = [row()]; await bridge.refresh(); await bridge.resumeSession(canonical);
+    const original = mocks.request.getMockImplementation()!;
+    const tokenUsage = { inputTokens: 10, outputTokens: 2, totalTokens: 12, costUsd: 0.02, costKnown: true };
+    const readBill = async (provider: string, billedEstimateUsd: number | undefined, overrides: JsonObject = {}) => {
+      mocks.request.mockImplementation((method: string, params: JsonObject = {}) => method === "session.snapshot"
+        ? { tokenUsage, turnCount: 1, contextBreakdown: { provider } }
+        : original(method, params));
+      mocks.notify!({ method: "event.session_event", params: { event: { type: "session_usage",
+        payload: { ...tokenUsage, billedEstimateUsd, hasUnknownCost: false, cachedInputTokens: 4,
+          cacheInputTokens: 10, cacheUnreportedCalls: 0, ...overrides } } } });
+      return bridge.usage(canonical);
+    };
+    for (const [provider, billedEstimateUsd, expected, overrides] of [
+      ["deepseek", 0.01, 0.01], ["deepseek", 0, 0], ["deepseek", -1, undefined],
+      ["openrouter", 0.01, undefined],
+      ["deepseek", 0.01, undefined, { inputTokens: 9 }], ["deepseek", 0.01, undefined, { costUsd: 0.03 }],
+      ["deepseek", 0.01, undefined, { hasUnknownCost: true }], ["deepseek", 0.03, undefined],
+    ] as const) {
+      const snapshot = await readBill(provider, billedEstimateUsd, overrides);
+      expect(snapshot?.costUsd).toBe(0.02);
+      expect(snapshot?.deepSeekBilledEstimateUsd).toBe(expected);
+      const matchingCounters = provider === "deepseek" && !(overrides && "inputTokens" in overrides);
+      expect(snapshot?.cacheHitRate).toBe(matchingCounters ? 0.4 : undefined);
+    }
+    expect(await readBill("openai", 0.01, { models: [{ provider: "deepseek" }] }))
+      .toMatchObject({ deepSeekNative: true, deepSeekBilledEstimateUsd: 0.01, cacheHitRate: 0.4 });
+    expect((await readBill("deepseek", 0.01, { models: [{ provider: "openrouter" }] }))?.deepSeekBilledEstimateUsd).toBeUndefined();
+    const noDispatchTime = await readBill("deepseek", undefined, { hasMissingDispatchTime: true });
+    expect(noDispatchTime?.deepSeekBilledEstimateUsd).toBeUndefined();
+    expect(noDispatchTime?.cacheHitRate).toBe(0.4);
+    for (const overrides of [{ cacheInputTokens: 6 }, { cacheUnreportedCalls: 1 }, { cachedInputTokens: 11 }]) {
+      const snapshot = await readBill("deepseek", 0.01, overrides);
+      expect(snapshot?.cacheHitRate).toBeUndefined();
+      expect(snapshot?.deepSeekBilledEstimateUsd).toBe(0.01);
+    }
+  });
+  it("keeps complete native cache coverage independent of the price and honors a snapshot zero", async () => {
+    mocks.rows = [row()]; await bridge.refresh(); await bridge.resumeSession(canonical);
+    const original = mocks.request.getMockImplementation()!;
+    const counters = { inputTokens: 10, outputTokens: 2, totalTokens: 12 };
+    const ledger = { ...counters, hasUnknownCost: true, cachedInputTokens: 4, cacheInputTokens: 10, cacheUnreportedCalls: 0 };
+    const read = async (provider: string, hitRate: number | null, change: JsonObject = {}) => {
+      mocks.request.mockImplementation((method: string, params: JsonObject = {}) => method === "session.snapshot"
+        ? { tokenUsage: { ...counters, costUsd: 0, costKnown: false }, cacheStats: { hitRate }, contextBreakdown: { provider } }
+        : original(method, params));
+      mocks.notify!({ method: "event.session_event", params: { event: { type: "session_usage", payload: { ...ledger, ...change } } } });
+      return bridge.usage(canonical);
+    };
+    expect(await read("deepseek", null)).toMatchObject({ cacheHitRate: 0.4, costKnown: false });
+    expect((await read("deepseek", 0))?.cacheHitRate).toBe(0);
+    expect((await read("deepseek", null, { cachedInputTokens: 0 }))?.cacheHitRate).toBe(0);
+    expect((await read("openrouter", null))?.cacheHitRate).toBeUndefined();
+    expect((await read("deepseek", null, { models: [{ provider: "openrouter" }] }))?.cacheHitRate).toBeUndefined();
+    for (const change of [{ cacheUnreportedCalls: 1 }, { inputTokens: 9 }, { outputTokens: 1 }, { totalTokens: 20 },
+      { cacheInputTokens: 4 }, { cachedInputTokens: -1 }, { cachedInputTokens: 0.25 }, { cachedInputTokens: 11 }]) {
+      expect((await read("deepseek", null, change))?.cacheHitRate).toBeUndefined();
+    }
+  });
   it("returns Core session configuration effort through usage hydration", async () => {
     const original = mocks.request.getMockImplementation()!;
     mocks.request.mockImplementation((method: string, params: JsonObject = {}) => method === "session.snapshot"

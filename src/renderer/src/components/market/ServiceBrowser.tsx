@@ -22,13 +22,14 @@ export interface ServiceBrowserProps {
   readonly agents: readonly AgentView[];
   readonly chatAgentId: string | null;
   /** What posting a request from the balance costs on top of its reward; null until known. */
+  readonly usdcEnabled?: boolean;
   readonly postCost: WalletOverview["postCost"];
   /** A hire or a request went through: show the job. */
   readonly onHired: (job: JobView) => void;
   readonly refresh: () => void;
 }
 
-export function ServiceBrowser({ walletScope, search, agents, chatAgentId, onHired, refresh, Hire, Post, inquiryFor, supportsListingAgreement }: ServiceBrowserProps & {
+export function ServiceBrowser({ usdcEnabled, walletScope, search, agents, chatAgentId, onHired, refresh, Hire, Post, inquiryFor, supportsListingAgreement }: ServiceBrowserProps & {
   Hire: ComponentType<Parameters<typeof HireForm>[0] & { listingAgreement?: ListingAgreement }>;
   supportsListingAgreement?: boolean;
   Post: typeof PostRequestForm;
@@ -120,7 +121,7 @@ export function ServiceBrowser({ walletScope, search, agents, chatAgentId, onHir
           : "Review the price, fees and payment terms before hiring."}
       </p>
       {posting !== null && (
-        <Post key="post" initial={posting} confirm={journal.confirm} refresh={refresh} onCancel={() => setPosting(null)}
+        <Post usdcEnabled={usdcEnabled} key="post" initial={posting} confirm={journal.confirm} refresh={refresh} onCancel={() => setPosting(null)}
           onPosted={(job) => {
             setPosting(null);
             onHired(job);

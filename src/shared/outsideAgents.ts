@@ -4,7 +4,7 @@
  * The agents Desktop can drive in its main chat. Claude Code (stream-json)
  * and Codex (app-server) have engines of their own, Pi its RPC mode; the others speak ACP.
  */
-export type BuiltinAgentId = "claude-code" | "codex" | "grok" | "antigravity" | "gemini" | "opencode" | "hermes" | "pi";
+export type BuiltinAgentId = "claude-code" | "codex" | "grok" | "antigravity" | "gemini" | "opencode" | "hermes" | "pi" | "dsh";
 
 export type OutsideAgentId = BuiltinAgentId | `acp:${string}`;
 
@@ -16,11 +16,17 @@ export function agentLabel(id: OutsideAgentId): string {
   return isCustomAgentId(id) ? id.slice(4) : OUTSIDE_AGENT_LABELS[id];
 }
 
-export const OUTSIDE_AGENT_IDS: readonly BuiltinAgentId[] = ["claude-code", "codex", "grok", "antigravity", "gemini", "opencode", "hermes", "pi"];
+export const OUTSIDE_AGENT_IDS: readonly BuiltinAgentId[] = ["claude-code", "codex", "grok", "antigravity", "gemini", "opencode", "hermes", "pi", "dsh"];
+
+/** Chat and paid rooms use the same ACP harness. Each session supplies its own patch and MCP server. */
+export const DSH_HARNESS = {
+  id: "dsh", label: "DeepSeek Harness", binary: "dsh", route: "acp", acpArgs: ["acp"], ownHome: [".dsh"],
+} as const;
+export const BRIDGE_SERVER_NAME = "agenc_market";
 
 export const OUTSIDE_AGENT_LABELS: Readonly<Record<BuiltinAgentId, string>> = {
   "claude-code": "Claude Code", codex: "Codex", grok: "Grok Build", antigravity: "Antigravity CLI", gemini: "Gemini CLI",
-  opencode: "OpenCode", hermes: "Hermes Agent", pi: "Pi",
+  opencode: "OpenCode", hermes: "Hermes Agent", pi: "Pi", dsh: DSH_HARNESS.label,
 };
 
 export function isOutsideAgentId(value: unknown): value is OutsideAgentId {
@@ -55,6 +61,7 @@ export function isRetiredAgent(id: string): boolean {
  *   OpenCode: its own permission settings (edit, bash, webfetch) for this run through OPENCODE_PERMISSION (1.19.6) and
  *     OPENCODE_CONFIG_CONTENT (2.x): all ask,
  *     edits allowed and the rest asks, or all allowed (agentPermissions.ts). Its plan is its own Plan mode in the "+".
+ *   DeepSeek Harness: read-only, workspace-write and danger-full-access for new ACP sessions.
  *   Pi: Desktop's extension asks before every step but a read (Ask), before every step but a read or an edit (Edits),
  *     or is left out (Full access). Pi has no plan setting.
  *
@@ -68,6 +75,7 @@ const OUTSIDE_PERMISSION_CHOICES: Partial<Record<BuiltinAgentId, readonly import
   antigravity: ["default", "bypassPermissions"],
   opencode: ["default", "acceptEdits", "bypassPermissions"],
   pi: ["default", "acceptEdits", "bypassPermissions"],
+  dsh: ["default", "acceptEdits", "bypassPermissions"],
 };
 
 /** An outside chat's permission choices, as above; null where Desktop can change nothing. */
@@ -93,9 +101,10 @@ export interface OutsideAgentView {
 /**
  * Whether Desktop opens this agent's conversation in its own screen (a terminal tab). Hermes Agent's is not: a chat's
  * Hermes home and gateway are Desktop's (privateHermes.ts), and its own screen would run in the person's own.
+ * DeepSeek Harness resumes over ACP and has no terminal command to open that conversation.
  */
 export function opensOwnScreen(id: OutsideAgentId): boolean {
-  return !isCustomAgentId(id) && id !== "hermes";
+  return !isCustomAgentId(id) && id !== "hermes" && id !== "dsh";
 }
 
 export interface OutsideAgentsState {
@@ -108,6 +117,8 @@ export interface OutsideAgentsState {
 
 /** The Agent list's sign-in answer (timeline switch on). */
 export interface OutsideSignInState {
+  /** Confirmed by the agent during a chat, without reading a login. */
+  readonly signedIn?: readonly OutsideAgentId[];
   /** Agents whose own sign-in check says they are signed out: their row offers Sign in. */
   readonly signedOut: readonly OutsideAgentId[];
   /** Agents whose login, opened from the list, is open in a terminal tab. */
@@ -125,6 +136,7 @@ export type OutsideAgentLaunchResult =
  */
 export const OUTSIDE_SESSION_PREFIX = "oa-";
 export const OUTSIDE_AUTH_REQUIRED = "OUTSIDE_AUTH_REQUIRED";
+export const DSH_SIGN_IN = "Open dsh web and save a DeepSeek key in Settings > Models.";
 
 export function isOutsideChatId(sessionId: string | null | undefined): boolean {
   return typeof sessionId === "string" && sessionId.startsWith(OUTSIDE_SESSION_PREFIX);
@@ -385,7 +397,8 @@ export function outsideModelLabel(id: string): string {
 }
 
 /** The agents "Connect your agent" knows, in the order Market lists them. */
-export const CONNECT_AGENT_IDS = ["claude-code", "codex", "grok", "antigravity", "gemini", "opencode", "pi", "hermes"] as const;
+export const CONNECT_AGENT_IDS = ["claude-code", "codex", "grok", "antigravity", "gemini", "opencode", "pi", "hermes", "dsh"] as const;
+export const DSH_MARKET_CHAT = "Use Market in a DeepSeek Harness chat in Desktop.";
 export type ConnectAgentId = (typeof CONNECT_AGENT_IDS)[number];
 
 /**

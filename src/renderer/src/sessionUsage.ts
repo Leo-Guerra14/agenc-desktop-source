@@ -1,5 +1,6 @@
 /** Session snapshots are cumulative. Model-call events and transcript turns are not. */
 import type { TranscriptSnapshot, UiTurnEvent, UsageInfo } from "../../shared/types.js";
+import type { TurnMark } from "./turnMarks.js";
 
 export interface ModelUsage {
   readonly provider: string;
@@ -79,6 +80,16 @@ function validNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0;
 }
 
+/** Core discounts calls at dispatch. A turn cannot cost more than its peak budget. */
+export function deepSeekTurnEstimate(
+  billed: number | undefined, prior: number | undefined, peak: number,
+): number | undefined {
+  if (!validNumber(billed) || !validNumber(prior) || billed < prior) return undefined;
+  const delta = billed - prior;
+  // The ledger uses whole nanodollars. Allow for subtraction in floating point.
+  return delta <= peak + 1e-9 ? Math.min(delta, peak) : undefined;
+}
+
 function validUsage(usage: UsageInfo): boolean {
   return [usage.inputTokens, usage.outputTokens, usage.totalTokens, usage.costUsd]
     .every(validNumber);
@@ -127,6 +138,32 @@ export interface SessionUsageOptions {
   readonly trustWholeSession?: boolean;
 }
 
+function sameBudget(a: UsageInfo, b: UsageInfo): boolean {
+  return a.inputTokens === b.inputTokens && a.outputTokens === b.outputTokens &&
+    a.totalTokens === b.totalTokens && Math.abs(a.costUsd - b.costUsd) < 1e-9;
+}
+
+/** Switching the context model can remove the ledger from an otherwise identical snapshot. */
+function withNativePrice(state: SessionUsageAccounting, usage: UsageInfo): UsageInfo {
+  if (!usage.costKnown || (usage.planCalls ?? 0) > 0 || usage.deepSeekBilledEstimateUsd !== undefined) return usage;
+  const prior = state.cumulative;
+  if (prior?.costKnown && prior.turnCount === usage.turnCount && (prior.planCalls ?? 0) === 0 && sameBudget(usage, prior)) {
+    const estimate = deepSeekTurnEstimate(prior.deepSeekBilledEstimateUsd, 0, usage.costUsd);
+    if (estimate !== undefined) return { ...usage, deepSeekNative: true, deepSeekBilledEstimateUsd: estimate };
+  }
+  // After reopening, only a complete set of matching turns can restore a session price.
+  const turns = Object.values(state.turns).filter(turn => turn.completed);
+  if (!turns.length || !turns.every(turn => turn.usage?.costKnown && turn.usage.deepSeekNative) ||
+      !sameBudget(usage, historyUsage(state))) return usage;
+  let billed = 0;
+  for (const turn of turns) {
+    const estimate = turn.usage?.deepSeekBilledEstimateUsd;
+    if (estimate === undefined) return { ...usage, deepSeekNative: true };
+    billed += estimate;
+  }
+  return { ...usage, deepSeekNative: true, deepSeekBilledEstimateUsd: Math.min(billed, usage.costUsd) };
+}
+
 export function acceptSessionUsage(
   state: SessionUsageAccounting,
   usage: UsageInfo,
@@ -145,6 +182,7 @@ export function acceptSessionUsage(
     (state.previousCumulative === undefined || dominates(usage, state.previousCumulative));
   const counterScopeUncertain = !wholeSession && (state.counterScopeUncertain === true ||
     (state.activeOperationId === undefined && !dominates(usage, historyUsage(state))));
+  if (!counterScopeUncertain) usage = withNativePrice(state, usage);
   if (JSON.stringify(usage) === JSON.stringify(state.cumulative) &&
     counterScopeUncertain === (state.counterScopeUncertain === true)) return state;
   const { previousCumulative: _earlier, ...rest } = state;
@@ -290,6 +328,13 @@ export function finishSessionUsageTurn(
     ...(calculatedMatchesHistory && calculatedUsage.costKnown === true
       ? { costUsd: calculatedUsage.costUsd, costKnown: true, costEstimated: calculatedUsage.costEstimated === true } : {}),
   } : calculatedUsage;
+  const prior = wholeSessionCostKnown || (baseline?.totalTokens === 0 && baseline.costUsd === 0)
+    ? 0 : baseline?.deepSeekBilledEstimateUsd;
+  const native = observed.every(call => call.provider === "deepseek") &&
+    (completeObservation || cumulative?.deepSeekNative || cumulative?.deepSeekBilledEstimateUsd !== undefined);
+  const pricedNative = native && calculatedUsage?.costKnown === true && (!pending?.completed || calculatedMatchesHistory);
+  const billed = pricedNative
+    ? deepSeekTurnEstimate(cumulative?.deepSeekBilledEstimateUsd, prior, calculatedUsage.costUsd) : undefined;
   const turns = { ...next.turns };
   if (operationId !== undefined && operationId !== turnId) delete turns[operationId];
   turns[turnId] = {
@@ -297,7 +342,11 @@ export function finishSessionUsageTurn(
     completed: true,
     calls,
     ...(sequence !== undefined ? { sequence } : {}),
-    ...(usage !== undefined ? { usage } : {}),
+    ...(usage !== undefined ? { usage: {
+      ...usage,
+      ...(pricedNative ? { deepSeekNative: true } : {}),
+      ...(billed !== undefined ? { deepSeekBilledEstimateUsd: billed } : {}),
+    } } : {}),
   };
   if (!matchesActive) return { ...next, turns, latestTurnId: turnId };
   const { baseline: _baseline, activeOperationId: _operation, ...rest } = next;
@@ -307,8 +356,11 @@ export function finishSessionUsageTurn(
 export function hydrateSessionUsage(
   state: SessionUsageAccounting,
   snapshot: TranscriptSnapshot,
+  marks: readonly TurnMark[] = [],
 ): SessionUsageAccounting {
   if (snapshot.turnResults === undefined) return state;
+  const saved = new Map(marks.map(mark => [mark.turnId, mark.usage]));
+  const reports = new Map(snapshot.timelineTurns?.map(turn => [turn.turnId, turn.usage]));
   const turns = { ...state.turns };
   let latestTurnId = state.latestTurnId;
   let latestSequence = latestTurnId === undefined ? -1 :
@@ -316,14 +368,29 @@ export function hydrateSessionUsage(
   for (const row of snapshot.turnResults) {
     const previous = turns[row.turnId];
     const hasTokens = [row.inputTokens, row.outputTokens, row.totalTokens].every(validNumber);
-    const usage = hasTokens
+    const local = saved.get(row.turnId);
+    const report = reports.get(row.turnId);
+    const candidate = previous?.usage ?? (local?.deepSeekNative && local.costKnown && validUsage(local) ? local : undefined);
+    const conflicts = candidate?.deepSeekNative && report && ((report.planCalls ?? 0) > 0 ||
+      (report.input !== undefined && report.input !== row.inputTokens) ||
+      (report.output !== undefined && report.output !== row.outputTokens) ||
+      (report.costUsd !== undefined && Math.abs(report.costUsd - candidate.costUsd) >= 1e-9));
+    const previousUsage = conflicts ? undefined : candidate;
+    const billed = previousUsage?.deepSeekNative ? deepSeekTurnEstimate(
+      report?.billedEstimateUsd ?? previousUsage.deepSeekBilledEstimateUsd, 0, previousUsage.costUsd,
+    ) : undefined;
+    const matches = previousUsage !== undefined && previousUsage.inputTokens === row.inputTokens &&
+      previousUsage.outputTokens === row.outputTokens && previousUsage.totalTokens === row.totalTokens;
+    const usage: UsageInfo | undefined = hasTokens
       ? {
           inputTokens: row.inputTokens!,
           outputTokens: row.outputTokens!,
           totalTokens: row.totalTokens!,
-          costUsd: previous?.usage?.costUsd ?? 0,
-          costKnown: previous?.usage?.costKnown === true,
-          ...(previous?.usage?.costEstimated === true ? { costEstimated: true } : {}),
+          costUsd: matches ? previousUsage.costUsd : 0,
+          costKnown: matches && previousUsage.costKnown === true,
+          ...(matches && previousUsage.deepSeekNative ? { deepSeekNative: true } : {}),
+          ...(matches && billed !== undefined ? { deepSeekBilledEstimateUsd: billed } : {}),
+          ...(matches && previousUsage.costEstimated === true ? { costEstimated: true } : {}),
         }
       : previous?.usage;
     turns[row.turnId] = {
@@ -340,6 +407,7 @@ export function hydrateSessionUsage(
   }
   const next = { ...state, turns, historyKnown: true };
   return { ...next,
+    ...(next.cumulative && !next.counterScopeUncertain ? { cumulative: withNativePrice(next, next.cumulative) } : {}),
     counterScopeUncertain: state.counterScopeUncertain === true ||
       (state.activeOperationId === undefined && state.cumulative !== undefined && !dominates(state.cumulative, historyUsage(next))),
     ...(latestTurnId !== undefined ? { latestTurnId } : {}) };
@@ -359,7 +427,7 @@ export function sessionSpendFromUsage(state: SessionUsageAccounting): SessionSpe
   const historyTotals = historyUsage(state);
   const cumulativeCoversHistory = state.cumulative !== undefined && dominates(state.cumulative, historyTotals);
   const totalsKnown = cumulativeCoversHistory && state.counterScopeUncertain !== true;
-  const totals = totalsKnown && state.cumulative !== undefined ? state.cumulative :
+  const totals = totalsKnown && state.cumulative !== undefined ? withNativePrice(state, state.cumulative) :
     usageFloor(state.cumulative, state.previousCumulative, historyTotals);
   const modelUsage = new Map<string, ModelUsage>();
   for (const turn of completed) {

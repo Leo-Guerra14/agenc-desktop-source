@@ -44,6 +44,8 @@ function renewalCode(error: unknown): RoomLoginCode {
   return "not-renewed";
 }
 
+// Only this selection marker is sealed. A dsh key is never passed to the sealer or the login cache.
+const DSH_MARKER = JSON.stringify({ kind: "own-key", agent: "dsh" });
 export const PAID_AGENT_FILE = ".paid-agent.json";
 export const ROOM_AGENT_ONLY = "room-agent";
 export const validRoomToken = (v: unknown): v is string =>
@@ -418,7 +420,7 @@ export function paidAgentStore(folder: string, sealer: SecretSealer, logins: Hos
       (saved.id !== businessAgent || (typeof saved.validUntil === "number" && readBusinessGrant(pair.token)?.expires === saved.validUntil)) ? pair.token : null;
   }
   function savedToken(agent: PaidRoomAgent) {
-    if (agent === "codex-api" || hostHarnessOf(agent) || !sealer.isEncryptionAvailable()) return null;
+    if (agent === "dsh" || agent === "codex-api" || hostHarnessOf(agent) || !sealer.isEncryptionAvailable()) return null;
     try {
       const slot = storedSlot(folder, join(savedKeys, agent));
       // An own key is never reused from the cache: it is read again from the agent's own entry.
@@ -446,6 +448,8 @@ export function paidAgentStore(folder: string, sealer: SecretSealer, logins: Hos
     try {
       const saved = storedSlot(folder);
       const {version} = saved;
+      // dsh keys are supplied by freshLogin only, including after a restart.
+      if (saved.id === "dsh") return { id: saved.id, version, token: null };
       let token = null;
       const harness = hostHarnessOf(saved.id);
       if (harness) {
@@ -481,7 +485,7 @@ export function paidAgentStore(folder: string, sealer: SecretSealer, logins: Hos
       const version = rotatedVersion ?? randomBytes(32).toString("hex");
       // Settings checked the selected account. A later rotation checks it again before this write.
       const verifiedClaudeTag = agent === "claude-code" ? tag : undefined;
-      writeFileSync(temp, JSON.stringify({ agent, sealed, version, tag, verifiedClaudeTag }), { mode: 0o600, flag: "wx", flush: true });
+      writeFileSync(temp, JSON.stringify({ agent, sealed, version, tag, verifiedClaudeTag, ...(agent === "dsh" && { source: "own" }) }), { mode: 0o600, flag: "wx", flush: true });
       if (agent === "claude-code") rmSync(join(folder, admissionFile), { force: true });
       if (!rotatedVersion) advanceEpoch(folder);
       renameSync(temp, path);
@@ -582,6 +586,22 @@ export function paidAgentStore(folder: string, sealer: SecretSealer, logins: Hos
     try { slot = storedSlot(folder); } catch { return roomLogin(); }
     const harness = hostHarnessOf(slot.id);
     if (harness && logins[harness]) return freshHost(slot, harness, lifetimeMs);
+    if (slot.id === "dsh") {
+      const { id, version } = slot;
+      if (!ownMarked(slot) || !sealer.isEncryptionAvailable() ||
+          sealer.decryptString(Buffer.from(slot.sealed, "base64")) !== DSH_MARKER) return roomLogin();
+      const epoch = paidSelectionEpoch(folder);
+      const key = await ownKeys.dsh?.();
+      if (!validRoomToken(key)) throw new RoomLoginProblem("No dsh key.", "no-key");
+      if (!chosen(version) || paidSelectionEpoch(folder) !== epoch)
+        throw new RoomLoginProblem("The login changed while it was read.", "unknown");
+      if (!paidTokenMatches(folder, version, key)) {
+        // A rotation invalidates any admission or lease for the former key.
+        await methods.saveOwn(id, key);
+        throw new RoomLoginProblem("The dsh login changed. Try again.", "unknown");
+      }
+      return { id, version, token: paidLoginCurrent(folder, version, epoch) ? key : null };
+    }
     const own = ownKeys[slot.id];
     // Only a key that was saved from the agent's own entry follows that entry. A pasted key is the seller's own paste.
     if (own && ownMarked(slot)) {
@@ -686,6 +706,7 @@ export function paidAgentStore(folder: string, sealer: SecretSealer, logins: Hos
   }
   /** Why a login that was read gave no token: a refused own login asks for its sign-in (or says Settings says why), a pasted one for a new one. */
   function refusedCode(agent: PaidRoomAgent): RoomLoginCode {
+    if (agent === "dsh") return "sign-in";
     if (hostHarnessOf(agent) || agent === businessAgent) return refusedLine(agent) === null ? "sign-in" : "refused";
     return isOwnKey(agent) ? "unknown" : "replace";
   }
@@ -752,8 +773,14 @@ export function paidAgentStore(folder: string, sealer: SecretSealer, logins: Hos
     choice,
     hasSaved: (id: PaidRoomAgent) => !!savedToken(id),
     saveHost, hostSession, freshLogin, doorLogin, loginProblem, renewHost, refusedHost, refusedLine, savedBusinessProject,
-    /** Saves the agent's own key and remembers that this generation follows the agent's own entry. */
-    saveOwn(agent: PaidRoomAgent, key: string) { return methods.save(agent, key, "own"); },
+    /** Follow the agent's own entry. For dsh, persist only a selection and the salted admission tag. */
+    saveOwn(agent: PaidRoomAgent, key: string) {
+      if (agent !== "dsh") return methods.save(agent, key, "own");
+      if (!validRoomToken(key) || !ownKeys.dsh) throw new Error("Check your dsh login.");
+      problem = null;
+      dropHomesExcept();
+      return writeSlot(agent, DSH_MARKER, key, undefined, true);
+    },
     isOwnKey,
     savePlan: (cred: HostLoginCredential) => saveHost("codex-plan", cred),
     planSession: () => hostSession("codex-plan"),
@@ -765,6 +792,7 @@ export function paidAgentStore(folder: string, sealer: SecretSealer, logins: Hos
     },
     credential: () => roomLogin()?.token ?? null,
     save(agent: unknown, token: unknown, source?: "own") {
+      if (agent === "dsh") throw new Error("Paid jobs use your dsh login.");
       problem = null;
       if (agent === "core") {
         if (existsSync(folder)) {

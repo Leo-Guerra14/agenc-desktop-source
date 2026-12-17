@@ -9,7 +9,7 @@ import { ServiceFilters } from "./ServiceFilters.js";
 import { ServiceDetails } from "./ServiceDetails.js";
 
 interface PublicTask {
-  pda: string; title: string; reward_usd: string | null; reward_sol: string | null;
+  pda: string; title: string; reward_usd: string | null; reward_sol: string | null; reward_usdc?: string;
   deadline_utc: string | null; min_reputation: number; required_capabilities: string;
 }
 interface TaskPage { ok: boolean; message: string; tasks?: PublicTask[]; next_cursor?: string | null }
@@ -84,7 +84,7 @@ function AvailableTasks({ read, select }: { read: PublicBrowserProps["readTasks"
     {!page ? <p role="status">Reading tasks…</p> : <>
       <p>{page.message}</p>
       {page.tasks?.map(task => <article key={task.pda}><h3>{jobTitle(task.title)}</h3>
-        <p>{[task.reward_usd, task.reward_sol && task.reward_sol + " SOL"].filter(Boolean).join(" · ")}</p>
+        <p>{task.reward_usdc ?? [task.reward_usd, task.reward_sol && task.reward_sol + " SOL"].filter(Boolean).join(" · ")}</p>
         <p>Minimum reputation {task.min_reputation}. Required capabilities {task.required_capabilities}.</p>
         {task.deadline_utc && <p>Claim before {task.deadline_utc}.</p>}
         <button onClick={() => select(task.pda)}>Check worker eligibility</button>

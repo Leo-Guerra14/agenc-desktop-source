@@ -1,4 +1,6 @@
 import { PI_MARKET_INSTRUCTIONS } from "./chat/piMarket.js";
+import { createSellerEnv, withDshEnvironment, type SellerEnv } from "../market/hostLogin/shellEnv.js";
+import { ownKeyReaders } from "../market/hostLogin/ownKeys.js";
 import { acpTerminalLogin, builtinLogin } from "./signIn.js";
 /**
  * Launching an outside agent: what each CLI is given, that no secret is in
@@ -426,6 +428,7 @@ function fakePrivateHermes(home: string) {
 function fakeLauncher(options: { home: string; userData: string; started: Array<{ program: TerminalProgram; onEnd: () => void; cwd: string }>;
   revoked: string[]; failStart?: boolean; platform?: NodeJS.Platform; version?: string;
   privateHermes?: ReturnType<typeof fakePrivateHermes>;
+  shell?: SellerEnv;
   baseEnv?: Record<string, string>;
   /** Antigravity's Gemini API key source; null: none given. Default: a saved key. */
   geminiKey?: GeminiKeySource | null;
@@ -451,7 +454,10 @@ function fakeLauncher(options: { home: string; userData: string; started: Array<
     detect: async (id) => ({ id, label: HARNESSES[id].label, installed: true, path: `/usr/bin/${HARNESSES[id].binary}`, version: options.version ?? "1" }),
     bridge: () => BRIDGE,
     instructions: "Market instructions.",
-    baseEnv: () => options.baseEnv ?? ({ PATH: "/usr/bin:/bin", HOME: options.home, AGENC_HOME: join(options.home, ".agenc") }),
+    baseEnv: chat => {
+      const base = options.baseEnv ?? { PATH: "/usr/bin:/bin", HOME: options.home, AGENC_HOME: join(options.home, ".agenc") };
+      return options.shell ? withDshEnvironment(base, options.shell, chat === "dsh") : base;
+    },
     ...(options.privateHermes ? { privateHermes: options.privateHermes, hermesGatewayTimeoutMs: 2_000 } : {}),
     ...(options.geminiKey === null ? {} : { geminiKey: options.geminiKey ?? savedGeminiKey("saved-gemini-key") }),
     home: options.home, userDataPath: options.userData, walletSocketDir: "/tmp/agenc-desktop-wallet-test",
@@ -998,6 +1004,87 @@ describe.skipIf(!canSeatbelt)("sandbox-exec confinement (macOS)", () => {
     expect(await endedBy(other)).toBeNull();
     other.kill("SIGTERM");
     expect(await endedBy(other)).toBe("SIGTERM");
+  });
+});
+
+describe("DeepSeek Harness in Desktop", () => {
+  it.skipIf(process.platform === "win32")("uses the paid reader's shell home and private fallback only in dsh chat", async () => {
+    const home = temp(), cwd = join(home, "project"), moved = join(home, "my-dsh"), file = join(home, "sh");
+    mkdirSync(cwd);
+    const fallback = "dsh-shell-fixture-123456";
+    writeFileSync(file, `#!/bin/sh\nexport DSH_HOME="${moved}" DEEPSEEK_API_KEY=${fallback} GROK_HOME=/other\nexec /bin/sh -c "$4"\n`, { mode: 0o700 });
+    const base: NodeJS.ProcessEnv = { HOME: home, PATH: "/bin" };
+    const shell = createSellerEnv({ shell: file, own: () => base });
+    const reader = ownKeyReaders(shell).dsh!;
+    expect(await reader.readAsync()).toBe(fallback);
+    const runs: Record<string, string>[] = [];
+    const launcher = fakeLauncher({ home, userData: join(home, "ud"), started: [], revoked: [], shell, platform: "linux",
+      spawnPiped: (_file, args, { env }) => {
+        expect(args.join(" ")).not.toContain(fallback);
+        runs.push(env);
+        return new FakeProcess();
+      } });
+    const chat = await launcher.spawnChat({ harness: "dsh", cwd });
+    expect(runs[0]).toEqual({ HOME: home, PATH: "/usr/bin:/bin", DSH_HOME: moved, DEEPSEEK_API_KEY: reader.read() });
+    expect(JSON.stringify([shell.snapshot(), chat.mcpServers])).not.toContain(fallback);
+    expect(() => launcher.checkWorktreePath("opencode", moved)).toThrow(/private/);
+    await launcher.spawnChat({ harness: "opencode", cwd });
+    expect(runs[1]).not.toHaveProperty("DSH_HOME");
+    expect(runs[1]).not.toHaveProperty("DEEPSEEK_API_KEY");
+    base.DEEPSEEK_BASE_URL = "https://other.test";
+    expect(reader.read()).toBeNull();
+    await launcher.spawnChat({ harness: "dsh", cwd });
+    expect(runs[2]).not.toHaveProperty("DEEPSEEK_API_KEY");
+    expect(runs[2]).not.toHaveProperty("DEEPSEEK_BASE_URL");
+  });
+
+  it("inherits only its documented settings and DeepSeek credential, never its parent session's overrides", () => {
+    const env = { PATH: "/bin", DSH_HOME: "/h/dsh", DSH_TELEMETRY_DISABLED: "1", DEEPSEEK_API_KEY: "test-only" };
+    expect(outsideAgentEnv({ ...env, DSH_PERMISSION_MODE: "danger-full-access", DSH_OTHER: "other", PRIVATE_PLUGIN_TOKEN: "other",
+      OPENAI_API_KEY: "other", DEEPSEEK_BASE_URL: "other" }, "dsh")).toEqual(env);
+    expect(outsideAgentEnv(env, "grok")).toEqual({ PATH: "/bin" });
+    expect(builtinLogin("dsh")).toBeUndefined();
+  });
+
+  it.each([undefined, "~/my-dsh"])("uses the person's dsh folder (%s) and supplies Market only to the chat", async setting => {
+    const home = temp();
+    const cwd = join(home, "project"); mkdirSync(cwd);
+    const own = join(home, setting ? "my-dsh" : ".dsh");
+    const places: [string, string][] = [];
+    const revoked: string[] = [];
+    const process = new FakeProcess();
+    const launcher = fakeLauncher({ home, userData: join(home, "ud"), started: [], revoked, places, platform: "linux",
+      baseEnv: { HOME: home, ...(setting ? { DSH_HOME: setting } : { DEEPSEEK_API_KEY: "test-only" }) },
+      spawnPiped: (_file, args, { env }) => {
+        expect(env.DSH_HOME).toBe(own);
+        expect(env).not.toHaveProperty("AGENC_MARKET_BRIDGE_TOKEN");
+        expect(env).not.toHaveProperty("AGENC_MARKET_BRIDGE_SOCKET");
+        expect(Object.hasOwn(env, "DEEPSEEK_API_KEY")).toBe(!setting);
+        expect(args.join(" ")).toContain(`--bind ${own} ${own}`);
+        expect(args.slice(-4, -1)).toEqual(["/usr/bin/dsh", "acp", "--patch"]);
+        const patch = readFileSync(args.at(-1)!, "utf8");
+        expect(JSON.parse(patch)[0].config.defaultPreset).toBe("workspace-write");
+        expect(args.join(" ") + patch).not.toContain("test-only");
+        return process;
+      } });
+    await expect(launcher.launch({ harness: "dsh", windowId: 1, cwd })).rejects.toThrow("Agent menu");
+    const started = await launcher.spawnChat({ harness: "dsh", cwd, permissionMode: "acceptEdits" });
+    expect(places).toEqual([["dsh", "chat"]]);
+    expect(started.mcpServers).toMatchObject([{ name: "agenc_market", command: BRIDGE.command, args: BRIDGE.args }]);
+    expect(JSON.stringify(started.mcpServers)).not.toContain("test-only");
+    expect(existsSync(own)).toBe(true);
+    expect(() => launcher.checkWorktreePath("codex", own)).toThrow(/private/);
+    process.exit(0);
+    expect(revoked).toEqual(["dsh"]);
+    expect(existsSync(own)).toBe(true);
+  });
+
+  it("refuses a DSH_HOME covering the person's home or Desktop data", async () => {
+    const home = temp();
+    for (const DSH_HOME of [home, join(home, "ud", "subfolder")]) {
+      const launcher = fakeLauncher({ home, userData: join(home, "ud"), started: [], revoked: [], baseEnv: { DSH_HOME } });
+      await expect(launcher.spawnChat({ harness: "dsh", cwd: home })).rejects.toThrow("DSH_HOME");
+    }
   });
 });
 

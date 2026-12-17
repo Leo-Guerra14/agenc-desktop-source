@@ -318,6 +318,7 @@ function words(text: string): string {
 }
 
 function dollars(amount: Money | null): string | null {
+  if (amount?.mint) return formatMoney(amount);
   return amount?.usdCents == null ? null : formatUsd(amount.usdCents);
 }
 
@@ -526,7 +527,7 @@ function sameFunding(before: EarnFundingQuote, after: EarnFundingQuote): boolean
     JSON.stringify(before.sellerTerms) === JSON.stringify(after.sellerTerms) &&
     JSON.stringify(before.proceeds) === JSON.stringify(after.proceeds) &&
     JSON.stringify(before.shortfall) === JSON.stringify(after.shortfall) &&
-    amounts.every(key => before[key]?.lamports === after[key]?.lamports) &&
+    amounts.every(key => before[key]?.lamports === after[key]?.lamports && before[key]?.mint === after[key]?.mint) &&
     JSON.stringify({ ...fundingOf(before), expiresAt: 0 }) === JSON.stringify({ ...fundingOf(after), expiresAt: 0 });
 }
 
@@ -534,6 +535,7 @@ function sameFunding(before: EarnFundingQuote, after: EarnFundingQuote): boolean
 function exactFundingWords(quote: EarnFundingQuote): string {
   const detail = quote.sellerFunding!;
   const exact = (amount: Money) => {
+    if (amount.mint) return formatMoney(amount);
     const digits = amount.lamports.padStart(10, "0");
     const sol = (digits.slice(0, -9) + "." + digits.slice(-9)).replace(/\.?0+$/, "");
     // In cents only, as the card says it ("$5.78", never "$5.780428": real test 4), and no SOL beside it,
@@ -580,7 +582,7 @@ function samePrice(offer: OfferView, price: Price): boolean {
 
 /** The service as a request was made against: what the agent asked about and the person sees. */
 function revisionOf(offer: OfferView | undefined, retired: boolean): string {
-  return offer === undefined ? "none" : JSON.stringify([offer.wanted, offer.summary, offer.price.lamports, retired, offer.terms, offer.deliverySecs]);
+  return offer === undefined ? "none" : JSON.stringify([offer.wanted, offer.summary, offer.price.mint, offer.price.lamports, retired, offer.terms, offer.deliverySecs]);
 }
 
 /** Whether Market shows the change a request made. */
@@ -618,7 +620,7 @@ function offerLine(offer: OfferView, retired: boolean): OfferLine {
     : leaving
       ? "Being taken off offer. The marketplace has not confirmed it yet, so it may still be hired for a little while."
       : offer.statusText;
-  return { id: offer.id, name: offer.name, description: offer.summary, price: formatMoney(offer.price), price_lamports: offer.price.lamports,
+  return { id: offer.id, name: offer.name, description: offer.summary, price: formatMoney(offer.price), ...(offer.price.mint ? {price_mint:offer.price.mint, price_units:offer.price.units} : {price_lamports:offer.price.lamports}),
     delivery_seconds: offer.deliverySecs, terms: offer.terms, proceeds: offer.proceeds, status, status_text: text };
 }
 
@@ -1352,6 +1354,7 @@ export class MarketOffers implements MarketOffersApi {
       message: "Market confirmed funding of " + funded + ". " + offer.statusText +
         " Resume service " + receipt.offerId + " in Market to review a new quote for that listing." };
     if (!offer || !receipt.listing || !receipt.listingSignature || receipt.listing !== offer.listing ||
+        (receipt.priceMint ?? null) !== (offer.price.mint ?? null) || (receipt.priceMint && receipt.priceDecimals !== offer.price.decimals) ||
         receipt.priceLamports !== offer.price.lamports || !offer.listed || offer.status !== "live" ||
         !visible(intent, { ...agent, earn: { ...agent.earn, offers: [offer] } }))
       return unknownResult("Market confirmed funding of " + funded + ". Check this service in Market for its publication status.");
@@ -1451,6 +1454,7 @@ export class MarketOffers implements MarketOffersApi {
 
     if (action === "pause" || action === "retire") {
       const current = offer!;
+    if (current.price.mint) return refuse("Edit or resume a USDC service in Market so you can check its price and deposits.");
       const isRetired = retired.has(current.id);
       // Off offer only once the marketplace says so: asked off offer and not yet confirmed is still pending.
       const confirmedOff = !current.wanted && current.status === "paused";
@@ -1501,6 +1505,7 @@ export class MarketOffers implements MarketOffersApi {
     }
 
     const current = offer!;
+    if (current.price.mint) return refuse("Edit or resume a USDC service in Market so you can check its price and deposits.");
     if (retired.has(current.id)) return refuse("It was retired. Only the user can offer it again, in Market.");
     if (action === "change" && !current.wanted) {
       return refuse("It is off offer. Use resume to put it back, with a new description or price if you like.");

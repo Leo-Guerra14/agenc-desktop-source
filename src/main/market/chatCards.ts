@@ -18,11 +18,7 @@ export class ChatCards {
   readonly #cards = new Map<string, string>();
   /** The chat that asked to take each job, by task (rt15-a 4): a claim approved before the room watch looked. */
   readonly #jobs = new Map<string, string>();
-  readonly #onNoted: (() => void) | undefined;
-
-  constructor(onNoted?: () => void) {
-    this.#onNoted = onNoted;
-  }
+  constructor(public onNoted?: (cardId: string) => void) {}
 
   /** Note that `cardId` was asked for by the chat `sessionId`. */
   note(cardId: unknown, sessionId: string | undefined): void {
@@ -32,7 +28,7 @@ export class ChatCards {
     this.#cards.delete(cardId);
     this.#cards.set(cardId, sessionId);
     while (this.#cards.size > MOST_CHAT_CARDS) this.#cards.delete(this.#cards.keys().next().value!);
-    this.#onNoted?.();
+    this.onNoted?.(cardId);
   }
 
   sessionOf(cardId: string): string | undefined {

@@ -1,7 +1,7 @@
 {
   "name": "agenc-desktop",
   "productName": "AgenC",
-  "version": "0.1.31",
+  "version": "0.1.32",
   "description": "AI workspace for code and projects",
   "homepage": "https://agenc.ag",
   "license": "AGPL-3.0-only",
@@ -27,6 +27,7 @@
     "test:whisper-preview": "electron scripts/check-whisper-preview.cjs",
     "dev:market-preview": "vite --config vite.market-preview.config.ts",
     "test:market-preview": "electron scripts/check-market-preview.cjs",
+    "test:market-usdc": "electron scripts/check-market-usdc.cjs",
     "test:market-money": "electron scripts/check-market-money.cjs",
     "test:market-private": "electron scripts/check-market-private.cjs",
     "test:market-live": "electron scripts/check-market-live.cjs",
@@ -77,7 +78,7 @@
     "dist:mac": "node scripts/assert-release-source.mjs && npm run check:agent-room-pins && npm run release:preflight:mac && npm run private-core:fetch:mac && npm run whisper-engine:ensure && npm run job-room:prepare && electron-vite build && node scripts/build-update-artifacts.mjs --platform darwin",
     "dist:mac:arm64": "node scripts/assert-release-source.mjs && npm run check:agent-room-pins && npm run release:preflight:mac && node scripts/fetch-private-core-runtime.mjs --platform darwin --arch arm64 && npm run whisper-engine:ensure && npm run job-room:prepare && electron-vite build && node scripts/build-update-artifacts.mjs --platform darwin --arch arm64",
     "dist:mac:installer": "node scripts/assert-release-source.mjs && node scripts/build-macos-installer.mjs",
-    "check:agent-room-pins": "vitest run src/main/market/agentRoomImages.test.ts -t \"loads all fourteen seller manifests\""
+    "check:agent-room-pins": "vitest run src/main/market/agentRoomImages.test.ts -t \"loads all sixteen seller manifests\""
   },
   "devDependencies": {
     "@types/js-yaml": "^4.0.9",

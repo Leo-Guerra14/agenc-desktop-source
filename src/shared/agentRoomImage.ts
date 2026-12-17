@@ -9,6 +9,7 @@ export const imageGroups = {
   hermes: "acp",
   antigravity: "acp",
   pi: "pi",
+  dsh: "dsh",
 } as const;
 export type AgentImageId = keyof typeof imageGroups;
 export type ImageGroup = (typeof imageGroups)[AgentImageId];

@@ -6,7 +6,7 @@ const scripts = JSON.parse(readFileSync(new URL("../package.json", import.meta.u
 
 test("the catalog check runs the pin and manifest consistency test and cannot pass on zero tests", () => {
   assert.match(scripts["check:agent-room-pins"], /vitest run src\/main\/market\/agentRoomImages\.test\.ts/);
-  assert.match(scripts["check:agent-room-pins"], /loads all fourteen seller manifests/);
+  assert.match(scripts["check:agent-room-pins"], /loads all sixteen seller manifests/);
   assert.doesNotMatch(scripts["check:agent-room-pins"], /passWithNoTests/);
 });
 

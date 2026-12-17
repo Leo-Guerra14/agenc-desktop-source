@@ -1,6 +1,6 @@
 import { createMockGitPanel } from "./devMockGitPanel.js";
 import { createMockCheckpoints, noteMockTurn } from "./devMockCheckpoints.js";
-import { agentLabel, isRetiredAgent } from "../../shared/outsideAgents.js";
+import { agentLabel, isRetiredAgent, DSH_MARKET_CHAT, type ConnectAgentId } from "../../shared/outsideAgents.js";
 import { OLLAMA_CLOUD_MODELS } from "../../shared/ollamaCloudModels.js";
 import { runTabTitle } from "../../shared/runCommand.js";
 /**
@@ -474,7 +474,7 @@ const mockTurns = new Map<string, PromptRequest>();
 const mockTimers = new Map<string, number[]>();
 
 /** "Connect your agent" in the mock: Claude Code installed, Codex not. With ?outsideAgents=1 only. */
-type MockConnectId = "claude-code" | "codex" | "grok" | "antigravity" | "gemini" | "opencode" | "pi" | "hermes";
+type MockConnectId = ConnectAgentId;
 const mockConnected = new Map<MockConnectId, number | null>();
 const mockUndo = new Set<MockConnectId>();
 function mockConnectionsState() {
@@ -494,6 +494,7 @@ function mockConnectionsState() {
     agent("claude-code", "Claude Code", true), agent("codex", "Codex", false), agent("grok", "Grok Build", true),
     agent("antigravity", "Antigravity CLI", true), agent("gemini", "Gemini CLI", false), agent("opencode", "OpenCode", true, null, true),
     agent("pi", "Pi", true, "Pi 0.73.1 cannot use Market yet: update it to 0.99.0 or later."), agent("hermes", "Hermes Agent", false),
+    agent("dsh", "DeepSeek Harness", true, DSH_MARKET_CHAT),
   ].filter(entry => !isRetiredAgent(entry.id) || entry.connected) };
 }
 const mockCustomAgents: import("../../shared/outsideAgents.js").OutsideAgentView[] = [];
@@ -1296,6 +1297,7 @@ export function installDevMock(): void {
       ? { enabled: true, agents: [
         { id: "claude-code", label: "Claude Code", installed: true, version: "2.1.321 (Claude Code)" },
         { id: "codex", label: "Codex", installed: false, version: null },
+        { id: "dsh", label: "DeepSeek Harness", installed: true, version: "0.2.2-rc.5" },
         ...mockCustomAgents,
       ] }
       : { enabled: false, agents: [] }),

@@ -6,7 +6,7 @@
  * service on practice money; skipped without a built agenc-protocol checkout
  * (AGENC_PROTOCOL_DIR).
  */
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { connect, createServer, type Server, type Socket } from "node:net";
@@ -89,10 +89,16 @@ it.skipIf(!live)("returns the first job and debit when the client reconnects aft
   cleanup.push(() => rmSync(root, { recursive: true, force: true }));
   const socketPath = join(root, "wallet.sock");
   const unlock = join(root, "wallet.unlock.sock");
-  const child: ChildProcess = spawn(node!, [service, "serve", "--network", "sandbox", "--data-dir", root, "--socket", socketPath, "--unlock-socket", unlock],
-    { stdio: ["ignore", "ignore", "pipe"], env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR } });
-  cleanup.push(() => { child.kill("SIGTERM"); });
   const secret = randomBytes(32), token = randomBytes(32).toString("hex");
+  const env = { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR };
+  // Only a child with inherited stdin can provision the practice wallet.
+  // The background service can then reopen it through the unlock socket.
+  execFileSync(node!, [service, "provision", "--network", "sandbox", "--data-dir", root], {
+    env, input: JSON.stringify({ unlockSecret: secret.toString("base64") }) + "\n",
+  });
+  const child: ChildProcess = spawn(node!, [service, "serve", "--network", "sandbox", "--data-dir", root, "--socket", socketPath, "--unlock-socket", unlock],
+    { stdio: ["ignore", "ignore", "pipe"], env });
+  cleanup.push(() => { child.kill("SIGTERM"); });
   const options = { socketPath: unlock, unlockSecret: secret,
     startup: () => ({ ownerToken: token, unlockSecret: secret.toString("base64"), practiceLamports: "5000000000" }) };
   let opened = false;

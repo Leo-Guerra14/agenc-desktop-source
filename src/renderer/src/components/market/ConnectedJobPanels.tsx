@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { ComponentProps } from "react";
 import type { JobView, Money } from "../../../../vendor/agenc-wallet/types.js";
+import { USDC_MINT } from "../../../../vendor/agenc-wallet/format.js";
 import type {
   ChildHireMethods,
   ChildHireView,
@@ -50,13 +51,33 @@ export function starWords(n: number): string {
   return n === 0 ? "No rating" : n === 1 ? "1 star" : `${n} stars`;
 }
 
+/** Bind the approval to what the person entered, including the full outside address. */
+export function matchesTransferQuote(request: TransferRequest, quote: TransferTerms): boolean {
+  if (request.kind !== quote.kind || (request.kind === "withdraw" && request.to !== quote.recipient)) return false;
+  if (request.asset !== "USDC") {
+    return (quote.asset ?? "SOL") === "SOL" && quote.credit.mint == null &&
+      (request.amount === "all" || !("lamports" in request.amount) || request.amount.lamports === quote.credit.lamports);
+  }
+  if (quote.asset !== "USDC") return false;
+  if (!quote.feePayer || quote.feePayer !== (request.kind === "reclaim" ? quote.recipient : quote.payer)) return false;
+  const token = (amount: Money) => amount.mint === USDC_MINT && amount.decimals === 6 && amount.units === amount.lamports;
+  const native = (amount: Money) => amount.mint == null && /^\d+$/.test(amount.lamports) &&
+    (amount.units === undefined || amount.units === amount.lamports);
+  return token(quote.credit) && quote.credit.units === request.amount.units && token(quote.retained) &&
+    [quote.fee, quote.rent, quote.maximumDebit, quote.retainedSol].every(native) &&
+    BigInt(quote.maximumDebit.lamports) === BigInt(quote.fee.lamports) + BigInt(quote.rent.lamports);
+}
+
 export function TransferDecision({
   request,
+  renewAll,
   refresh,
   onDone,
   agentName,
 }: {
   request: TransferRequest;
+  /** The first request already has the full USDC balance. Read it again for each replacement quote. */
+  renewAll?: () => Promise<string | undefined>;
   refresh: () => void;
   /** The agent the money goes to or comes back from, by name. */
   agentName?: string;
@@ -65,10 +86,25 @@ export function TransferDecision({
 }) {
   const [quote, setQuote] = useState<TransferTerms>();
   const [receipt, setReceipt] = useState<PaymentOutcome>();
-  const action = useAction(refresh);
+  const reviewed = useRef(false);
+  const action = useAction(() => {});
   const now = useNow(5_000);
   const expired = quote !== undefined && receipt === undefined && now >= quote.expiresAt;
-  const newQuote = () => void action.run(async () => setQuote(await call("wallet.transferQuote", request)));
+  const newQuote = () => void action.run(async () => {
+    let current = request;
+    if (renewAll && request.asset === "USDC" && reviewed.current) {
+      const units = await renewAll();
+      if (units === undefined) return;
+      current = { ...request, amount: { units } };
+      setQuote(undefined);
+    }
+    reviewed.current = true;
+    const next = await call("wallet.transferQuote", current);
+    if (next.asset === "USDC" && !next.feePayer) throw new Error("This wallet service is out of date. Restart AgenC and try again.");
+    if (!matchesTransferQuote(current, next)) throw new Error("The quote does not match your transfer. Review it again.");
+    setQuote(next);
+    if (!renewAll) refresh();
+  });
   return (
     <div>
       {quote ? (
@@ -82,6 +118,7 @@ export function TransferDecision({
               const outcome = await call("wallet.confirmTransfer", { id });
               setReceipt(outcome);
               if (outcome.state === "confirmed") onDone?.();
+              refresh();
             })
           }
         />
@@ -89,11 +126,7 @@ export function TransferDecision({
         <button
           className="market-button"
           disabled={action.busy}
-          onClick={() =>
-            void action.run(async () =>
-              setQuote(await call("wallet.transferQuote", request)),
-            )
-          }
+          onClick={newQuote}
         >
           Review exact transfer
         </button>
@@ -116,6 +149,7 @@ export function TransferDecision({
                 id: receipt.id,
               });
               if (current) setReceipt(current);
+              refresh();
             })
           }
         >

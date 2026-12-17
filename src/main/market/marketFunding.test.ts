@@ -9,6 +9,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { USDC_MINT } from "../../vendor/agenc-wallet/format.js";
 import type { MarketCallResult } from "../../shared/market.js";
 import { MarketHost, earnQuoteParams } from "./marketHost.js";
 
@@ -61,6 +62,25 @@ describe("a funding quote and the person's yes to it", () => {
       { agentId: "agent_1", offer: { name: "x", summary: "y", price: { usdCents: 5, lamports: "5" } } },
     ]) {
       expect(earnQuoteParams(wrong), JSON.stringify(wrong)).toBeNull();
+    }
+  });
+
+  it("passes the exact USDC service price to earn.quote", async () => {
+    const { host: market, calls } = host(() => ({ ok: true, result: QUOTE }));
+    const price = { mint: USDC_MINT, decimals: 6, units: "1000001" };
+    const request = { agentId: "agent_1", offer: { name: "Ideas", summary: "Three ideas.", price } };
+    expect((await market.earnQuote(request)).ok).toBe(true);
+    expect(calls).toEqual([["earn.quote", request]]);
+  });
+
+  it("rejects mixed, unsupported and malformed token prices before the wallet is called", () => {
+    const price = { mint: USDC_MINT, decimals: 6, units: "1000001" };
+    for (const invalid of [
+      { ...price, lamports: "1" }, { ...price, usdCents: 2 }, { mint: USDC_MINT, lamports: "1" },
+      { ...price, decimals: 9 }, { ...price, mint: "another" },
+      ...[1, "0", "01", "-1", "1.5", "18446744073709551616"].map(units => ({ ...price, units })),
+    ]) {
+      expect(earnQuoteParams({ agentId: "agent_1", offer: { name: "Ideas", summary: "Three ideas.", price: invalid } })).toBeNull();
     }
   });
 

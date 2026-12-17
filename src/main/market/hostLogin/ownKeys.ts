@@ -1,4 +1,7 @@
-import { readFileSync, statSync } from "node:fs";
+import { CORE_SCHEMA, load } from "js-yaml";
+import { DSH_HARNESS, DSH_SIGN_IN } from "../../../shared/outsideAgents.js";
+import { dshHomePath } from "../../outsideAgents/confinement.js";
+import { closeSync, constants, fstatSync, openSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { refuseRealHomeInTests } from "./home.js";
@@ -8,6 +11,90 @@ import { HERMES_PROVIDERS } from "../../outsideAgents/hermesProviders.js";
 import { encodeHermesCredential, hermesJobProfile, hermesJobRefusal, HERMES_JOB_PROVIDERS } from "../jobRoom/acp/hermesJob.js";
 
 const KEY = /^[A-Za-z0-9._~-]{16,8192}$/;
+
+/** Read small, regular dsh documents only. No fallback on a damaged or unprotected store. */
+function dshDocument(file: string, privateFile = false): unknown {
+  let fd;
+  try {
+    fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+  try {
+    const info = fstatSync(fd);
+    if (!info.isFile() || info.size > 256 * 1024 ||
+        (privateFile && process.platform !== "win32" && ((info.mode & 0o077) || info.uid !== process.getuid?.())))
+      throw new Error("Unreadable dsh settings.");
+    return load(readFileSync(fd, "utf8"), {
+      schema: CORE_SCHEMA,
+      // In particular, a DeepSeek field cannot alias a different provider's secret.
+      listener(event, state) {
+        if (event === "close" && "anchor" in state && state.anchor != null) throw new Error("Ambiguous dsh settings.");
+      },
+    });
+  } finally { closeSync(fd); }
+}
+
+const mapping = (v: unknown): v is Record<string, unknown> =>
+  v !== null && typeof v === "object" && !Array.isArray(v);
+
+// Do not interpret profile plugins or evaluate Cordis expressions. A second route or key reference
+// cannot establish that this key is for the public DeepSeek API.
+function dshRouteSafe(value: unknown, seen = new Set<object>()): boolean {
+  if (!value || typeof value !== "object") return true;
+  if (seen.has(value)) return false;
+  seen.add(value);
+  return Object.entries(value).every(([name, field]) => {
+    if (/^(?:deepseek_)?base_?url$/i.test(name))
+      return typeof field === "string" && /^https:\/\/api\.deepseek\.com(?:\/(?:anthropic|v1))?\/?$/i.test(field);
+    if (/^api_?key_?env$/i.test(name)) return field === "DEEPSEEK_API_KEY";
+    if (name === "id" && field === "credentials") return false;
+    return dshRouteSafe(field, seen);
+  });
+}
+
+export const DSH_LOGIN_MISSING = DSH_SIGN_IN;
+export const DSH_LOGIN_BLOCKED = "Paid jobs need the default DeepSeek API address and key in dsh.";
+
+/** dsh-credentials-local: the managed reference wins over the inherited environment. Never read project files. */
+function dshOwn(env: Record<string, string | undefined>, home = homedir()) {
+  const dir = dshHomePath(home, env.DSH_HOME);
+  refuseRealHomeInTests(dir);
+  const blocked = { key: null, reason: DSH_LOGIN_BLOCKED };
+  if (MOVING_NAMES.dsh.some(name => env[name]?.trim())) return blocked;
+  try {
+    for (const name of ["cordis.patch.yml", "profiles/acp/cordis.patch.yml", "profiles/web/cordis.patch.yml", "settings.yaml"]) {
+      if (!dshRouteSafe(dshDocument(join(dir, name)))) return blocked;
+    }
+    const doc = dshDocument(join(dir, ".credentials.yaml"), true) ?? {};
+    if (!mapping(doc)) return blocked;
+    // The pinned CLI also accepts the pre-release flat string map. Desktop never migrates it.
+    const refs = doc.version === 1 ? doc.refs ?? {} : doc;
+    if (!mapping(refs) || (doc.version !== 1 && (Object.hasOwn(doc, "version") ||
+        !Object.keys(doc).every(k => /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(k) && typeof doc[k] === "string")))) return blocked;
+    if ([doc, refs].some(source => Object.keys(source).some(name => /^(?:deepseek_)?base_?url$/i.test(name)))) return blocked;
+    const value = Object.hasOwn(refs, "DEEPSEEK_API_KEY") ? refs.DEEPSEEK_API_KEY : env.DEEPSEEK_API_KEY;
+    return typeof value === "string" && KEY.test(value) ? { key: value, reason: null }
+      : { key: null, reason: DSH_LOGIN_MISSING };
+  } catch { return blocked; }
+}
+
+export function readDshKey(env: Record<string, string | undefined> = process.env, home = homedir()): string | null {
+  return dshOwn(env, home).key;
+}
+
+function dshReader(shell: SellerEnv): OwnKeyReader {
+  const read = (seen: ReturnType<SellerEnv["snapshot"]>) => seen.ready
+    ? dshOwn({ ...seen.env, DEEPSEEK_API_KEY: shell.dshKey?.() ?? seen.env.DEEPSEEK_API_KEY })
+    : { key: null, reason: "Desktop could not check the dsh login yet." };
+  return {
+    provider: "DeepSeek", label: DSH_HARNESS.label,
+    read: () => read(shell.snapshot()).key,
+    readAsync: async () => read(await shell.ensure()).key,
+    unavailable: () => read(shell.snapshot()).reason,
+  };
+}
 
 /**
  * Grok Build: `[model.grok-build] api_key = "..."` in `<GROK_HOME or ~/.grok>/config.toml`, the documented
@@ -257,7 +344,7 @@ function hermesReader(shell: SellerEnv): OwnKeyReader {
 
 /** Agents that keep an API key of their own on this computer, and the provider that key is for. */
 export type OwnKeyReader = { readonly provider: string; readonly label: string; read(): string | null;
-  /** Hermes only: why paid jobs cannot use the provider and model the person's agent uses (no known price), else null. */
+  /** Why paid jobs cannot use the provider and model the person's agent uses (no known price), else null. */
   unavailable?(): string | null;
   /** Hermes only: the words for the key the paste field asks for ("your DeepSeek API key"). */
   keyLabel?(): string;
@@ -265,7 +352,7 @@ export type OwnKeyReader = { readonly provider: string; readonly label: string; 
   wrap?(key: string): string | null;
   /** Waits for a pending read of the seller's shell (within its limit) and retries a failed one when due, then reads: the job path. */
   readAsync(): Promise<string | null> };
-export type OwnKeyId = "grok" | "hermes" | "opencode" | "opencode-go" | "pi-openai" | "pi-anthropic" | "pi-opencode" | "pi-opencode-go";
+export type OwnKeyId = "dsh" | "grok" | "hermes" | "opencode" | "opencode-go" | "pi-openai" | "pi-anthropic" | "pi-opencode" | "pi-opencode-go";
 /**
  * The readers see the seller's login-shell variables (Desktop's own win), once that read succeeded. Until then, and when it
  * failed, no agent whose key is in its own file has an own key. A variable that moves where the key goes means no own key.
@@ -288,6 +375,7 @@ export const ownKeyReaders = (shell: SellerEnv = sellerShellEnv): Partial<Record
     "pi-opencode-go": { provider: "OpenCode Go", label: "Pi", ...pi("opencode-go", MOVING_NAMES["pi-opencode"]) },
     grok: { provider: "xAI", label: "Grok Build", ...guarded(MOVING_NAMES.grok, env => readGrokKey(env)) },
     hermes: hermesReader(shell),
+    dsh: dshReader(shell),
     opencode: { provider: "OpenCode Zen", label: "OpenCode", ...oc("opencode") },
     "opencode-go": { provider: "OpenCode Go", label: "OpenCode", ...oc("opencode-go") },
   };

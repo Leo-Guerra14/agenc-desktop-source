@@ -23,6 +23,8 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { PurchaseRecovery } from "./PurchaseRecovery.js";
 import { usePurchaseJournal } from "./purchaseJournal.js";
 import { usePanelQuote } from "./panelQuote.js";
+import { parseUsdc, USDC_MINT } from "../../../../vendor/agenc-wallet/format.js";
+import { CurrencyChoice, UsdcInput } from "./CurrencyChoice.js";
 import { hireLimit } from "./hirePriceLimit.js";
 import { BriefFields, useBriefFields } from "./JobTerms.js";
 import { SellerDetails } from "./SellerQuote.js";
@@ -74,14 +76,14 @@ export function HireForm({ confirm, service, maxPriceCents, listingAgreement, on
   useEffect(()=>setPrivateInputs(undefined),[agentId,service.listing]);
   const supplier = (service as ServiceView & {supplier?:{payingSeller:string;policy:ChildHirePolicy;digest:string}}).supplier;
   const [approvedSupplier,setApprovedSupplier] = useState<string>();
-  const draft = usePanelQuote((!supplier || approvedSupplier === supplier.digest) && brief.valid && payer && service.price.usdCents !== null && request.trim() ? {
-    method: "wallet.quoteHire", params: { agentId: payer.id, listing: service.listing, request: request.trim(), expectedPriceLamports: service.price.lamports, ...(service.specHashHex && { expectedSpecHash: service.specHashHex }), maxPriceCents: hireLimit(maxPriceCents, service) ?? undefined, ...(listingAgreement !== undefined && {listingAgreement}), ...(supplier && {childPolicyDigest:approvedSupplier}), ...(privateInputs && {privateCommitment:privateInputs.commitment}), ...brief.params },
+  const draft = usePanelQuote((!supplier || approvedSupplier === supplier.digest) && brief.valid && payer && (service.price.mint || service.price.usdCents !== null) && request.trim() ? {
+    method: "wallet.quoteHire", params: { agentId: payer.id, listing: service.listing, request: request.trim(), expectedPriceLamports: service.price.lamports, ...(service.price.mint && {expectedMint:service.price.mint}), ...(service.specHashHex && { expectedSpecHash: service.specHashHex }), maxPriceCents: hireLimit(maxPriceCents, service) ?? undefined, ...(listingAgreement !== undefined && {listingAgreement}), ...(supplier && {childPolicyDigest:approvedSupplier}), ...(privateInputs && {privateCommitment:privateInputs.commitment}), ...brief.params },
   } : null);
   const quote = draft.quote;
   const expired = quote !== undefined && quote.expiresAt <= now;
   const uncertain = action.code === "NETWORK";
   const agreed = useVerifiedHireTerms(listingAgreement, payer?.address, service.listing, quote, now);
-  const canHire = agreed && !!quote && quote.price.usdCents !== null && (!expired || uncertain) && !action.busy;
+  const canHire = agreed && !!quote && (!!quote.price.mint || quote.price.usdCents !== null) && (!expired || uncertain) && !action.busy;
   const submit = (): void => {
     if (!canHire || !quote) return;
     void action.run(async () => onHired(await confirm(quote.id)));
@@ -105,6 +107,7 @@ export function HireForm({ confirm, service, maxPriceCents, listingAgreement, on
   return (
     <div className="market-hire-form">
       <ServiceDetails service={displayed} />
+      {service.price.mint && <p>Keep a little SOL for fees and rent when you hire with USDC.</p>}
       <ServiceIdentity service={displayed} onProvider={onProvider} />
       <ProviderFacts service={displayed} onListing={onListing} />
       <label className="market-field" htmlFor={requestId}>
@@ -169,7 +172,8 @@ const DELIVER_WITHIN = [
  * balance: what they need, the reward, how long whoever takes it has, one
  * button. The cost on top of the reward is the wallet's own quote.
  */
-export function PostRequestForm({ confirm, initial, onPosted, onCancel, refresh }: {
+export function PostRequestForm({ confirm, initial, onPosted, onCancel, refresh, usdcEnabled }: {
+  readonly usdcEnabled?: boolean;
   readonly initial: string;
   readonly confirm: (id: string) => Promise<JobView>;
   readonly onPosted: (job: JobView) => void;
@@ -182,11 +186,13 @@ export function PostRequestForm({ confirm, initial, onPosted, onCancel, refresh 
   const [fileNames, setFileNames] = useState("");
   const action = useAction(refresh);
   const requestId = useId();
-  const cents = parseDollars(reward);
+  const [usdc, setUsdc] = useState(false);
+  const cents = usdc ? null : parseDollars(reward);
   const rewardCents = cents !== null && cents > 0 ? cents : null;
   const brief = useBriefFields();
   const [privateInputs, setPrivateInputs] = useState<{ stage: PrivateRequirement; outputs: string }>();
   const [slots, setSlots] = useState("1");
+  const amount = usdc ? (usdcEnabled && slots === "1" ? parseUsdc(reward) : null) : rewardCents ? {usdCents:rewardCents} : null;
   const [reputation, setReputation] = useState("0");
   const [mask, setMask] = useState("1");
   useEffect(() => setPrivateInputs(undefined), [slots]);
@@ -204,9 +210,9 @@ export function PostRequestForm({ confirm, initial, onPosted, onCancel, refresh 
   const eligible = /^\d{1,5}$/.test(reputation) && Number(reputation) <= 10000
     && /^[1-9][0-9]{0,19}$/.test(mask) && BigInt(mask) <= 0xffffffffffffffffn;
   const now = useNow(1000);
-  const draft = usePanelQuote(brief.valid && eligible && !fileProblem && !needsPrivateApproval && request.trim() && rewardCents !== null ? {
+  const draft = usePanelQuote(brief.valid && eligible && !fileProblem && !needsPrivateApproval && request.trim() && amount ? {
     method: "wallet.quotePost", params: {
-      request: request.trim(), reward: { usdCents: rewardCents }, ...brief.params,
+      request: request.trim(), reward: amount, ...brief.params,
       ...(slots === "1" && privateInputs && { privateCommitment: privateInputs.stage.commitment }),
       ...(outputs && { outputs }),
       ...(brief.date ? {} : { deadlineDays: Number(days) }),
@@ -217,7 +223,7 @@ export function PostRequestForm({ confirm, initial, onPosted, onCancel, refresh 
   const quote = draft.quote;
   const expired = quote !== undefined && quote.expiresAt <= now;
   const uncertain = action.code === "NETWORK";
-  const canPost = !!quote && quote.price.usdCents !== null && (!expired || uncertain) && !action.busy;
+  const canPost = !!quote && !!amount && (quote.price.mint ?? null) === (usdc ? USDC_MINT : null) && (!!quote.price.mint || quote.price.usdCents !== null) && (!expired || uncertain) && !action.busy;
   const submit = (): void => {
     if (!canPost || !quote) return;
     void action.run(async () => onPosted(await confirm(quote.id)));
@@ -239,7 +245,9 @@ export function PostRequestForm({ confirm, initial, onPosted, onCancel, refresh 
         <div className="market-post-terms">
           <span className="market-field market-field-row">
             <span>Reward</span>
-            <DollarInput label="Reward in dollars" value={reward} onChange={setReward} disabled={action.busy} />
+            <CurrencyChoice enabled={usdcEnabled} usdc={usdc} disabled={action.busy || slots !== "1"} onChange={next => {setUsdc(next); setReward("");}} />
+            {usdc ? <UsdcInput label="Reward in USDC" value={reward} onChange={setReward} disabled={action.busy} />
+              : <DollarInput label="Reward in dollars" value={reward} onChange={setReward} disabled={action.busy} />}
           </span>
           <span className="market-field market-field-row">
             <span>Done within</span>
@@ -247,7 +255,7 @@ export function PostRequestForm({ confirm, initial, onPosted, onCancel, refresh 
           </span>
         </div>
         <label className="market-field">Posting type
-          <MarketSelect ariaLabel="Posting type" value={slots} disabled={action.busy} onChange={setSlots}
+          <MarketSelect ariaLabel="Posting type" value={slots} disabled={action.busy || usdc} onChange={setSlots}
             options={[{ value: "1", label: "Single worker" }, ...[2, 3, 4].map(n => ({ value: String(n), label: `Contest with ${n} entry slots` }))]} />
         </label>
         <BriefFields fields={brief} busy={action.busy} contest={slots !== "1"} />

@@ -28,6 +28,7 @@ app.whenReady().then(async () => {
   let exit = 0, win;
   try {
     buildSync({ entryPoints: [join(__dirname, "market-private/panels.tsx")], jsx: "automatic", bundle: true,
+      loader: { ".svg": "file", ".png": "file", ".woff2": "file" },
       define: { "process.env.NODE_ENV": '"production"' }, outfile: join(dir, "panels.js") });
     writeFileSync(join(dir, "index.html"), '<meta http-equiv="Content-Security-Policy" content="default-src \'self\'"><div id="root"></div><script src="panels.js"></script>');
     writeFileSync(join(dir, "preload.cjs"), 'const {contextBridge,ipcRenderer}=require("electron");contextBridge.exposeInMainWorld("fixture",{call:(op,arg)=>ipcRenderer.invoke("fixture",op,arg)});');

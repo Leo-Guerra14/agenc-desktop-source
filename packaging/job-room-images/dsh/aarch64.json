@@ -1,0 +1,16 @@
+{
+  "agent": "dsh",
+  "name": "DeepSeek Harness",
+  "image": "dsh",
+  "arch": "aarch64",
+  "tag": "agent-rooms-v3",
+  "url": "https://github.com/tetsuo-ai/agenc-desktop-releases/releases/download/agent-rooms-v3/job-room-dsh-aarch64.delta",
+  "bytes": 144957440,
+  "sha256": "567895b78eab0f7adfe46f8275b56ca418e0a496f4d4928cc9f13bcfd4ec8626",
+  "baseSha256": "f0e7ddc4f33cd9b1608a869229932d176ce84744a1dde1cad2b43768a9aa5eea",
+  "rootSha256": "1e4e6db0c543f84898bbd4b8b823fa48e4b44a4db7e473c4581964b0e9dd38d4",
+  "shared": {
+    "offset": 4096,
+    "bytes": 311427072
+  }
+}

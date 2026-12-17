@@ -5,12 +5,12 @@ import { expect, it } from "vitest";
 import { closeJobRoom, loadRoomAssets, openJobRoom, readyRoomHost, runInRoom } from "./room.js";
 import { agentPins } from "./connected/images.js";
 import { codexPins } from "./connected/images.js";
-import { acpPins } from "./acp/images.js";
+import { acpPins, dshPins } from "./acp/images.js";
 import { piPins } from "./pi/images.js";
 
-// AGENC_BOOT_DIRS lists "claude-code=<dir>,codex=<dir>,acp=<dir>,pi=<dir>": pinned arm64 images to boot in vfkit.
+// AGENC_BOOT_DIRS lists "claude-code=<dir>,codex=<dir>,acp=<dir>,pi=<dir>,dsh=<dir>": pinned arm64 images to boot in vfkit.
 const list = process.env.AGENC_BOOT_DIRS;
-const pins = { "claude-code": agentPins, codex: codexPins, acp: acpPins, pi: piPins } as const;
+const pins = { "claude-code": agentPins, codex: codexPins, acp: acpPins, pi: piPins, dsh: dshPins } as const;
 const arch = process.arch === "arm64" ? "aarch64" : "x86_64";
 it.skipIf(!list)(
   "boots each pinned room and runs a no-op command",

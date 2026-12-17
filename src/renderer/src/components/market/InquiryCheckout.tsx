@@ -38,7 +38,7 @@ export function InquiryCheckout({ agreement, service, buyer, maxPriceCents, conf
   // Never below the listing's exact price: a shown price is rounded (0.1.19 D3).
   const ceiling = hireLimit(maxPriceCents, service);
   const params = { agentId: buyer.id, listing: service.listing, request: request.trim(), listingAgreement: agreement,
-    expectedPriceLamports: service.price.lamports, expectedSpecHash: service.specHashHex, maxPriceCents: ceiling ?? undefined };
+    expectedPriceLamports: service.price.lamports, ...(service.price.mint && {expectedMint:service.price.mint}), expectedSpecHash: service.specHashHex, maxPriceCents: ceiling ?? undefined };
   const draft = usePanelQuote(request.trim() && ceiling != null ? { method: "wallet.quoteHire", params } : null);
   const terms = agreement.selected.map(i => agreement.reply.message.terms[i]);
   // An older wallet could ignore an unfamiliar attachment. Require the authenticated agreement digest in the card.

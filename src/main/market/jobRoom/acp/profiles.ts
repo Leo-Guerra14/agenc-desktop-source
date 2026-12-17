@@ -1,3 +1,4 @@
+import { dshJob } from "./dshJob.js";
 import { CALL_TOKEN_CEILING, googleInputCap, googleCallTokens, googleLimits } from "./googleLimits.js";
 import { isPiRoomAgent } from "../../../../shared/piRoomAgents.js";
 import { piFirstCallPrices, piProfiles } from "../pi/profiles.js";
@@ -39,6 +40,7 @@ export const acpProfiles = {
   },
   opencode: { ...kimi, url: "https://opencode.ai/inference/openai/v1/chat/completions" },
   "opencode-go": { ...kimi, url: "https://opencode.ai/inference/go/openai/v1/chat/completions" },
+  dsh: dshJob,
   hermes: {
     model: "qwen/qwen3-32b",
     context: 131072,

@@ -25,7 +25,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { OutsideAgentId } from "../../shared/outsideAgents.js";
 import { isRecord, type AgentProcess } from "./chat/engine.js";
-import { bubblewrapCommand, confinementAvailable, outsideAgentEnv, seatbeltCommand, type ConfinementPlan } from "./confinement.js";
+import { bubblewrapCommand, confinementAvailable, dshHomePath, outsideAgentEnv, seatbeltCommand, type ConfinementPlan } from "./confinement.js";
 import type { OutsideAgentLauncherDeps } from "./launcher.js";
 import { runPiped } from "./ownSession.js";
 
@@ -91,7 +91,8 @@ export async function readSignInState(deps: CheckDeps, harness: CheckedAgent): P
   const timeoutMs = deps.timeoutMs ?? SIGN_IN_TIMEOUT_MS;
   const dir = await mkdtemp(join(deps.tmpRoot, "agenc-signin-"));
   try {
-    const plan: ConfinementPlan = { harness, home: deps.home, cwd: dir, configDir: dir, controlSocketDir: dir,
+    const baseEnv = deps.baseEnv();
+    const plan: ConfinementPlan = { harness, home: deps.home, dshHome: dshHomePath(deps.home, baseEnv.DSH_HOME), cwd: dir, configDir: dir, controlSocketDir: dir,
       walletSocketDir: deps.walletSocketDir, userDataPath: deps.userDataPath, uid: deps.uid ?? process.getuid?.() ?? 0,
       ...(deps.extraDenied ? { extraDenied: deps.extraDenied } : {}) };
     // Codex: the update check is a network call the answer does not need (the chat's launch turns it off the same way),
@@ -101,7 +102,7 @@ export async function readSignInState(deps: CheckDeps, harness: CheckedAgent): P
     const confined = platform === "darwin" ? seatbeltCommand(plan, { file: cli.path, args }, join(dir, "agenc-outside-agent.sb"))
       : bubblewrapCommand(plan, { file: cli.path, args }, { bwrap: wall.tool });
     for (const file of confined.files) await writeFile(join(dir, file.name), file.content, { mode: 0o600 });
-    const env = { ...outsideAgentEnv(deps.baseEnv(), harness), ...(SIGN_IN_CHECK_ENV[harness] ?? {}) };
+    const env = { ...outsideAgentEnv(baseEnv, harness), ...(SIGN_IN_CHECK_ENV[harness] ?? {}) };
     if (harness === "claude-code") {
       const run = await (deps.execute ?? execute)(confined.file, confined.args, { cwd: dir, env, timeoutMs });
       return run.finished ? claudeAuthState(run.stdout) : "unknown";

@@ -4,7 +4,8 @@
  * github.com/openai/codex at rust-v0.167.1), Grok Build 1.0.89 (docs.x.ai/build/settings/reference and the guide it
  * installs in ~/.grok), OpenCode 2.3.2 (opencode.ai/docs, and models.dev's provider list, which it reads keys from),
  * Hermes Agent 0.23.2 (its environment-variables reference), Pi 1.5.2 (its environment-variables and providers docs),
- * Antigravity CLI 1.4.12 (antigravity.google/docs and its binary), and Core's own provider variables. Regenerate it
+ * Antigravity CLI 1.4.12 (antigravity.google/docs and its binary), and Core's own provider variables.
+ * Added dsh 0.2.2-rc.5, 0.3.0-rc.1 and 0.3.0-rc.2 (dsh-base and the provider guide) on 2026-12-15. Regenerate it
  * from those sources when a CLI changes (scripts/outside-agent-env); never add a guessed name by hand.
  */
 
@@ -142,6 +143,7 @@ export const AGENT_PREFIXES: Readonly<Record<string, readonly string[]>> = Objec
   "grok": list("GROK_ GROVE_"),
   "opencode": list("OPENCODE_"),
   "hermes": list("HERMES_"),
+  "dsh": list("DSH_"),
   "pi": list("PI_"),
   "antigravity": list("AGY_ ANTIGRAVITY_"),
   "gemini": list("GEMINI_CLI_"),
@@ -429,6 +431,9 @@ export const AGENT_OWN_VARIABLES: Readonly<Record<string, readonly string[]>> = 
     OPENROUTER_API_KEY OPENROUTER_BASE_URL PARALLEL_API_KEY PERPLEXITY_API_KEY RAMP_ROUTER_API_KEY ROUTER_API_KEY
     STEPFUN_API_KEY TAVILY_API_KEY TOKENHUB_API_KEY TOKENPLAN_API_KEY UPSTAGE_API_KEY VERTEX_CREDENTIALS_PATH
     VOICE_TOOLS_OPENAI_KEY XAI_API_KEY XAI_BASE_URL XIAOMI_API_KEY ZAI_API_KEY Z_AI_API_KEY
+  `),
+  "dsh": list(`
+    DEEPSEEK_API_KEY DSH_HOME DSH_TELEMETRY_DISABLED
   `),
   "pi": list(`
     AI_GATEWAY_API_KEY ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_FEDERATION_RULE_ID

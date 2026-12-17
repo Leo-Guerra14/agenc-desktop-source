@@ -1,11 +1,12 @@
 import { useState } from "react";
+import { DSH_SIGN_IN } from "../../../shared/outsideAgents.js";
 import { settingAttrs, settingRows } from "../settingsSearch.js";
 import { timelineEnabled } from "../timeline.js";
 import { invalidateAgentList, useOutsideAgents } from "./AgentPicker.js";
 
 /** Settings > General > ACP agents, for the settings search (settingsSearch.ts). */
 export const ACP_AGENT_ROWS = settingRows("general", {
-  acpAgents: { name: "ACP agents", desc: "Add an agent by its name and the command that starts it.", also: ["agent client protocol", "custom agent", "outside agents"] },
+  acpAgents: { name: "ACP agents", desc: "Add an agent by its name and the command that starts it.", also: ["agent client protocol", "custom agent", "outside agents", "DeepSeek Harness", "dsh"] },
 });
 
 export function CustomAgentSettings() {
@@ -15,9 +16,18 @@ export function CustomAgentSettings() {
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   if (!state?.enabled) return null;
+  const dsh = state.agents.find(agent => agent.id === "dsh");
   return <>
     <div className="settings-group-label">{ACP_AGENT_ROWS.acpAgents.name}</div>
     <div className="settings-group" {...settingAttrs(ACP_AGENT_ROWS.acpAgents)}>
+      {dsh && <div className="setting-row">
+        <div>
+          <div className="setting-title">{dsh.label}</div>
+          <div className="setting-desc">{dsh.installed
+            ? "Choose it from the Agent menu in a chat. It uses your dsh login."
+            : "Install @deepseek-ai/dsh with Node 24.22.3 (24.x) or 26.13.1 and up. " + DSH_SIGN_IN}</div>
+        </div>
+      </div>}
       {state.agents.filter(agent => agent.id.startsWith("acp:")).map(agent =>
         <div className="setting-row" key={agent.id}><span className="setting-title">{agent.label}</span></div>)}
       <form className="custom-agent-form setting-cwd setting-control" onSubmit={event => {

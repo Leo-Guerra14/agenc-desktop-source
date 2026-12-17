@@ -316,9 +316,9 @@ describe("Grok Build and Antigravity CLI: Ask, and Bypass through what each docu
     await host.dispose();
   });
 
-  it("OpenCode and Pi: Ask, Edits and Full access, kept with the chat; no Plan", async () => {
+  it("OpenCode, Pi and DeepSeek Harness: Ask, Edits and Full access, kept with the chat; no Plan", async () => {
     const own = new OutsideChatHost({ timeline: true, storePath: null, push: () => {}, engine: () => new PiEngine({ spawn: async () => new FakeProcess() }) });
-    for (const harness of ["opencode", "pi"] as const) {
+    for (const harness of ["opencode", "pi", "dsh"] as const) {
       expect(outsidePermissionChoices(harness)).toEqual(["default", "acceptEdits", "bypassPermissions"]);
       const { sessionId, permissionMode } = own.create({ harness, cwd: "/work/project", permissionMode: "bypassPermissions" });
       expect(permissionMode).toBe("bypassPermissions");
@@ -446,10 +446,10 @@ describe("the + rows each agent gets", () => {
     const modes = await recordedModes();
     // Where Desktop has no permission choice, a set of the agent's own modes is the composer's control, not the "+"'s.
     expect(Object.fromEntries(Object.entries(modes).map(([harness, answer]) =>
-      [harness, agentAddRows({ files: harness !== "pi", modes: answer, setInComposer: outsidePermissionChoices(harness as OutsideAgentId) === null })
+      [harness, agentAddRows({ files: harness !== "pi" && harness !== "dsh", modes: answer, setInComposer: outsidePermissionChoices(harness as OutsideAgentId) === null })
         .map(row => row.label)])))
       .toEqual({ "claude-code": ["Files and pictures", "Plan mode"], codex: ["Files and pictures", "Plan"], opencode: ["Files and pictures", "Build", "Plan"], pi: [],
-        grok: ["Files and pictures"], antigravity: ["Files and pictures"], hermes: ["Files and pictures"] });
+        grok: ["Files and pictures"], antigravity: ["Files and pictures"], hermes: ["Files and pictures"], dsh: [] });
     // Their sets, as the control lists them.
     expect(modes.hermes).toEqual({ modes: [{ id: "ask", label: "Default" }, { id: "workspace_session", label: "Accept Edits" }, { id: "session", label: "Don't Ask" }],
       current: "ask", toggles: false });

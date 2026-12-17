@@ -1,9 +1,11 @@
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import * as processRunner from "../src/main/outsideAgents/ownSession.js";
 import { AcpEngine } from "../src/main/outsideAgents/chat/acpEngine.js";
 import { OutsideChatHost } from "../src/main/outsideAgents/chat/chatHost.js";
 import { ClaudeEngine, resultUsage } from "../src/main/outsideAgents/chat/claudeEngine.js";
@@ -181,7 +183,33 @@ describe("what the agents reported", () => {
     expect(antigravityWindows({ status: "SUCCESS", response: "25% used" })).toEqual([]);
   });
 
-  it.skipIf(process.platform !== "linux" || !existsSync("/usr/bin/bwrap"))("reads Hermes through the confined account command", async () => {
+  const hasBwrap = process.platform === "linux" && existsSync("/usr/bin/bwrap");
+  it.skipIf(!hasBwrap)("passes only the Hermes usage command to Bubblewrap and decodes its response", async () => {
+    const home = mkdtempSync(join(tmpdir(), "agenc-usage-command-"));
+    const bin = join(home, ".hermes", "hermes");
+    const run = vi.spyOn(processRunner, "runPiped").mockResolvedValue({
+      code: 0, timedOut: false, overflow: false,
+      stdout: JSON.stringify({ provider: "anthropic", windows: [{ label: "Weekly", used_percent: 27 }] }),
+    });
+    try {
+      const windows = await readCliPlanWindows({
+        tmpRoot: home, home, walletSocketDir: join(home, "wallet"), userDataPath: join(home, "desktop"),
+        baseEnv: () => ({ HOME: home, PATH: "/bin" }),
+        detect: async id => ({ id, path: bin, installed: true, label: "Hermes", version: null }),
+      }, "hermes");
+      expect(run).toHaveBeenCalledOnce();
+      const [file, args] = run.mock.calls[0]!;
+      expect(file).toBe("/usr/bin/bwrap");
+      expect(args).toContain("--unshare-pid");
+      expect(args.slice(-3)).toEqual([bin, "usage", "--json"]);
+      expect(windows).toEqual([{ id: "anthropic/0", label: "anthropic · Weekly", usedPercent: 27 }]);
+    } finally { run.mockRestore(); rmSync(home, { recursive: true, force: true }); }
+  });
+
+  // Like launcher.test.ts, check that the host lets Bubblewrap create a namespace.
+  const canBwrap = hasBwrap &&
+    spawnSync("/usr/bin/bwrap", ["--unshare-pid", "--ro-bind", "/", "/", "--proc", "/proc", "--", "/bin/true"]).status === 0;
+  it.skipIf(!canBwrap)("reads Hermes through the confined account command", async () => {
     const home = mkdtempSync(join(tmpdir(), "agenc-test-hermes-"));
     try {
       const bin = join(home, ".hermes", "hermes");

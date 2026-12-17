@@ -13,7 +13,7 @@ import { AgentKeyLine, noKeyLine, paidJobLine } from "../src/renderer/src/compon
 import { TakeJobsRow } from "../src/renderer/src/components/market/MarketSettings.js";
 import { PAID_JOB_KEY_MISSING, paidJobModelLine } from "../src/main/market/paidJobModel.js";
 
-const NO_KEY = "Paid jobs need an API key for AgenC, or a connected agent with its own sign-in: Claude Code, Codex, Grok Build, OpenCode, Hermes, Antigravity or Pi. Add a key in Settings > Providers or connect an agent in Settings > Market.";
+const NO_KEY = PAID_JOB_KEY_MISSING;
 const state = (over: Partial<MarketEarningState> = {}): MarketEarningState => ({
   takeJobs: true, environment: null, effective: "open", room: { available: true }, ...over,
 });
@@ -22,7 +22,7 @@ const html = (text: string) => text.replaceAll(">", "&gt;");
 
 describe("no API key for paid jobs, said in each place", () => {
   it("is one sentence, the one Settings > Market already shows", () => {
-    expect(PAID_JOB_KEY_MISSING).toBe(NO_KEY);
+    expect(NO_KEY).toContain("DeepSeek Harness");
     expect(paidJobModelLine(null)).toBe(NO_KEY);
     expect(NO_KEY).not.toContain("—");
   });

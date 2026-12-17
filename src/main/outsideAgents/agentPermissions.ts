@@ -1,5 +1,5 @@
 /**
- * The chat's permission choice for the two agents that take it outside their ACP or RPC protocol.
+ * The chat's permission choice for agents that take it outside their ACP or RPC protocol.
  *
  *   OpenCode: its own permission settings (opencode.ai/docs/permissions: edit, bash, webfetch, each "ask", "allow" or
  *   "deny"), handed to this process only through its environment, in the two places its versions read: OpenCode 1.19.6
@@ -23,6 +23,23 @@
 
 import type { PermissionMode } from "../../shared/types.js";
 import { parseJsonc } from "./connect/configFileEdit.js";
+
+/**
+ * dsh acp has no permission flag or session mode. Its launcher's --patch applies after the user's profile.
+ * The permission entry replaces the whole config, so keep the shipped table (dsh-base/cordis.patch.yml,
+ * 0.2.2-rc.5, 0.3.0-rc.1 and 0.3.0-rc.2) and pin defaultPreset for this run. permissionMode and approvalPolicy flags
+ * belong to the headless app only. Ask has no exact match: read-only blocks writes until an approved
+ * escalation. Plan has no ACP equivalent, so leave it off the menu and fall back to the same safer preset.
+ */
+export function dshPermissionPatch(mode: PermissionMode = "default"): string {
+  const defaultPreset = mode === "bypassPermissions" ? "danger-full-access"
+    : mode === "acceptEdits" ? "workspace-write" : "read-only";
+  return JSON.stringify([{ id: "permission", config: { defaultPreset, presets: {
+    "read-only": { sandbox: "read-only", approval: "ask" },
+    "workspace-write": { sandbox: "workspace-write", approval: "ask" },
+    "danger-full-access": { sandbox: "danger-full-access", approval: "never" },
+  } } }]);
+}
 
 /** OpenCode's permission settings for each of Desktop's choices. */
 export function opencodePermission(mode: PermissionMode): Record<string, "ask" | "allow" | "deny"> {

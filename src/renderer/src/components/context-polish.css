@@ -114,6 +114,11 @@ html .dialog.tcore.context-polished.docked { width: 100%; height: 100%; padding:
 .tcore.context-polished .tcore-model-usage summary { padding: 6px 0; }
 .tcore.context-polished .tcore-model-usage-row { gap: 8px; }
 .tcore.context-polished .tcore-model-usage-row small { font-size: 11px; }
+.tcore-deepseek-rates { width: 100%; margin-top: 8px; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.tcore-deepseek-rates :is(th, td) { padding: 4px 0; text-align: right; }
+.tcore-deepseek-rates th:first-child { text-align: left; }
+.tcore-deepseek-rates thead th { color: var(--context-muted); font-weight: 500; border-bottom: 1px solid var(--context-border); }
+.tcore-deepseek-rates tbody th { font-weight: 400; }
 .tcore.context-polished .tcore-cache { padding-top: 10px; min-height: 36px; font-size: 12px; }
 .tcore.context-polished .tcore-cache strong { font: 500 12px var(--sans, system-ui); font-variant-numeric: tabular-nums; }
 .tcore.context-polished .tcore-foot { margin-top: 12px; padding-top: 12px; }

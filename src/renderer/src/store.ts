@@ -464,7 +464,7 @@ export function rendererReducer(state: RendererState, action: Action): RendererS
       const hydrated = context?.turnId === lastId && context !== undefined
         ? { ...next, liveContext: { ...next.liveContext, [action.sessionId]: context } } : next;
       return updateUsage(hydrated, action.sessionId, hydrateSessionUsage(
-        state.usageAccounting[action.sessionId] ?? createSessionUsage(), action.snapshot,
+        state.usageAccounting[action.sessionId] ?? createSessionUsage(), action.snapshot, marks,
       ));
     }
     case "hydrateFailed":

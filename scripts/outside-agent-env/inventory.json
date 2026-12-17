@@ -2,6 +2,16 @@
  "generated": "2026-11-19",
  "rule": "names only; no values read",
  "clis": {
+  "dsh": {
+   "version": "0.2.2-rc.5, 0.3.0-rc.1 and 0.3.0-rc.2",
+   "A_credentials": {
+    "DEEPSEEK_API_KEY": "@deepseek-ai/dsh-base/cordis.patch.yml, llm-deepseek-api-key"
+   },
+   "B_config": {
+    "DSH_HOME": "@deepseek-ai/dsh/docs/user/guide/providers.md",
+    "DSH_TELEMETRY_DISABLED": "@deepseek-ai/dsh-base/cordis.patch.yml"
+   }
+  },
   "claude": {
    "version": "2.1.327",
    "A_credentials": {

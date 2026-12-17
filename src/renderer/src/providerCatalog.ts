@@ -300,7 +300,7 @@ export const PROVIDER_CATALOG: readonly ProviderMeta[] = [
     envVar: "DEEPSEEK_API_KEY",
     listModelsUrl: "https://api.deepseek.com/v1",
     name: "DeepSeek",
-    blurb: "DeepSeek chat and reasoner models.",
+    blurb: "V4.1 Flash-1214 with image input and V4 Pro for text.",
     kind: "cloud",
   },
   {

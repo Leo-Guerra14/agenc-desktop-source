@@ -305,7 +305,8 @@ function reduceTurnEvent(
           output: (calls?.output ?? 0) + (event.completionTokens ?? Math.max(0, event.totalTokens - event.promptTokens)),
           cached: (calls?.cached ?? 0) + (event.cachedInputTokens ?? 0),
           reasoning: (calls?.reasoning ?? 0) + (event.reasoningOutputTokens ?? 0),
-          ...(event.provider !== undefined ? { provider: event.provider } : calls?.provider !== undefined ? { provider: calls.provider } : {}),
+          ...(calls && calls.provider !== event.provider ? { provider: "mixed" }
+            : event.provider !== undefined ? { provider: event.provider } : {}),
         },
       });
     }

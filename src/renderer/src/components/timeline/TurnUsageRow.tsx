@@ -17,6 +17,7 @@ export function TurnUsageRow({ usage, duration, ranOn }: {
   if (usage.planCall) cost = "Plan sign-in";
   else if (usage.mark !== "missing" && valid(amount)) {
     cost = amount > 0 && amount < 0.0001 ? "< $0.0001" : `$${amount.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4 })}`;
+    if (usage.deepSeekPrice && usage.deepSeekPrice.billedEstimateUsd === undefined) cost += " peak";
     if (usage.costMark === "estimated") cost = `≈ ${cost}`;
   }
   const detail = tokens.length ? `${usage.mark === "estimated" ? "Estimated tokens" : "Tokens"} · ${tokens.join(" · ")}` : undefined;

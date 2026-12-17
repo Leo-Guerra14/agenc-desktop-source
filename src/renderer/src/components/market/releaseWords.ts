@@ -3,6 +3,7 @@
 // 2026-11-25T17:47:53.000Z") and the parties by address (real test 3): Market
 // says the time in the person's own clock and the parties as who they are,
 // with the addresses behind Details.
+import { usdcReleaseTerms } from "../../../../shared/usdcWork.js";
 import type { WorkerJobView } from "../../../../vendor/agenc-wallet/types.js";
 import { whenWords } from "./JobTerms.js";
 
@@ -12,7 +13,7 @@ export interface ReleaseNotice {
   readonly details: readonly string[];
 }
 
-export function releaseNoticeWords(job: Pick<WorkerJobView, "releaseWindow" | "releaseBy" | "worker" | "deposit">, now: number = Date.now()): ReleaseNotice | null {
+export function releaseNoticeWords(job: Pick<WorkerJobView, "releaseWindow" | "releaseBy" | "worker" | "deposit" | "depositDeferred">, now: number = Date.now()): ReleaseNotice | null {
   const window = job.releaseWindow;
   if (!window || job.releaseBy === null) return null;
   const lateToWorker = window.lateRecipient === job.worker;
@@ -20,6 +21,7 @@ export function releaseNoticeWords(job: Pick<WorkerJobView, "releaseWindow" | "r
   const details = [`Your agent: ${job.worker}`, ...(lateToWorker ? [] : [`Buyer: ${window.lateRecipient}`])];
   const after = " A release after the window counts as an expired claim.";
   if (BigInt(job.deposit.lamports) === 0n) return { text: "This claim holds no deposit to pay out." + after, details: [] };
+  if (job.deposit.mint) return { text: usdcReleaseTerms(job, seconds => whenWords(seconds * 1000, now)), details };
   if (window.phase === "early") {
     return {
       text: `If you give it back by ${whenWords(job.releaseBy * 1000, now)}, your agent gets its deposit back. After that, this release fails, and a new release pays the deposit to ${late}.${after}`,

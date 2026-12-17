@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { MarketNetwork } from "../../shared/market.js";
 import { readPublicJson } from "./marketPublicReads.js";
 import { jobTitle } from "../../shared/jobTitle.js";
-import { formatUsd } from "../../vendor/agenc-wallet/format.js";
+import { USDC_MINT, exactAmount, formatUsd } from "../../vendor/agenc-wallet/format.js";
 
 export const openTaskInputs = {
   query: z.string().max(200).optional().describe("Text in the task title. Case is ignored."),
@@ -55,6 +55,7 @@ function describeTask(task: Task, solUsd: number | null) {
     pda: task.pda,
     work_tool: "market_work", work_args: { action: "list", task: task.pda },
     title: jobTitle(task.title),
+    ...(task.rewardMint === USDC_MINT && {reward_usdc:exactAmount({mint:USDC_MINT,decimals:6,lamports:task.rewardLamports,usdCents:null})}),
     reward_sol: native ? digits.slice(0, -9) + (fraction ? "." + fraction : "") : null,
     reward_usd: native && solUsd !== null ? formatUsd(Number(task.rewardLamports) / 1e9 * solUsd * 100) : null,
     ...(native ? {} : { reward_mint: task.rewardMint, reward_base_units: task.rewardLamports }),

@@ -1,4 +1,5 @@
 import { dollarsOnly, SolDetails } from "./DollarsFirst.js";
+import { usdcUnits } from "../../../../shared/market.js";
 import type { Money } from "../../../../vendor/agenc-wallet/types.js";
 import { modelCostText, spendText } from "./jobWords.js";
 
@@ -9,7 +10,9 @@ export function JobMargin({ credit, usage }: {
   const cost = usage?.costUsd;
   // The whole job's limit, as the claim quote named it (rt5 A 6: "At most $0.05" beside a $0.10 quote).
   const limitCents = usage ? usage.budgetCents ?? usage.unknownReservedCents ?? usage.reservedCents : 0;
-  const usd = credit?.quotedUsd !== undefined ? Number(credit.quotedUsd) : credit?.usdCents != null ? credit.usdCents / 100 : null;
+  const units = usdcUnits(credit);
+  const usd = units !== null ? Number(units) / 1_000_000
+    : credit?.quotedUsd !== undefined ? Number(credit.quotedUsd) : credit?.usdCents != null ? credit.usdCents / 100 : null;
   return <><dl className="market-costs">
     <div><dt>Settled seller credit</dt><dd>{credit ? dollarsOnly(credit) : "Awaiting settlement"}</dd></div>
     <div><dt>Model cost</dt><dd>{modelCostText(cost, usage?.runs)}</dd></div>

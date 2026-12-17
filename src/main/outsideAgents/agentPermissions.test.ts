@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   OPENCODE_CONFIG_CONTENT_ENV, OPENCODE_PERMISSION_ENV, PI_PERMISSION_FILE, PI_PERMISSION_TITLE, opencodePermission, opencodePermissionEnv,
-  piPermissionExtension, piPermissionLaunch,
+  dshPermissionPatch, piPermissionExtension, piPermissionLaunch,
 } from "./agentPermissions.js";
 import { outsidePermissionChoices } from "../../shared/outsideAgents.js";
 import type { PermissionMode } from "../../shared/types.js";
@@ -43,6 +43,21 @@ function context(answer: boolean | "throw", hasUI = true) {
     return answer;
   } } } };
 }
+
+describe("DeepSeek Harness permission presets", () => {
+  it("offers only the three shipped presets and keeps Ask and unsupported Plan read-only", () => {
+    expect(outsidePermissionChoices("dsh")).toEqual(["default", "acceptEdits", "bypassPermissions"]);
+    for (const [mode, preset, approval] of [
+      [undefined, "read-only", "ask"], ["default", "read-only", "ask"], ["plan", "read-only", "ask"],
+      ["acceptEdits", "workspace-write", "ask"], ["bypassPermissions", "danger-full-access", "never"],
+    ] as const) {
+      const [patch] = JSON.parse(dshPermissionPatch(mode));
+      expect(patch.id).toBe("permission");
+      expect(patch.config.defaultPreset).toBe(preset);
+      expect(patch.config.presets[preset]).toEqual({ sandbox: preset, approval });
+    }
+  });
+});
 
 describe("OpenCode: its own permission settings per choice", () => {
   it("asks for edits, commands and fetches on Ask; allows edits on Edits; allows all on Full access", () => {

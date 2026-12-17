@@ -11,6 +11,8 @@
  *
  * Words only: nothing here decides, sends or checks anything.
  */
+import { usdcWork } from "../../shared/usdcWork.js";
+import { exactAmount } from "../../vendor/agenc-wallet/format.js";
 import type { Money, WorkerJobView, WorkerQuote } from "../../vendor/agenc-wallet/types.js";
 import { centsOf, centsText, said, type CardFigures, type FigureLine } from "./answerFigures.js";
 
@@ -41,6 +43,7 @@ function positive(money: Money | undefined): money is Money {
 }
 
 function lineOf(label: string, money: Money): FigureLine | null {
+  if (money.mint) return { label, amount:exactAmount(money) };
   const cents = centsOf(money);
   return cents === null ? null : { label, amount: centsText(cents) };
 }
@@ -63,6 +66,12 @@ function depositWords(quote: WorkerQuote): string {
  * fee and each transfer stay behind Details, as on the card.
  */
 export function workFigures(quote: WorkerQuote): CardFigures | null {
+  const token = usdcWork(quote);
+  if (token) {
+    const { moves, lines, note } = token;
+    const words = [...lines.map(line => `${line.label} ${line.amount}.`), note].filter(Boolean).join(" ");
+    return { moves, from: "your agent's own money", lines, words };
+  }
   const totalCents = centsOf(quote.charge);
   if (totalCents === null) return null;
   const { job } = quote;
@@ -79,5 +88,6 @@ export function workFigures(quote: WorkerQuote): CardFigures | null {
     `Its card says: ${said(lines)}.`,
     depositWords(quote),
   ].filter((part) => part.length > 0).join(" ");
-  return { moves: centsText(totalCents), from: "your agent's own money", lines, words };
+  const moves = job.deposit.mint ? (take ? exactAmount(job.deposit) + " + " : "") + exactAmount(quote.charge) : centsText(totalCents);
+  return { moves, from: "your agent's own money", lines, words };
 }

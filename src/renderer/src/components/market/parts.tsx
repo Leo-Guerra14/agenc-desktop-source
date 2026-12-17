@@ -12,13 +12,13 @@ import { FundingFigures, SellerDetails } from "./SellerQuote.js";
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { ApprovalView, Money, ServiceView } from "../../../../vendor/agenc-wallet/types.js";
 import { formatDuration, formatUsd } from "../../../../vendor/agenc-wallet/format.js";
-import { jobRoomSize, STILL_SAVING, type MarketOfferAsk } from "../../../../shared/market.js";
+import { approvalFromMain, approvalPayerName, jobRoomSize, STILL_SAVING, usdcUnits, type MarketOfferAsk } from "../../../../shared/market.js";
 import { MarketError, marketCall, marketDollars, restartWallet, servicePaymentNote, useNow } from "../../market.js";
 import { Select, type SelectOption } from "../Select.js";
 import { timelineEnabled } from "../../timeline.js";
 import { durationWords } from "./plainWords.js";
 import { offerUnpriced } from "./offerUnpriced.js";
-import { IF_NEEDED_LABEL, requiredFileSettlementNote } from "./chatCardWords.js";
+import { IF_NEEDED_LABEL, POST_LIMIT_WORDS, requiredFileSettlementNote } from "./chatCardWords.js";
 import { CREATOR_RENT_LABEL, CREATOR_STAKE_LABEL, FIRST_RECORD_LABEL } from "./approvalSplit.js";
 
 /**
@@ -331,17 +331,20 @@ export function plainDollars(cents: number): string {
  * is a share of the line above it, already in it: it is set in under that
  * line and never adds to the total.
  */
-export function Costs({ rows }: {
+import { exactAmount } from "../../../../vendor/agenc-wallet/format.js";
+
+export function Costs({ rows, exact = false }: {
+  readonly exact?: boolean;
   readonly rows: readonly { readonly label: string; readonly amount: Money; readonly strong?: boolean; readonly part?: boolean }[];
 }) {
-  const priced = rows.filter((row) => row.amount.usdCents !== null);
+  const priced = rows.filter((row) => exact || row.amount.mint || row.amount.usdCents !== null);
   if (priced.length === 0) return null;
   return (
     <dl className="market-costs">
       {priced.map((row) => (
         <div key={row.label} className={row.strong ? "strong" : row.part ? "part" : undefined}>
           <dt>{row.label}</dt>
-          <dd className="market-cost-amount">{marketDollars(row.amount)}</dd>
+          <dd className="market-cost-amount">{exact ? exactAmount(row.amount) : marketDollars(row.amount)}</dd>
         </div>
       ))}
     </dl>
@@ -382,7 +385,9 @@ export function Sheet({ title, onClose, children }: {
 }
 
 export function JobQuoteDetails({ approval }: { approval: ApprovalView }) {
-  const fromMain = !isZero(approval.fromMain);
+  const fromMain = approvalFromMain(approval);
+  const payer = approvalPayerName(approval, fromMain);
+  const usdc = usdcUnits(approval.price) !== null;
   const paymentNote = servicePaymentNote(approval);
   const fileNote = requiredFileSettlementNote(approval);
   const returned = subtract(approval.deposits, approval.fees);
@@ -394,8 +399,10 @@ export function JobQuoteDetails({ approval }: { approval: ApprovalView }) {
   // as on the chat card.
   const ifNeeded = approval.networkFees && approval.retainedRent && approval.cancellationRent && !isZero(approval.cancellationRent)
     ? approval.cancellationRent : null;
-  const together = approval.total ?? add(approval.price, approval.deposits);
+  const together = approval.total ?? (approval.price.mint ? approval.deposits : add(approval.price, approval.deposits));
+  const neededNow = ifNeeded ? subtract(together, ifNeeded) : together;
   return <>
+      {approval.spendLimitExceeded && <p className="market-warn-box">{POST_LIMIT_WORDS}</p>}
       {approval.terms?.hire && <HirePayout quote={approval.terms.hire} />}
       {approval.terms && <TermsSummary terms={approval.terms} />}
       {approval.terms && <InquiryTermsRows terms={approval.terms} />}
@@ -403,7 +410,9 @@ export function JobQuoteDetails({ approval }: { approval: ApprovalView }) {
       {approval.acceptance?.length ? <ul className="market-acceptance">{approval.acceptance.map((line, i) => <li key={i}>{line}</li>)}</ul> : <p className="market-muted">No additional checks.</p>}
       <p className="market-muted">Maximum {service === null ? "reward" : "price"} {approval.maxPriceCents === undefined ? marketDollars(approval.price) : (approval.maxPriceCents / 100).toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 20 })}. Quote expires {whenWords(approval.expiresAt)}.</p>
       {approval.contestOverBudget && <p className="market-warn-box">This total exceeds the agent’s remaining daily allowance. Approving permits an extra ${(Number(approval.contestOverage) / 1e8).toLocaleString("en-US", { maximumFractionDigits: 8 })}.</p>}
-      <Costs
+
+      {usdc && <p>USDC jobs also need a little SOL for network fees and rent.</p>}
+      <Costs exact={!!approval.price.mint}
         rows={[
           { label: approval.contestCosts ? "Prize held for the contest" : service === null ? "Reward" : "Price", amount: approval.price, strong: true },
           ...(marketFee !== null ? [{ label: `Marketplace share, up to ${marketFee.bps / 100}% of the ${service === null ? "reward" : "price"}`, amount: marketFee.amount, part: true }] : []),
@@ -417,11 +426,14 @@ export function JobQuoteDetails({ approval }: { approval: ApprovalView }) {
             { label: CREATOR_STAKE_LABEL, amount: approval.contestCosts.registrationStake },
           ] : []),
           { label: "Deposit, returned when the job ends", amount: approval.refundableDeposit ?? returned },
-          { label: "Together", amount: ifNeeded ? subtract(together, ifNeeded) : together, strong: true },
+          { label: approval.price.mint ? "SOL needed now" : "Together", amount: neededNow, strong: true },
           // rt17-b 4: with an agent paying, "From your main balance $0.00" named the wrong balance; the line names the paying one.
-          fromMain || !approval.agentName
+          approval.price.mint
+            ? { label: usdc && payer ? `USDC from ${payer}` : "Token needed", amount: approval.price }
+            : fromMain || !approval.agentName
             ? { label: "From your main balance", amount: ifNeeded && fromMain ? subtract(approval.fromMain, ifNeeded) : approval.fromMain }
-            : { label: `From ${approval.agentName}'s own money`, amount: ifNeeded ? subtract(together, ifNeeded) : together },
+            : { label: `From ${approval.agentName}'s own money`, amount: neededNow },
+          ...(usdc && payer ? [{ label: `SOL from ${payer}`, amount: neededNow }] : []),
           ...(ifNeeded ? [{ label: IF_NEEDED_LABEL, amount: ifNeeded }] : []),
         ]}
       />
@@ -431,7 +443,7 @@ export function JobQuoteDetails({ approval }: { approval: ApprovalView }) {
         {service === null ? "Anyone can read a request. " : ""}
         {approval.contestCosts
           ? `${paymentNote ? "" : fromMain ? "Paid from your balance. " : `Paid from ${approval.agentName}'s balance. `}Each entrant puts down ${marketDollars(approval.contestCosts.entryDeposit) ?? "a deposit"}, separate from your total. Entry records also hold ${marketDollars(approval.contestCosts.entryRent) ?? "a refundable amount"}. Both come back to a submitter on settlement. A no-show forfeits the entry deposit to the treasury. An entrant without a worker record pays ${marketDollars(approval.contestCosts.firstWorkerRecord) ?? "a fee"} to start one. After the selection window, anyone can release an equal share to each remaining submitter. With no submissions, you can approve a refund to the payer.${fromMain && !isZero(approval.contestCosts.registrationStake) ? " Your main balance can reuse this registration. Recovering its stake requires retiring the registration outside Market." : ""}`
-          : paymentNote ? null : fromMain ? "Paid from your balance." : `Paid from ${approval.agentName}'s own money.`}
+          : paymentNote || approval.price.mint ? null : fromMain ? "Paid from your balance." : `Paid from ${approval.agentName}'s own money.`}
         {!approval.contestCosts && seconds !== undefined && ` If you leave a delivery unreviewed for ${durationWords(seconds)}, the provider can be paid automatically.`}
       </p>
   </>;
@@ -513,7 +525,7 @@ export function ApprovalCard({
     }
   };
   const now = useNow(1000);
-  const priced = approval.price.usdCents !== null && approval.fees.usdCents !== null;
+  const priced = (approval.price.mint || approval.price.usdCents !== null) && approval.fees.usdCents !== null;
   const service = approval.service;
   // A request names no service: the agent asks the whole marketplace.
   const postKind = approval.contestCosts ? "contest" : "request";

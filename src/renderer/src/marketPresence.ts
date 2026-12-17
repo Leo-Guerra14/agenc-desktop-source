@@ -36,7 +36,7 @@ export function marketPresence(): { visible: boolean; looking: boolean } {
   return { visible, looking: visible && watching > 0 };
 }
 
-/** Send the presence when it changes (a short wait folds a burst of changes into one). Returns the stop function. */
+/** Send the initial state immediately. Fold later changes into one message. */
 export function startMarketPresence(wait = 250): () => void {
   let sent = "";
   let timer: ReturnType<typeof setTimeout> | null = null;

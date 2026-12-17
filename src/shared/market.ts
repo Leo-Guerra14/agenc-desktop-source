@@ -8,11 +8,35 @@ import { MAX_LISTING_DELIVERY_SECS } from "../vendor/agenc-wallet/protocol.js";
  * holds the only owner connection.
  */
 
-import { formatUsd } from "../vendor/agenc-wallet/format.js";
-import type { AgentView, EarnFundingQuote, Money } from "../vendor/agenc-wallet/types.js";
+import { formatUsd, USDC_MINT } from "../vendor/agenc-wallet/format.js";
+import type { AgentView, ApprovalView, EarnFundingQuote, Money } from "../vendor/agenc-wallet/types.js";
 
 /** "mainnet" is real money. "sandbox" is practice money that never leaves this computer. */
 export type MarketNetwork = "mainnet" | "sandbox";
+
+/** Signed base units. Older wallet messages may only carry the legacy mirror. */
+export function usdcUnits(amount: Money | null | undefined): bigint | null {
+  if (amount?.mint !== USDC_MINT || amount.decimals !== 6) return null;
+  const raw = amount.units ?? amount.lamports;
+  return /^-?\d+$/.test(raw) ? BigInt(raw) : null;
+}
+
+/** In a USDC quote the wallet can name the main contribution in tokens or only its SOL costs. */
+export function approvalFromMain({ fromMain, price, agentId }: ApprovalView): boolean | null {
+  if (!fromMain) return null;
+  if (fromMain.mint != null) {
+    const units = usdcUnits(fromMain);
+    return units === null ? null : units > 0n;
+  }
+  if (!/^\d+$/.test(fromMain.lamports)) return null;
+  return BigInt(fromMain.lamports) > 0n || (agentId === "" && usdcUnits(price) !== null);
+}
+
+export function approvalPayerName(approval: ApprovalView, main = approvalFromMain(approval)): string | null {
+  if (main === null) return null;
+  if (main) return "your main balance";
+  return approval.agentName ? `${approval.agentName}'s own money` : "this agent's own money";
+}
 
 export type MarketHostStatus =
   /** Not started yet. */
@@ -434,7 +458,7 @@ export interface MarketEarnQuoteRequest {
  * fee included. With `requiresApproval` the wallet moves none of it on its
  * own (it is above the agent's daily allowance): only the person's yes to
  * this one quote does (`earn.approveFunding`), once, until `expiresAt`, five
- * minutes after it was read. `offerPrice` is the service's price fixed in SOL,
+ * minutes after it was read. `offerPrice` is the service's price fixed in SOL or USDC,
  * to save it with, so the rate moving in between does not change it.
  */
 export type MarketEarnQuote = EarnFundingQuote;

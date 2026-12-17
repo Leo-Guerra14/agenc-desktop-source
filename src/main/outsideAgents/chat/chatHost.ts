@@ -41,7 +41,7 @@ import type {
   PromptRequest, SessionInfo, TranscriptEntry, TranscriptSnapshot, TranscriptTurnResult, UiTurnEvent, UsageInfo,
 } from "../../../shared/types.js";
 import {
-  OUTSIDE_SESSION_PREFIX, OUTSIDE_AUTH_REQUIRED, type OutsideAgentId, type OutsideChatActionResult, type OutsideChatInfo, type OutsideChatState, type OutsideLimitResetResult,
+  DSH_SIGN_IN, OUTSIDE_SESSION_PREFIX, OUTSIDE_AUTH_REQUIRED, type OutsideAgentId, type OutsideChatActionResult, type OutsideChatInfo, type OutsideChatState, type OutsideLimitResetResult,
   findOutsideModel, type OutsideModelCatalog, type OutsideModelChoice, agentLabel, isOutsideAgentId, opensOwnScreen,
   NO_OUTSIDE_MODES, type OutsideChatModes, type OutsideCommand, listedCommand, outsideCommands, sameOutsideCommands,
   outsidePermissionChoices,
@@ -174,13 +174,28 @@ interface ChatRewindState {
 const MAX_SEED = 60_000;
 
 /** The conversation as plain text for a new session that cannot load the old one. */
-export function seedText(entries: readonly TranscriptEntry[], label: string): string | null {
+export function seedText(entries: readonly TranscriptEntry[], label: string, reason: "rollback" | "permissions" = "rollback"): string | null {
   const lines = entries.filter(entry => entry.text.trim().length > 0)
     .map(entry => `${entry.role === "user" ? "Person" : label}: ${entry.text.trim()}`);
   if (lines.length === 0) return null;
   let body = lines.join("\n\n");
   if (body.length > MAX_SEED) body = `[earlier part left out]\n\n${body.slice(body.length - MAX_SEED)}`;
-  return `This conversation was taken back to an earlier point and goes on in a new session. Here it is up to that point:\n\n${body}\n\n[end of the earlier conversation]`;
+  const intro = reason === "permissions" ? "The permissions changed. Here is the conversation so far"
+    : "This conversation was taken back to an earlier point and goes on in a new session. Here it is up to that point";
+  return `${intro}:\n\n${body}\n\n[end of the earlier conversation]`;
+}
+
+/** A resumed dsh session keeps its first permission preset, even across a process restart. */
+function resetDshSession(stored: StoredChat): void {
+  const label = agentLabel(stored.harness);
+  if (stored.agentSessionId !== null) {
+    stored.agentSessionId = null;
+    stored.seed ??= seedText(stored.entries, label, "permissions");
+    delete stored.contextUsage;
+  }
+  if (stored.undo?.agentSessionId) {
+    stored.undo = { ...stored.undo, agentSessionId: null, seed: seedText(stored.undo.entries, label, "permissions") };
+  }
 }
 
 interface LiveTurn {
@@ -265,6 +280,7 @@ export interface OutsideChatHostOptions {
   /** How often growing text is sent with the timeline on. */
   readonly flushMs?: number;
   /** The agent's login may have changed: a turn said it is signed out, or a chat's login tab ended (the Agent list asks again). */
+  readonly dshLogin?: (signedIn: boolean) => void;
   readonly signInChanged?: (harness: OutsideAgentId) => void;
 }
 
@@ -718,6 +734,10 @@ export class OutsideChatHost {
     const previous = validMode(chat.stored.permissionMode) ? chat.stored.permissionMode : "default";
     if (mode === "plan" && previous !== "plan") this.#beforeModes.set(sessionId, previous);
     else if (mode !== "plan") this.#beforeModes.delete(sessionId);
+    if (chat.stored.harness === "dsh" && mode !== previous) {
+      void this.#retireEngine(chat);
+      resetDshSession(chat.stored);
+    }
     chat.stored.permissionMode = mode;
     chat.engine?.setPermissionMode?.(mode);
     this.#save();
@@ -1421,7 +1441,11 @@ export class OutsideChatHost {
     if (typeof anchor === "string") chat.stored.anchor = anchor;
     const stopped = status === "interrupted" || turn.stopRequested;
     const authRequired = turn.builder !== null && cause === "auth";
-    const message = authRequired ? "Not signed in" : error ?? `${agentLabel(chat.stored.harness)} could not finish.`;
+    const signIn = chat.stored.harness === "dsh" ? DSH_SIGN_IN : "Not signed in";
+    const message = authRequired ? signIn : error ?? `${agentLabel(chat.stored.harness)} could not finish.`;
+    if (chat.stored.harness === "dsh" && !stopped && (status === "completed" || authRequired)) {
+      this.#options.dshLogin?.(status === "completed");
+    }
     if (authRequired && !stopped) this.#options.signInChanged?.(chat.stored.harness);
     if (status === "failed" && !stopped) {
       this.#options.push({ kind: "turn-error", sessionId: chat.stored.sessionId, operationId: turn.operationId,
@@ -1584,6 +1608,12 @@ export class OutsideChatHost {
           Array.isArray(value.entries) && Array.isArray(value.turnResults) && typeof value.sequence === "number" &&
           typeof value.usage === "object" && value.usage !== null;
       }).map(chat => {
+        // The old layout has no permission control. Never silently resume Full access there.
+        if (chat.harness === "dsh" && chat.permissionMode !== undefined && chat.permissionMode !== "default"
+          && (!this.#options.timeline || !validMode(chat.permissionMode) || !takesMode("dsh", chat.permissionMode))) {
+          chat.permissionMode = "default";
+          resetDshSession(chat);
+        }
         // A damaged list is dropped: the agent lists its commands again.
         if (chat.commands !== undefined) {
           if (Array.isArray(chat.commands)) chat.commands = outsideCommands(chat.commands.filter((row): row is OutsideCommand => isRecord(row)));

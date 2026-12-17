@@ -77,7 +77,7 @@ import {
   buildApplicationMenuTemplate,
   type MenuShortcuts,
 } from "./app-menu.js";
-import { windowChromeOptions } from "./windowChrome.js";
+import { watchWindowVisibility, windowChromeOptions } from "./windowChrome.js";
 import { resolvePluginLogo } from "./pluginLogos.js";
 import { resolvePackagedAgencHome } from "./privateCoreRuntime.js";
 import { synchronizeDockIcon } from "./dockIcon.js";
@@ -188,6 +188,11 @@ const trustedMainWindow = trustedShellSender(() => mainWindow, shellUrl);
 // The wallet runs as its own process; this holds the only owner connection.
 const sendToMainWindow = (channel: string, payload: unknown): void => {
   if (mainWindow !== null && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, payload);
+};
+// The wallet announces a quote before its chat is known. A reused quote can
+// also move to another chat without a new wallet event. Refresh the UI only.
+chatCards.onNoted = approvalId => {
+  if (approvalId.startsWith("work_")) sendToMainWindow(MARKET_EVENT_CHANNEL, { type: "approval", approvalId });
 };
 // A held job's room result that is ready asks for its Submit card by itself (roomResultReady.ts).
 const roomResults = createRoomResultWatch({
@@ -386,25 +391,11 @@ async function createWindowOnce(): Promise<void> {
 
   // Chromium reports the unthrottled document as visible. Publish the native
   // state for UI effects that only run on screen, including voice capture.
-  let windowVisible = false;
-  const publishVisibility = (visible: boolean): void => {
-    windowVisible = visible;
+  watchWindowVisibility(createdWindow, process.platform, (visible) => {
     if (createdWindow.isDestroyed() || createdWindow.webContents.isDestroyed()) return;
     browserPane.setWindowVisible(visible);
     createdWindow.webContents.send("agenc:windowVisibilityChanged", visible);
-  };
-  createdWindow.on("show", () => publishVisibility(true));
-  createdWindow.on("hide", () => publishVisibility(false));
-  createdWindow.on("minimize", () => publishVisibility(false));
-  // On macOS, show and hide already come from the native occlusion callback.
-  if (process.platform !== "darwin") {
-    const publishRestored = (): void => publishVisibility(
-      createdWindow.isVisible() && !createdWindow.isMinimized(),
-    );
-    createdWindow.on("restore", publishRestored);
-    createdWindow.on("maximize", publishRestored);
-  }
-  createdWindow.webContents.on("dom-ready", () => publishVisibility(windowVisible));
+  });
 
   // macOS removes its traffic-light controls while a window is fullscreen.
   // The renderer uses this state to reclaim that titlebar space for the

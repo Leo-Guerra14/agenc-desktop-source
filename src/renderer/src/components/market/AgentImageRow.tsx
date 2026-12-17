@@ -13,15 +13,19 @@ export function AgentImageRow({
   onAction: (action: ImageAction) => void;
 }) {
   const progress = image.progress;
-  const name = image.name + "'s room";
+  const name = image.id === "dsh" ? image.name + " room" : image.name + "'s room";
   const remaining = jobRoomSize(Math.max(0, image.bytes - image.have));
-  let download = `Download ${name} (${remaining})`;
-  if (image.have >= image.bytes && image.have > 0) download = `Finish installing ${name}`;
-  else if (image.have > 0 || image.partialBase) download = `Resume ${name} (${remaining} left)`;
+  const target = image.id === "dsh" ? "room" : name;
+  let download = `Download ${target} (${remaining})`;
+  if (image.have >= image.bytes && image.have > 0) download = `Finish installing ${target}`;
+  else if (image.have > 0 || image.partialBase) download = `Resume ${target} (${remaining} left)`;
   return (
     <div className="setting-row market-agent-image" data-image={image.id}>
       <div className="setting-text">
         <div className="setting-title">{name}</div>
+        {image.id === "dsh" && !image.installed && (
+          <p className="setting-desc">Paid jobs use your dsh login on this computer.</p>
+        )}
         {image.group === "acp" && (
           <p className="setting-desc">
             Grok Build, OpenCode, Hermes Agent and Antigravity CLI share these files.

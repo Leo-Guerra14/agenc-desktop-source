@@ -80,8 +80,13 @@ export async function pinWalletProcess(program: string, peer: WalletPeer, inSess
     const stat = fstatSync(fd, { bigint: true });
     if (!stat.isFile() || stat.size > 32n || stat.dev + "-" + stat.ino !== peer.generation ||
         Number(readFileSync(fd, "ascii")) !== peer.pid) throw new Error("Wallet changed.");
-    const guard = spawn(program, [String(peer.pid), peer.socket, peer.lock, ...(peer.connection ? ["peer"] : [])],
-      { stdio: ["pipe", "pipe", "ignore", fd, peer.connection ?? "ignore"] });
+    // Node pauses a Socket passed as child stdio. The guard only checks the
+    // peer on fd 4. Desktop must keep reading the owner's hello immediately.
+    const connection = peer.connection;
+    const reading = connection?.readableFlowing === true;
+    const guard = spawn(program, [String(peer.pid), peer.socket, peer.lock, ...(connection ? ["peer"] : [])],
+      { stdio: ["pipe", "pipe", "ignore", fd, connection ?? "ignore"] });
+    if (reading) connection.resume();
     const lines = createInterface({ input: guard.stdout! })[Symbol.asyncIterator]();
     let closed = false;
     const gone = new Promise<boolean>(resolve => {

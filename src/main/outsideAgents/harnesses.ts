@@ -24,6 +24,7 @@ import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { findOnPath } from "../../shared/commandLaunch.js";
+import { BRIDGE_SERVER_NAME, DSH_HARNESS } from "../../shared/outsideAgents.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -158,6 +159,10 @@ export const HARNESSES: Record<HarnessId, HarnessSpec> = {
   // the boundary; `--no-approve` keeps a project's own Pi resources unloaded. Needs Pi 0.99 or later.
   pi: { id: "pi", label: "Pi", binary: "pi", scope: `${OUTSIDE_AGENT_SCOPE_PREFIX}pi`,
     ownHome: [".pi"], writes: "project", route: "rpc", resumeScreen: ["--session", "{id}"] },
+  // @deepseek-ai/dsh 0.2.2-rc.5, 0.3.0-rc.1 and 0.3.0-rc.2: dsh acp --help and the recorded handshakes.
+  // Both npm latest and next resolved to 0.3.0-rc.2 on 2026-12-15.
+  // No ACP bypass flag, yolo metadata or terminal resume command. Permissions are a profile preset.
+  dsh: { ...DSH_HARNESS, scope: OUTSIDE_AGENT_SCOPE_PREFIX + DSH_HARNESS.id, writes: "project" },
 };
 
 export function isHarnessId(value: unknown): value is HarnessId {
@@ -187,7 +192,7 @@ export function isAcpHarness(id: HarnessId): boolean {
 }
 
 /** The name the bridge is registered under in each CLI. */
-export const BRIDGE_SERVER_NAME = "agenc_market";
+export { BRIDGE_SERVER_NAME };
 /** The environment variables that carry the bridge's socket and bearer. */
 export const BRIDGE_SOCKET_ENV = "AGENC_MARKET_BRIDGE_SOCKET";
 export const BRIDGE_TOKEN_ENV = "AGENC_MARKET_BRIDGE_TOKEN";
@@ -229,10 +234,21 @@ export interface HarnessDetection {
   readonly version: string | null;
 }
 
+/** dsh can resolve arbitrary provider references from its environment. Its version check
+ * only needs the operating system basics. The launcher adds its own documented settings. */
+export function dshSystemEnv(env: NodeJS.ProcessEnv): Record<string, string> {
+  const result: Record<string, string> = {};
+  for (const name of ["PATH", "Path", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "TERM",
+    "TMPDIR", "TEMP", "TMP", "SystemRoot", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "PATHEXT"]) {
+    if (env[name] !== undefined) result[name] = env[name]!;
+  }
+  return result;
+}
+
 /** Find the CLI on PATH and ask its version. Never runs anything else. */
 export async function detectHarness(id: HarnessId, env: NodeJS.ProcessEnv,
   run: (file: string, args: string[]) => Promise<string> = async (file, args) =>
-    (await execFileAsync(file, args, { timeout: 10_000, env })).stdout): Promise<HarnessDetection> {
+    (await execFileAsync(file, args, { timeout: 10_000, env: id === "dsh" ? dshSystemEnv(env) : env })).stdout): Promise<HarnessDetection> {
   const spec = HARNESSES[id];
   const path = findOnPath(spec.binary, env);
   if (path === null) return { id, label: spec.label, installed: false, path: null, version: null };

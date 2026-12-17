@@ -402,3 +402,30 @@ describe("local usage ledger", () => {
     } finally { vi.useRealTimers(); }
   });
 });
+
+it("keeps Core's native DeepSeek estimates across a rate change without altering budget totals", () => {
+  const turn = (id: string, state: ReturnType<typeof createSessionUsage>, cumulative: UsageInfo) => {
+    const active = beginSessionUsageTurn(state, id);
+    const observed = observeSessionUsageCall(active, id, { ...call(id, "deepseek-flash"), provider: "deepseek" });
+    return finishSessionUsageTurn(observed, id, id, cumulative);
+  };
+  const initial = { ...usage(10, 2, 2), costKnown: true };
+  const first = turn("first", createSessionUsage(), { ...initial, deepSeekBilledEstimateUsd: 1 });
+  expect(lastSessionTurnUsage(first)).toMatchObject({ costUsd: 2, deepSeekBilledEstimateUsd: 1 });
+  const reload = (inputTokens: number) => hydrateSessionUsage(first, history([{
+    turnId: "first", committedSequence: 1, outcome: "completed", inputTokens, outputTokens: 2, totalTokens: inputTokens + 2,
+  }]));
+  expect(lastSessionTurnUsage(reload(10))?.deepSeekBilledEstimateUsd).toBe(1);
+  expect(lastSessionTurnUsage(reload(11))?.deepSeekBilledEstimateUsd).toBeUndefined();
+  expect(lastSessionTurnUsage(reload(11))?.costKnown).toBe(false);
+  const total = { ...usage(20, 4, 4), costKnown: true, deepSeekBilledEstimateUsd: 3 };
+  const second = turn("second", first, total);
+  expect(lastSessionTurnUsage(second)).toMatchObject({ costUsd: 2, deepSeekBilledEstimateUsd: 2 });
+  expect(sessionSpendFromUsage(second)).toMatchObject({ costUsd: 4, deepSeekBilledEstimateUsd: 3 });
+  // Both snapshots are valid on their own, but the bill rose by more than this turn's peak cost.
+  const inconsistent = turn("second", first, { ...total, deepSeekBilledEstimateUsd: 4 });
+  expect(lastSessionTurnUsage(inconsistent)?.deepSeekBilledEstimateUsd).toBeUndefined();
+  const missing = turn("first", createSessionUsage(), initial);
+  expect(lastSessionTurnUsage(turn("second", missing, total))?.deepSeekBilledEstimateUsd).toBeUndefined();
+  expect(lastSessionTurnUsage(turn("second", first, { ...total, deepSeekBilledEstimateUsd: 0 }))?.deepSeekBilledEstimateUsd).toBeUndefined();
+});

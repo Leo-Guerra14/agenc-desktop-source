@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import type { JobView, Money } from "../../../../vendor/agenc-wallet/types.js";
 import type { ReviewAction, ReviewAttachment, ReviewQuote, ReviewRecord } from "../../../../vendor/agenc-wallet/reviews.js";
-import { formatSol } from "../../../../vendor/agenc-wallet/format.js";
+import { exactAmount, formatSol } from "../../../../vendor/agenc-wallet/format.js";
 import { deliveryFileProblem, MAX_DELIVERY_FILE_BYTES } from "../../../../vendor/agenc-wallet/delivery-files.js";
 import { marketCall, marketDollars, scheduleMarketRead } from "../../market.js";
 import { whenWords } from "./JobTerms.js";
@@ -220,13 +220,13 @@ export function ReviewTerms({ action, quote, job, payers = [] }: { action: Revie
   const paidFrom = action === "change" ? null : reviewPayerWords(quote, payers);
   const rows = [
     ["Price held", reviewAmount(job.price)],
-    ["Estimated network fee", reviewAmount(quote.fee)],
+    ["Estimated network fee", job.price.mint ? exactAmount(quote.fee) : reviewAmount(quote.fee)],
     ...(action === "change" ? [] : [
       ["Seller’s bond at risk", reviewAmount(quote.bond)],
       ["Refundable seller deposit", reviewAmount(quote.disputeRent)],
       ...(action === "reject" ? [["Buyer’s record cost", reviewAmount(quote.rejectionRent)]] : []),
     ]),
-    ...(action !== "change" ? [["Total needed now", reviewAmount(action === "dispute" ? quote.disputeTotal : quote.rejectionTotal)]] : []),
+    ...(action !== "change" ? [["Total needed now", action === "dispute" && quote.bond.mint ? exactAmount(quote.bond) + " + " + exactAmount(quote.disputeTotal) : reviewAmount(action === "dispute" ? quote.disputeTotal : quote.rejectionTotal)]] : []),
     ...(paidFrom !== null ? [["Paid from", paidFrom]] : []),
     [action === "dispute" ? "Dispute by" : "Review by", date(quote.reviewEndsAt)],
     ...(action === "change" ? [["Estimated revised deadline", quote.estimatedResubmitBy === null ? "No fixed deadline" : date(quote.estimatedResubmitBy)]] : []),

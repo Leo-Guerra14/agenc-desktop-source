@@ -1,6 +1,8 @@
 import { isPiRoomAgent } from "../../../../shared/piRoomAgents.js";
 import { piPins } from "../pi/images.js";
 import { join } from "node:path";
+import dshArm from "../../../../../packaging/job-room-dsh/aarch64.json";
+import dshLinux from "../../../../../packaging/job-room-dsh/x86_64.json";
 import arm from "../../../../../packaging/job-room-acp/aarch64.json";
 import linux from "../../../../../packaging/job-room-acp/x86_64.json";
 import type { PaidRoomAgent } from "../../../../shared/paidRoomAgents.js";
@@ -13,8 +15,13 @@ export const acpPins: RoomPins = {
   aarch64: { ...arm, arch: "aarch64" },
   x86_64: { ...linux, arch: "x86_64" },
 };
+export const dshPins: RoomPins = {
+  aarch64: { ...dshArm, arch: "aarch64" },
+  x86_64: { ...dshLinux, arch: "x86_64" },
+};
 type Arch = "aarch64" | "x86_64";
 function location(base: string, arch: Arch, agent: PaidRoomAgent) {
+  if (agent === "dsh") return [join(base, "dsh"), arch, dshPins[arch]] as const;
   if (isPiRoomAgent(agent)) return [join(base, "pi"), arch, piPins[arch]] as const;
   const claude = agent === "claude-code";
   const codex = isCodexChoice(agent);

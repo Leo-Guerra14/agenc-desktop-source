@@ -30,7 +30,7 @@ function throwawayEnv(home: string): NodeJS.ProcessEnv {
     HOME: home, XDG_CONFIG_HOME: join(home, ".config"), XDG_DATA_HOME: join(home, ".local", "share"),
     XDG_CACHE_HOME: join(home, ".cache"), XDG_STATE_HOME: join(home, ".local", "state"),
     CLAUDE_CONFIG_DIR: join(home, ".claude-config"), CODEX_HOME: join(home, ".codex"), HERMES_HOME: join(home, ".hermes"),
-    GROK_HOME: join(home, ".grok"), GEMINI_CLI_HOME: home, PI_CODING_AGENT_DIR: join(home, ".pi", "agent"),
+    DSH_HOME: join(home, ".dsh"), GROK_HOME: join(home, ".grok"), GEMINI_CLI_HOME: home, PI_CODING_AGENT_DIR: join(home, ".pi", "agent"),
     LANG: "C.UTF-8", TERM: "dumb", NO_COLOR: "1",
   };
 }
@@ -46,6 +46,7 @@ function configFile(id: ConnectAgentId, home: string): string {
     case "opencode": return join(home, ".config", "opencode", "opencode.jsonc");
     case "pi": return join(home, ".pi", "agent", "mcp.json");
     case "hermes": return join(home, ".hermes", "config.yaml");
+    case "dsh": throw new Error("DeepSeek Harness takes Market through ACP only.");
   }
 }
 

@@ -1,4 +1,5 @@
 import { jobTitle } from "../../../../shared/jobTitle.js";
+import { usdcDepositNote, usdcWork, workAmount } from "../../../../shared/usdcWork.js";
 import { beginDecisionWatch } from "../../readGate.js";
 import { useEffect, useRef, useState } from "react";
 import { keepOpenJobs, keptOpenJobs, rereadForMoney, type KeptWorkPage } from "./openJobsMemory.js";
@@ -9,7 +10,7 @@ import { emptyOpenJobsLine, nextWorkPage } from "./workPages.js";
 import { businessCall, marketCall, marketDollars, scheduleMarketRead } from "../../market.js";
 import { boundaryRetryMs } from "./readPace.js";
 import { ActionError, MarketSelect, useAction } from "./parts.js";
-import { dailyAmountYesWords, durationWords, partyWords, workButtonLabel } from "./plainWords.js";
+import { dailyAmountYesWords, durationWords, partyWords, workApprovalLabel } from "./plainWords.js";
 import { whenWords } from "./JobTerms.js";
 import { releaseNoticeWords } from "./releaseWords.js";
 import { roomResultPreview } from "./deliveryPreview.js";
@@ -19,27 +20,31 @@ import { exactSol } from "./DollarsFirst.js";
 import { lastTryWords } from "./roomResultWords.js";
 import { doneWords, sendingWords, type FollowedTake, type MarketNotice } from "./takeWords.js";
 
-const amount = (money: Money) => <span data-work-amount data-lamports={money.lamports}>{money.usdCents === null ? "Unavailable" : formatUsd(money.usdCents)}</span>;
+function amount(money: Money, exact = false) {
+  const text = exact || money.mint ? workAmount(money) : money.usdCents === null ? "Unavailable" : formatUsd(money.usdCents);
+  return <span data-work-amount data-lamports={money.lamports}>{text}</span>;
+}
 const date = (seconds: number) => whenWords(seconds * 1000);
 const labels = { claim: "Take job", release: "Give job back", submit: "Submit room result" } as const;
 
-function JobTerms({ job }: { job: WorkerJobView }) {
+function JobTerms({ job, itemized = false }: { job: WorkerJobView; itemized?: boolean }) {
   return <>
     <dl className="market-costs">
       <div><dt>Reward</dt><dd>{amount(job.reward)}</dd></div>
       <div><dt>{job.contest ? "Prize after fees if selected" : "Estimated share after fees"}</dt><dd>{amount(job.payout)}</dd></div>
-      <div><dt>{job.cleanup ? "Claim deposit" : "Deposit at risk"}</dt><dd>{amount(job.deposit)}</dd></div>
-      {job.cleanupRecipient && <div><dt>Deposit recipient</dt><dd style={{ overflowWrap: "anywhere" }}>
+      {!itemized && <div><dt>{job.cleanup ? "Claim deposit" : "Deposit at risk"}</dt><dd>{amount(job.deposit)}</dd></div>}
+      {!itemized && job.cleanupRecipient && <div><dt>Deposit recipient</dt><dd style={{ overflowWrap: "anywhere" }}>
         {job.cleanupRecipient === job.worker ? "Your agent" : job.contest ? "Treasury" : "Buyer"}
         <details><summary>Details</summary>{job.cleanupRecipient}</details>
       </dd></div>}
       {job.deadline > 0 && <div><dt>Deliver by</dt><dd>{date(job.deadline)}</dd></div>}
-      {job.direct ? <div><dt>Settlement</dt><dd>Direct payment on completion</dd></div> : <div><dt>Buyer review window</dt><dd>{durationWords(job.reviewSeconds)}</dd></div>}
+      {job.direct ? <div><dt>Settlement</dt><dd>{job.reward.mint ? "No buyer review" : "Direct payment on completion"}</dd></div> : <div><dt>Buyer review window</dt><dd>{durationWords(job.reviewSeconds)}</dd></div>}
       {job.selectionDeadline && <div><dt>Winner selection ends</dt><dd>{date(job.selectionDeadline)}</dd></div>}
       {job.expiresAt !== null && <div><dt>Claim expires</dt><dd>{date(job.expiresAt)}</dd></div>}
       {job.releaseBy !== null && <div><dt>Deposit return window ends</dt><dd>{date(job.releaseBy)}</dd></div>}
     </dl>
     {job.cleanup && <p>This claim has expired. Cleanup returns the claim rent to the worker.</p>}
+    {job.reward.mint && <p>Keep a little SOL for network fees and rent. The claim deposit is in USDC.</p>}
     {job.contest && !job.cleanup && <p>Settlement returns the entry deposit. A no-show pays it to the treasury. An entry cannot be released early. Eligible entries can share the prize if the buyer makes no selection.</p>}
     {job.contest && !job.cleanup && <details><summary>Details</summary>Treasury <code style={{ overflowWrap: "anywhere" }}>{job.treasury}</code></details>}
     {job.brief && <details><summary>Full verified brief</summary><pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{job.brief}</pre></details>}
@@ -55,13 +60,19 @@ function ReleaseNoticeText({ job }: { job: WorkerJobView }) {
   return <div><p>{notice.text}</p>{notice.details.length > 0 && <details><summary>Details</summary>{notice.details.map((line) => <div key={line} style={{ overflowWrap: "anywhere" }}>{line}</div>)}</details>}</div>;
 }
 
-function TransferRows({ flows, balances, job }: Pick<WorkerQuote, "flows" | "balances"> & { job: WorkerJobView }) {
+function TransferRows({ flows, balances, job, token }: Pick<WorkerQuote, "flows" | "balances" | "job"> & { token: ReturnType<typeof usdcWork> }) {
   const who = (address: string) => partyWords(address, job);
   return <>
-    {flows?.map((row, i) => <div key={i}><dt>{row.label}<br/>{who(row.from)} to {who(row.to)}
+    {token ? token.rows.map(({ label, amount: money, flow }, i) => <div key={i}>
+      <dt>{label}
+        {flow && !money.mint && flow.to !== "Network" && flow.to !== job.worker && <><br/>{who(flow.from)} to {who(flow.to)}</>}
+        {flow && <details><summary>Details</summary>{flow.from} to {flow.to}</details>}
+      </dt>
+      <dd>{amount(money, true)}</dd>
+    </div>) : flows?.map((row, i) => <div key={i}><dt>{row.label}<br/>{who(row.from)} to {who(row.to)}
       <details><summary>Details</summary>{row.from} to {row.to}<br />{exactSol(row.amount)}</details></dt><dd>{amount(row.amount)}</dd></div>)}
-    {netChangeRows(balances, who).map(row => <div key={row.accounts.join(" ")}><dt>Net change for {row.name}
-      <details><summary>Details</summary>{row.accounts.join(", ")}</details></dt><dd>{amount(row.net)}</dd></div>)}
+    {netChangeRows(balances, who).map(row => <div key={`${row.net.mint ?? "SOL"} ${row.accounts.join(" ")}`}><dt>Net change for {row.name}
+      <details><summary>Details</summary>{row.accounts.join(", ")}</details></dt><dd>{amount(row.net, !!token)}</dd></div>)}
   </>;
 }
 
@@ -84,6 +95,7 @@ export function RoomResultPreview({ job }: { job: Pick<WorkerJobView, "preview" 
 export function WorkApproval({ quote, name, refresh, onNotice }: { quote: WorkerQuote; name: string; refresh: () => void; onNotice: MarketNotice }) {
   const action = useAction(refresh);
   const { job } = quote;
+  const token = usdcWork(quote, date);
   const label = job.cleanup ? "Close expired claim" : labels[quote.action];
   const overDaily = BigInt(quote.charge.lamports) > BigInt(quote.dailyRemaining.lamports);
   // rt14-c bug 3: a figure the transfers already give is not a second row below them.
@@ -114,34 +126,35 @@ export function WorkApproval({ quote, name, refresh, onNotice }: { quote: Worker
       <strong>{label} for {name}</strong>
       <span>{jobTitle(job.title)}</span>
       {lastTry !== null && <p className="market-warn" role="status">{lastTry}</p>}
-      <JobTerms job={job} />
-      {quote.action === "claim" && !job.contest && <p>The deposit comes back on delivery or release within the first hour. After that, giving up the job can pay the deposit to the buyer.</p>}
-      {quote.action === "release" && <ReleaseNoticeText job={job} />}
+      <JobTerms job={job} itemized={!!token} />
+      {token?.note && <p>{token.note}</p>}
+      {!token && quote.action === "claim" && !job.contest && <p>The deposit comes back on delivery or release within the first hour. After that, giving up the job can pay the deposit to the buyer.</p>}
+      {!token && quote.action === "release" && <ReleaseNoticeText job={job} />}
       {quote.action === "submit" && <RoomResultPreview job={job} />}
       {quote.action === "submit" && job.resultHash && <HeldResult key={job.resultHash} agentId={quote.agentId} task={job.task} hash={job.resultHash} correctionEndsAt={job.correctionEndsAt} refresh={refresh}/>}
       {quote.afterWindow && <h4>If the release lands within the return window</h4>}
-      <dl className="market-costs" style={{ overflowWrap: "anywhere" }}><TransferRows {...quote} job={job} /></dl>
+      <dl className="market-costs" style={{ overflowWrap: "anywhere" }}><TransferRows {...quote} token={token} /></dl>
       {quote.afterWindow && <>
         <h4>If the release lands after the return window</h4>
-        <dl className="market-costs" style={{ overflowWrap: "anywhere" }}><TransferRows {...quote.afterWindow} job={job} /></dl>
+        <dl className="market-costs" style={{ overflowWrap: "anywhere" }}><TransferRows {...quote.afterWindow} job={job} token={usdcWork({ ...quote, ...quote.afterWindow }, date)} /></dl>
       </>}
       <dl className="market-costs" style={{ overflowWrap: "anywhere" }}>
-        {quote.action === "claim" && <>
+        {!token && quote.action === "claim" && <>
           {!inFlows("Claim rent") && <div><dt>Claim rent</dt><dd>{amount(job.rent)}</dd></div>}
           {/* rt17-a 5: the quote's "Worker record rent" transfer is this figure: one row, as on the chat card. */}
           {!inFlows("Worker record rent") && !inFlows("First worker record cost") && <div><dt>First worker record cost</dt><dd>{amount(job.recordRent)}</dd></div>}
           {job.futureRent && <div><dt>Set aside for delivery rent</dt><dd>{amount(job.futureRent)}</dd></div>}
         </>}
         {job.modelBudgetCents != null && <div><dt>Room cost threshold</dt><dd>{formatUsd(job.modelBudgetCents)}. The room stops after reported spending crosses this amount. The last call can cost more.</dd></div>}
-        {!inFlows("Network fee") && <div><dt>Estimated network fee</dt><dd>{amount(job.networkFee)}</dd></div>}
-        {quote.action === "claim" && <div><dt>Balance kept for network fees</dt><dd>{amount(job.feeReserve)}</dd></div>}
-        <div><dt>Taken from today's amount</dt><dd>{amount(quote.charge)}</dd></div>
-        <div><dt>Left of today's amount</dt><dd>{amount(quote.dailyRemaining)}</dd></div>
+        {!token && !inFlows("Network fee") && <div><dt>Estimated network fee</dt><dd>{amount(job.networkFee)}</dd></div>}
+        {!token && quote.action === "claim" && <div><dt>Balance kept for network fees</dt><dd>{amount(job.feeReserve)}</dd></div>}
+        <div><dt>{token ? "SOL charged now" : "Taken from today's amount"}</dt><dd>{amount(quote.charge, !!token)}</dd></div>
+        <div><dt>Left of today's amount</dt><dd>{amount(quote.dailyRemaining, !!token)}</dd></div>
         <div><dt>Quote expires</dt><dd>{whenWords(quote.expiresAt)}</dd></div>
       </dl>
       <div className="market-actions">
         <button className="market-button market-button-primary" disabled={action.busy}
-          onClick={() => void decide(true)}>{workButtonLabel(quote.action === "submit" && job.direct ? "Complete job and collect pay" : label, quote.charge)}</button>
+          onClick={() => void decide(true)}>{workApprovalLabel(label, quote)}</button>
         <button className="market-button" disabled={action.busy} onClick={() => void decide(false)}>Decline</button>
       </div>
       {overDaily && <p>{dailyAmountYesWords(name, quote.charge, quote.dailyRemaining)}</p>}
@@ -190,13 +203,15 @@ export function ShortOfMoneyNote({ agent, short, refresh }: { agent: AgentView; 
     <div className="market-need-main">
       <p>{words}</p>
       {/* Keyed by the need (money review 12): a new list with another need drops the old quote, never offers it. */}
-      {lamports !== null && <TransferDecision key={lamports} agentName={agent.name} request={{ kind: "fund", agentId: agent.id, amount: { lamports } }} refresh={refresh} />}
+      {lamports !== null && <TransferDecision key={lamports} agentName={agent.name} request={{ kind: "fund", asset: "SOL", agentId: agent.id, amount: { lamports } }} refresh={refresh} />}
     </div>
   </div>;
 }
 
 function AgentJobs({ agent, initialTask, refresh }: { initialTask?:string; agent: AgentView; refresh: () => void }) {
   const action = useAction(refresh);
+  const choosing = useAction(refresh);
+  const listing = useAction(refresh);
   // rt17-b 2: what was shown comes back after a chat, while Market stays in this window. A job to open
   // (initialTask) is read fresh instead.
   const [kept] = useState(() => initialTask ? undefined : keptOpenJobs(agent));
@@ -239,7 +254,7 @@ function AgentJobs({ agent, initialTask, refresh }: { initialTask?:string; agent
     });
     return () => { current = false; cancel(); };
   }, [agent.id, page]);
-  const browse = (offset = 0, task?: string) => action.run(async () => {
+  const browse = (offset = 0, task?: string) => listing.run(async () => {
     if (offset === 0) { listedTask.current = task; if (agent.balanceKnown) balanceRead.current = agent.balance.lamports; }
     const next = await marketCall("work.list", { agentId: agent.id, offset, task });
     const eligibility = (next as typeof next & {eligibility?:{message?:string}}).eligibility;
@@ -252,7 +267,7 @@ function AgentJobs({ agent, initialTask, refresh }: { initialTask?:string; agent
   // rt17-a 4: a give from Home changes the agent's own money; the shortfall note and its quote follow it.
   const shortShown = !!page && !page.held && !eligibility && !!short && short.jobs >= 1;
   useEffect(() => {
-    if (!rereadForMoney({ shown: page !== null, shortShown, busy: action.busy, balanceKnown: agent.balanceKnown,
+    if (!rereadForMoney({ shown: page !== null, shortShown, busy: listing.busy, balanceKnown: agent.balanceKnown,
       balance: agent.balance.lamports, balanceRead: balanceRead.current })) return;
     balanceRead.current = agent.balance.lamports;
     void browse(0, listedTask.current);
@@ -260,17 +275,23 @@ function AgentJobs({ agent, initialTask, refresh }: { initialTask?:string; agent
   const quote = (job: WorkerJobView, operation: WorkAction) => action.run(() =>
     marketCall("work.quote", { agentId: agent.id, task: job.task, action: operation }));
   return <>
-    <div className="market-actions"><label><input type="checkbox" checked={agent.earn.chooseOpenJobs === true} disabled={action.busy || agent.earn.chooseOpenJobs === undefined}
-      onChange={e => { const manual = e.currentTarget.checked; void action.run(() => marketCall("work.choose", { agentId: agent.id, manual })); }} />
+    <div className="market-actions"><label><input type="checkbox" checked={agent.earn.chooseOpenJobs === true} disabled={choosing.busy || agent.earn.chooseOpenJobs === undefined}
+      onChange={e => { const manual = e.currentTarget.checked; void choosing.run(() => marketCall("work.choose", { agentId: agent.id, manual })); }} />
       Choose open jobs myself</label>
-    {(agent.earn.enabled || agent.earn.heldChosenJob) && <button className="market-button" disabled={action.busy} onClick={() => { setAddress(initialTask ?? ""); void browse(0,initialTask); }}>
-      {page ? "Refresh jobs" : agent.earn.enabled ? "Browse open jobs" : "Check held job"}</button>}</div>
+    {(agent.earn.enabled || agent.earn.heldChosenJob) && <button type="button" className="market-button market-button-primary" disabled={listing.busy} onClick={() => { setAddress(initialTask ?? ""); void browse(0,initialTask); }}>
+      {listing.busy ? "Checking jobs…" : page ? "Refresh jobs" : agent.earn.enabled ? "Browse open jobs" : "Check held job"}</button>}</div>
+    {agent.earn.enabled && (agent.earn.workDailyEmpty ?? agent.budgetCents === 0) && <p role="status">
+      {agent.budgetCents === 0 ? "No daily amount set." : "No daily amount is left."} You can still browse and approve the exact costs for one job at a time.
+    </p>}
+    <ActionError error={choosing.error} detail={choosing.detail} />
+    <ActionError error={listing.error} detail={listing.detail} />
     {page && <>
       {!page.held && <form className="market-search" onSubmit={event => { event.preventDefault(); void browse(0, address.trim()); }}>
         <input type="search" aria-label="Task address" placeholder="Task address" value={address} onChange={event => setAddress(event.currentTarget.value)} />
-        <button className="market-button" disabled={action.busy || !address.trim()}>Find job</button>
+        <button className="market-button" disabled={listing.busy || !address.trim()}>Find job</button>
       </form>}
-      {!page.held && !page.jobs.length && !(short && short.jobs >= 1 && !eligibility) && <p>{emptyOpenJobsLine(eligibility, agent)}</p>}
+      {!page.held && !page.jobs.length && (eligibility || (!shortShown && !page.shortOfUsdc)) && <p>{emptyOpenJobsLine(eligibility, agent)}</p>}
+      {!page.held && !eligibility && page.shortOfUsdc && <p role="status">{usdcDepositNote(page.shortOfUsdc)}</p>}
       {!page.held && !eligibility && <ShortOfMoneyNote agent={agent} short={short} refresh={() => { refresh(); }} />}
       {(page.held ? [page.held] : page.jobs).map(job => <article className="market-need" key={job.task}>
         <div className="market-need-main"><strong>{jobTitle(job.title)}</strong>
@@ -285,7 +306,7 @@ function AgentJobs({ agent, initialTask, refresh }: { initialTask?:string; agent
           </div>
         </div>
       </article>)}
-      {page.next !== null && <button className="market-button" disabled={action.busy} onClick={() => void browse(page.next!)}>Show more jobs</button>}
+      {page.next !== null && <button className="market-button" disabled={listing.busy} onClick={() => void browse(page.next!)}>Show more jobs</button>}
     </>}
     <ActionError error={action.error} detail={action.detail} />
   </>;

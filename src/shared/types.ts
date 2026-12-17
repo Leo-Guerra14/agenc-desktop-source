@@ -90,6 +90,10 @@ export interface LocalModelDetail {
 }
 
 export interface UsageInfo {
+  /** Every priced call in this row used the native DeepSeek API. */
+  readonly deepSeekNative?: true;
+  /** Core's time-adjusted estimate for native DeepSeek. Keep costUsd for budgets. */
+  readonly deepSeekBilledEstimateUsd?: number;
   readonly reasoningEffort?: string;
   readonly inputTokens: number;
   readonly outputTokens: number;

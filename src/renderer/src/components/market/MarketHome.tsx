@@ -23,9 +23,11 @@ import type {
   WalletOverview,
 } from "../../../../vendor/agenc-wallet/types.js";
 import type { MarketBackupInfo, MarketEarningState, MarketJobDoors, MarketJobDoorsState, MarketJobWorker, MarketJobWorkerState, MarketPlaceUse } from "../../../../shared/market.js";
-import { isOutsideAgentScope, validListingPeriod } from "../../../../shared/market.js";
-import { UNREAD_BALANCE, balanceUnread, dayText, dollarsText, marketBalance, marketCall, marketDollars, marketMessage, openTakeJobsSettings, parseDollars, serviceWords, timeAgo, type MarketData } from "../../market.js";
-import { ActionError, CopyButton, DollarInput, MarketSelect, Sheet, add, isZero, plainDollars, useAction } from "./parts.js";
+import { isOutsideAgentScope, usdcUnits, validListingPeriod } from "../../../../shared/market.js";
+import { UNREAD_BALANCE, balanceUnread, dayText, dollarsText, marketBalanceTotal, marketCall, marketDollars, marketMessage, openTakeJobsSettings, parseDollars, serviceWords, timeAgo, type MarketData } from "../../market.js";
+import { CurrencyChoice, UsdcInput } from "./CurrencyChoice.js";
+import { exactAmount, formatUsd, parseUsdc, USDC_MINT } from "../../../../vendor/agenc-wallet/format.js";
+import { ActionError, CopyButton, DollarInput, MarketSelect, Sheet, isZero, plainDollars, useAction } from "./parts.js";
 import { useOfferEditQuote } from "./offerEditQuote.js";
 import { QrCode } from "./QrCode.js";
 import { AgencLogo } from "../AgencLogo.js";
@@ -42,13 +44,107 @@ export interface MarketProject {
 }
 
 const ADDRESS = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+const UNREAD_USDC = "USDC unavailable";
 
-function total(amounts: readonly Money[], priced: boolean): Money {
-  return amounts.reduce(add, { lamports: "0", usdCents: priced ? 0 : null });
+function showsUsdc(overview: WalletOverview, account: Pick<AgentView, "usdcBalance"> = overview.main): boolean {
+  return overview.usdcEnabled || account.usdcBalance != null;
+}
+
+/** Count each reading once for both the dollar total and its exact USDC line. */
+function usdcTotal(rows: readonly (Money | null | undefined)[]): { usdcBalance?: Money; usdcText?: string } {
+  // An older wallet omits the field entirely. A null balance was not read.
+  if (rows.every(row => row === undefined)) return {};
+  let sum = 0n;
+  let unread = 0;
+  for (const row of rows) {
+    const units = usdcUnits(row);
+    if (units === null || units < 0n) unread++;
+    else sum += units;
+  }
+  if (unread === rows.length) return { usdcText: UNREAD_USDC };
+  if (sum === 0n && !unread) return {};
+  const units = String(sum);
+  const usdcBalance = { mint: USDC_MINT, decimals: 6, units, lamports: units, usdCents: null };
+  const known = exactAmount(usdcBalance);
+  return { usdcBalance, usdcText: unread ? `${known} · ${unread} not read` : known };
 }
 
 function shortAddress(address: string): string {
   return address.length > 12 ? `${address.slice(0, 4)}…${address.slice(-4)}` : address;
+}
+
+function BalanceAmount({ amount }: { readonly amount: Money }) {
+  const text = exactAmount(amount);
+  const [value, unit] = text.split(" ");
+  return (
+    <span data-market-exact-amount="">
+      {unit === "SOL" || unit === "USDC" ? <>{value} <span className="market-currency-unit">{unit}</span></> : text}
+    </span>
+  );
+}
+
+/** A USDC request always pins a number of base units, including Send everything. */
+export function transferAmount(usdc: boolean, text: string) {
+  if (usdc) {
+    const token = parseUsdc(text);
+    return token && { asset: "USDC" as const, amount: { units: token.units } };
+  }
+  const usdCents = parseDollars(text);
+  return usdCents ? { asset: "SOL" as const, amount: { usdCents } } : null;
+}
+
+type Withdrawal = { kind: "withdraw"; to: string } &
+  (NonNullable<ReturnType<typeof transferAmount>> | { asset: "SOL"; amount: "all" });
+
+/** Read once on "all". A previous balance must never become the amount of a new quote. */
+export async function freshUsdcAmount(
+  network: WalletOverview["network"], address: string, agentId?: string, applyOverview?: MarketData["applyOverview"],
+) {
+  const overview = await marketCall("overview", { fresh: true });
+  const source = agentId === undefined ? overview.main : overview.agents.find(agent => agent.id === agentId);
+  if (overview.offline || overview.network !== network || source?.address !== address || !source.usdcBalance)
+    throw new Error(UNREAD_USDC);
+  const units = usdcUnits(source.usdcBalance);
+  if (units === null || units < 0n) throw new Error(UNREAD_USDC);
+  applyOverview?.(overview);
+  if (units === 0n) throw new Error("No USDC to transfer.");
+  const text = exactAmount(source.usdcBalance).split(" ")[0]!;
+  const token = parseUsdc(text);
+  if (!token) throw new Error(UNREAD_USDC);
+  return { text, units: token.units };
+}
+
+function useUsdcTransfer({ overview, applyOverview }: MarketData, resetInputs: () => void, agent?: AgentView) {
+  type Amount = Awaited<ReturnType<typeof freshUsdcAmount>>;
+  const [amount, setAmount] = useState<Amount>();
+  const [usdc, setUsdc] = useState(false);
+  const action = useAction(() => {});
+  const reading = useRef(0);
+  const address = agent?.address ?? overview.main.address;
+  useEffect(() => () => { reading.current++; }, [overview.network, overview.main.address, address, agent?.id]);
+  const read = async () => {
+    const id = ++reading.current;
+    let next: Amount | undefined;
+    await action.run(async () => {
+      next = await freshUsdcAmount(overview.network, address, agent?.id, fresh => {
+        if (fresh.main.address !== overview.main.address) throw new Error(UNREAD_USDC);
+        if (id === reading.current) applyOverview?.(fresh);
+      });
+    });
+    if (id !== reading.current) return;
+    // A failed renewal clears the previous amount and leaves the error by the input.
+    setAmount(next);
+    return next?.units;
+  };
+  const clear = () => { reading.current++; setAmount(undefined); action.clear(); };
+  const enabled = showsUsdc(overview) && overview.capabilities?.includes("usdc-transfers");
+  const onChange = (next: boolean) => { clear(); setUsdc(next); resetInputs(); };
+  // Never reuse a USDC input as SOL if support disappears while the form is open.
+  useEffect(() => { if (usdc && !enabled) onChange(false); }, [usdc, enabled]);
+  return {
+    ...action, clear, choice: { enabled, usdc, onChange }, amount, renew: amount && read,
+    start: () => { setAmount(undefined); void read(); },
+  };
 }
 
 function BalanceCard({ data, practice, fee, onWantFee, refresh }: {
@@ -63,26 +159,48 @@ function BalanceCard({ data, practice, fee, onWantFee, refresh }: {
   const [open, setOpen] = useState<"add" | "send" | null>(null);
   const [to, setTo] = useState("");
   const [amount, setAmount] = useState("");
-  const [confirming, setConfirming] = useState<"amount" | "all" | null>(null);
-  const send = useAction(refresh);
+  const [withdrawal, setWithdrawal] = useState<Withdrawal | null>(null);
   const { overview } = data;
   const address = overview.main.address;
+  const send = useUsdcTransfer(data, () => { setAmount(""); setWithdrawal(null); });
+  const { usdc } = send.choice;
   const priced = overview.solUsd !== null;
-  const cents = parseDollars(amount);
+  const selected = transferAmount(usdc, amount);
   const target = to.trim();
-  const goodAddress = ADDRESS.test(target);
+  const confirming: Withdrawal | null = send.amount
+    ? { kind: "withdraw", to: target, asset: "USDC", amount: { units: send.amount.units } } : withdrawal;
+  const own = target === address || overview.agents.some(agent => agent.address === target);
+  const goodAddress = ADDRESS.test(target) && !own;
 
   const close = (): void => {
     setOpen(null);
-    setConfirming(null);
+    setWithdrawal(null);
     send.clear();
   };
   // Offline, a balance that was never read reads "Unavailable", not 0; one that was read is its dollars, 0 included.
   const unread = balanceUnread(overview.main.balanceKnown);
-  const balance = unread ? null : marketDollars(overview.main.balance);
-  const figure = <strong className={unread ? "market-balance-figure market-balance-unread" : "market-balance-figure"}>
-    {marketBalance(overview.main.balance, overview.main.balanceKnown)}
-  </strong>;
+  const showUsdc = showsUsdc(overview);
+  const balance = marketBalanceTotal(overview.main);
+  const solBalance = !unread && confirming?.amount === "all" ? marketDollars(overview.main.balance) : null;
+  // The full-size line fits through $9,999,999.99. Keep the cents on longer figures, too.
+  const figureStyle = unread ? " market-balance-unread" : balance && balance.length > 13 ? " market-balance-long" : "";
+  const figure = (
+    <div className="market-balance-main">
+      <span className="market-label">Your balance</span>
+      <strong className={`market-balance-figure${figureStyle}`}>
+        {balance}
+      </strong>
+      {(showUsdc || (!unread && overview.main.usdcBalance !== undefined)) && (
+        <small className="market-currencies">
+          {!unread && <BalanceAmount amount={overview.main.balance} />}
+          {!unread && showUsdc && " "}
+          {overview.main.usdcBalance
+            ? <BalanceAmount amount={overview.main.usdcBalance} />
+            : showUsdc && <span className="market-currency-unavailable">{UNREAD_USDC}</span>}
+        </small>
+      )}
+    </div>
+  );
   const feeText = marketDollars(fee);
   const actions = (
     <div className="market-actions">
@@ -91,7 +209,7 @@ function BalanceCard({ data, practice, fee, onWantFee, refresh }: {
           close();
           return;
         }
-        setConfirming(null);
+        close();
         setOpen("add");
         if (!practice) onWantFee();
       }}>
@@ -104,19 +222,41 @@ function BalanceCard({ data, practice, fee, onWantFee, refresh }: {
       )}
     </div>
   );
-  // What the agents hold is unknown while one of their balances could not be read.
-  const agentsUnread = overview.agents.some((agent) => balanceUnread(agent.balanceKnown));
-  const totals = [
-    { label: "With your agents", amount: total(overview.agents.map((agent) => agent.balance), priced), unknown: agentsUnread },
-    { label: "Held in jobs", amount: overview.held, unknown: false },
-    // What agents paid, and what the balance paid for requests the person posted.
-    { label: "Spent on jobs", amount: total([...overview.agents.map((agent) => agent.spent), ...(overview.main.spent ? [overview.main.spent] : [])], priced), unknown: false },
-    { label: "Earned", amount: total(overview.agents.map((agent) => agent.earned), priced), unknown: false },
-  ].filter(({ amount }) => amount.usdCents !== null);
+  const { main, agents } = overview;
+  const groups = [
+    {
+      label: "With your agents", usdcLabel: "USDC with agents",
+      balance: agents.map(agent => agent.balance),
+      balanceKnown: agents.every(agent => !balanceUnread(agent.balanceKnown)),
+      ...usdcTotal(agents.some(agent => showsUsdc(overview, agent)) ? agents.map(agent => agent.usdcBalance) : []),
+    },
+    {
+      label: "Held in jobs", usdcLabel: "USDC held in jobs",
+      balance: overview.held,
+      ...usdcTotal([main.usdcHeld, ...agents.map(agent => agent.usdcHeld)]),
+    },
+    {
+      label: "Spent on jobs", usdcLabel: "USDC spent",
+      balance: [...agents.map(agent => agent.spent), ...(main.spent ? [main.spent] : [])],
+      ...usdcTotal([main.usdcSpent, ...agents.map(agent => agent.usdcSpent)]),
+    },
+    {
+      label: "Earned", usdcLabel: "USDC earned",
+      balance: agents.map(agent => agent.earned),
+      ...usdcTotal(agents.map(agent => agent.usdcEarned)),
+    },
+  ];
+  // Only Held in jobs comes with its own estimate when the overview has no SOL rate.
+  const totals = groups.filter(group => priced || !Array.isArray(group.balance))
+    .map(group => ({ label: group.label, value: marketBalanceTotal(group) }))
+    .filter(row => row.value !== null);
+  for (const { usdcLabel, usdcText } of groups) {
+    if (usdcText !== undefined) totals.push({ label: usdcLabel, value: usdcText });
+  }
   const stats = totals.length > 0 && (
     <dl className="market-stats">
-      {totals.map(({ label, amount, unknown }) => (
-        <div key={label}><dt>{label}</dt><dd>{unknown ? UNREAD_BALANCE : marketDollars(amount)}</dd></div>
+      {totals.map(({ label, value }) => (
+        <div key={label}><dt>{label}</dt><dd>{value}</dd></div>
       ))}
     </dl>
   );
@@ -124,17 +264,13 @@ function BalanceCard({ data, practice, fee, onWantFee, refresh }: {
   return (
     <section className={timelineEnabled() ? "market-balance market-wallet" : "market-balance"} aria-label="Your balance">
       {timelineEnabled() ? (
-        // With the switch on, the balance is a card of its own (product decision, 2026-11-18: "look more like a real
-        // card"), with the actions and the totals beside it. The address's last four sit where a card's
-        // number would.
         <>
           <div className="market-card">
-            <AgencLogo className="market-card-mark" />
-            {figure}
-            <div className="market-card-foot">
-              <span className="market-label">Your balance</span>
+            <div className="market-card-head">
+              <AgencLogo className="market-card-mark" />
               {address.length > 4 && <span className="market-card-number" title={address}><span aria-hidden="true">•••• </span>{address.slice(-4)}</span>}
             </div>
+            {figure}
           </div>
           <div className="market-wallet-side">
             {actions}
@@ -144,10 +280,7 @@ function BalanceCard({ data, practice, fee, onWantFee, refresh }: {
       ) : (
         <>
           <div className="market-balance-top">
-            <div className="market-balance-main">
-              <span className="market-label">Your balance</span>
-              {figure}
-            </div>
+            {figure}
             {actions}
           </div>
           {stats}
@@ -162,7 +295,7 @@ function BalanceCard({ data, practice, fee, onWantFee, refresh }: {
               <QrCode text={address} label="Your balance's address as a code to scan" />
               <div className="market-add-steps">
                 <ol>
-                  <li>In your exchange or wallet app, choose Send or Withdraw, and pick SOL.</li>
+                  <li>In your exchange or wallet app, choose Send or Withdraw, and pick {overview.usdcEnabled ? "SOL or USDC" : "SOL"}.</li>
                   <li>Scan this code with your phone, or copy the address below.</li>
                   <li>The money shows up here about a minute after it arrives.</li>
                 </ol>
@@ -175,7 +308,7 @@ function BalanceCard({ data, practice, fee, onWantFee, refresh }: {
                     ? `Job costs start at about ${feeText} on top of the price. Market shows the full quote before you pay.`
                     : "A few dollars is plenty to start."}
                 </p>
-                <p className="market-muted">Only send SOL on the Solana network. Anything else sent here is lost.</p>
+                <p className="market-muted">{overview.usdcEnabled ? "Use the Solana network for SOL and USDC. Keep a little SOL for fees and rent." : "Only send SOL on the Solana network. Anything else sent here is lost."}</p>
               </div>
             </div>
           )}
@@ -187,33 +320,43 @@ function BalanceCard({ data, practice, fee, onWantFee, refresh }: {
             <>
               <label className="market-field">
                 <span>Send to this address</span>
-                <input value={to} spellCheck={false} autoComplete="off" placeholder="A Solana address" onChange={(event) => setTo(event.target.value)} />
+                <input value={to} disabled={send.busy} spellCheck={false} autoComplete="off" placeholder="A Solana address" onChange={(event) => setTo(event.target.value)} />
               </label>
-              {target.length > 0 && !goodAddress && <p className="market-muted">That does not look like a Solana address yet.</p>}
+              {target.length > 0 && !goodAddress && <p className="market-muted">{own
+                ? "That address belongs to you or one of your agents." : "That does not look like a Solana address yet."}</p>}
               <div className="market-inline">
-                <DollarInput label="Amount in dollars" value={amount} onChange={setAmount} disabled={send.busy} />
-                <button type="button" className="market-button market-button-primary" disabled={send.busy || !goodAddress || !cents} onClick={() => setConfirming("amount")}>
+                <CurrencyChoice {...send.choice} disabled={send.busy} />
+                {usdc ? <UsdcInput transfer label="Amount to send in USDC" value={amount} onChange={value => { send.clear(); setAmount(value); }} disabled={send.busy} />
+                  : <DollarInput label="Amount in dollars" value={amount} onChange={setAmount} disabled={send.busy} />}
+                <button type="button" className="market-button market-button-primary" disabled={send.busy || !goodAddress || !selected}
+                  onClick={() => selected && setWithdrawal({ kind: "withdraw", to: target, ...selected })}>
                   Send
                 </button>
-                <button type="button" className="market-button" disabled={send.busy || !goodAddress || isZero(overview.main.balance)} onClick={() => setConfirming("all")}>
-                  Send everything
+                <button type="button" className="market-button" disabled={send.busy || !goodAddress || (!usdc && isZero(overview.main.balance))}
+                  onClick={() => usdc
+                    ? send.start()
+                    : setWithdrawal({ kind: "withdraw", to: target, asset: "SOL", amount: "all" })}>
+                  {send.busy ? "Checking balance…" : "Send everything"}
                 </button>
               </div>
             </>
           ) : (
             <>
               <p>
-                Send <strong>{confirming === "all" ? <>everything{balance !== null && ` (${balance})`}</> : `$${dollarsText(cents ?? 0)}`}</strong> to this address?
+                Send <strong>{confirming.asset === "USDC"
+                  ? exactAmount({ ...confirming.amount, mint: USDC_MINT, decimals: 6, lamports: confirming.amount.units, usdCents: null })
+                  : confirming.amount === "all" ? <>all SOL{solBalance !== null && ` (${solBalance})`}</>
+                  : formatUsd(confirming.amount.usdCents)}</strong> to this address?
               </p>
               <div className="market-address">
-                <code>{target}</code>
+                <code>{confirming.to}</code>
               </div>
               <p className="market-muted">Money sent out cannot be called back. Check the address one more time.</p>
               <div className="market-actions">
                 {/* Only a quote shown here, confirmed by its ID, moves the money. */}
-                <TransferDecision key={target + confirming + cents} refresh={refresh} request={{kind:"withdraw",to:target,amount:confirming === "all" ? "all" : {usdCents:cents!}}}
-                  onDone={() => { setConfirming(null); setOpen(null); setTo(""); setAmount(""); }}/>
-                <button type="button" className="market-button" disabled={send.busy} onClick={() => setConfirming(null)}>
+                <TransferDecision refresh={refresh} request={confirming} renewAll={send.renew}
+                  onDone={() => { close(); setTo(""); setAmount(""); }}/>
+                <button type="button" className="market-button" disabled={send.busy} onClick={() => { send.clear(); setWithdrawal(null); }}>
                   Go back
                 </button>
               </div>
@@ -258,9 +401,8 @@ function BackupCard({ overview, onNotice, refresh }: {
   const { backup } = overview;
   const state = backup.at === null ? "never" : backup.upToDate ? "ok" : "stale";
   // A balance that could not be read may hold money: warn as if it does.
-  const mayHold = (amount: Money, known: boolean | undefined): boolean => !isZero(amount) || balanceUnread(known);
-  const holdsMoney = mayHold(overview.main.balance, overview.main.balanceKnown)
-    || overview.agents.some((agent) => mayHold(agent.balance, agent.balanceKnown));
+  const holdsMoney = [overview.main, ...overview.agents].some(({ balance, balanceKnown, usdcBalance }) =>
+    !isZero(balance) || balanceUnread(balanceKnown) || (usdcBalance !== undefined && usdcUnits(usdcBalance) !== 0n));
 
   const close = (): void => {
     setOpen(null);
@@ -349,7 +491,9 @@ function BackupCard({ overview, onNotice, refresh }: {
           </strong>
           <span className="market-muted">
             {state === "never"
-              ? "The keys to this money are only on this computer. Save a backup so you can get it back if the computer is lost, broken or reset."
+              ? holdsMoney
+                ? "Your keys are only on this computer. Save a backup to protect your money."
+                : "Save a backup so you can restore this wallet on another computer."
               : state === "stale"
                 ? `An agent was added since your backup on ${dayText(backup.at as number)}. Its money is not in that file.`
                 : `Your last backup is from ${dayText(backup.at as number)}. It covers your balance and every agent.`}
@@ -425,7 +569,7 @@ function BackupCard({ overview, onNotice, refresh }: {
               <p className="market-warn-box">
                 Restoring replaces the balance and the agents on this computer with the ones in the backup. What is here now is moved aside on this
                 computer, not deleted.
-                {holdsMoney ? " There is money here now: send it out or back it up first, or it will be hard to reach afterwards." : ""}
+                {holdsMoney && " Back up this wallet first. You could lose access to its money."}
               </p>
               <label className="market-field">
                 <span>The backup's password</span>
@@ -784,11 +928,12 @@ function OfferSetting({ agentId, offer, wordsCost, fundingTotal, disabled, run, 
 }) {
   const [summary, setSummary] = useState(offer.summary);
   const [editedPrice, setPrice] = useState<string | null>(null);
-  const price = editedPrice ?? (offer.price.usdCents === null ? "" : dollarsText(offer.price.usdCents));
+  const usdc = !!offer.price.mint;
+  const originalPrice = usdc ? exactAmount(offer.price).split(" ")[0]! : offer.price.usdCents === null ? "" : dollarsText(offer.price.usdCents);
+  const price = editedPrice ?? originalPrice;
   const editor = useSellerTerms(offer);
-  const priceCents = parseDollars(price);
-  const originalPrice = offer.price.usdCents === null ? "" : dollarsText(offer.price.usdCents);
-  const amount = editor.native ? { lamports: editor.native } :
+  const priceCents = usdc ? null : parseDollars(price);
+  const amount = usdc ? parseUsdc(price) : editor.native ? { lamports: editor.native } :
     editedPrice === null && /^[1-9][0-9]*$/.test(offer.price.lamports) ? { lamports: offer.price.lamports } : priceCents ? { usdCents: priceCents } : null;
   const newWords = serviceWords(summary) !== offer.summary || (["tags", "inputs", "outputs"] as const).some((field) =>
     JSON.stringify(editor.terms[field]) !== JSON.stringify(offer.terms?.[field] ?? []));
@@ -814,9 +959,10 @@ function OfferSetting({ agentId, offer, wordsCost, fundingTotal, disabled, run, 
       <div className="market-inline market-offer">
         <input className="market-text market-text-wide" aria-label={`What the buyer of ${offer.name} gets`} maxLength={280} placeholder="What the buyer gets, in a sentence"
           value={summary} disabled={disabled} onChange={(event) => setSummary(event.target.value)} />
-        <DollarInput label={`Price of ${offer.name}`} value={price} onChange={setPrice} disabled={disabled || !!editor.native} />
+        {usdc ? <UsdcInput label={`Price of ${offer.name} in USDC`} value={price} onChange={setPrice} disabled={disabled} />
+          : <DollarInput label={`Price of ${offer.name}`} value={price} onChange={setPrice} disabled={disabled || !!editor.native} />}
         <SupplierSettings editor={editor} seller={agentId} disabled={disabled}/>
-        <SellerTermsEditor {...roomRehearsal(agentId)} editor={editor} listed={offer.listed} disabled={disabled} offer={offer} />
+        <SellerTermsEditor usdc={usdc} {...roomRehearsal(agentId)} editor={editor} listed={offer.listed} disabled={disabled} offer={offer} />
         {offer.wanted ? (
           <>
             <button type="button" className="market-button market-button-primary"
@@ -844,9 +990,10 @@ function OfferSetting({ agentId, offer, wordsCost, fundingTotal, disabled, run, 
 }
 
 /** Offer a new service: a name, a sentence and a price. */
-function NewOfferSetting({ agentId, first, earning, offerCost, disabled, review }: {
+function NewOfferSetting({ usdcEnabled, agentId, first, earning, offerCost, disabled, review }: {
   readonly agentId:string;
   readonly review: ReviewSeller;
+  readonly usdcEnabled?: boolean;
   /** The agent offers nothing yet. */
   readonly first: boolean;
   readonly earning: WalletOverview["earning"];
@@ -857,9 +1004,10 @@ function NewOfferSetting({ agentId, first, earning, offerCost, disabled, review 
   const [name, setName] = useState("");
   const [summary, setSummary] = useState("");
   const [price, setPrice] = useState(dollarsText(50));
+  const [usdc,setUsdc] = useState(false);
   const editor = useSellerTerms();
-  const priceCents = parseDollars(price);
-  const amount = editor.native ? { lamports: editor.native } : priceCents ? { usdCents: priceCents } : null;
+  const priceCents = usdc ? null : parseDollars(price);
+  const amount = usdc ? parseUsdc(price) : editor.native ? { lamports: editor.native } : priceCents ? { usdCents: priceCents } : null;
   const offer = (): void => {
     if (amount) review({ offer: { name: name.trim(), summary: summary.trim(), price: amount, terms: editor.terms } },
       () => { setName(""); setSummary(""); setPrice(dollarsText(50)); editor.reset(); });
@@ -884,9 +1032,12 @@ function NewOfferSetting({ agentId, first, earning, offerCost, disabled, review 
           value={name} disabled={disabled} onChange={(event) => setName(event.target.value)} />
         <input className="market-text market-text-wide" aria-label="What the buyer gets" maxLength={280} placeholder="What the buyer gets, in a sentence"
           value={summary} disabled={disabled} onChange={(event) => setSummary(event.target.value)} />
-        <DollarInput label="Price of the service" value={price} onChange={setPrice} disabled={disabled || !!editor.native} />
+        <CurrencyChoice enabled={usdcEnabled} usdc={usdc} disabled={disabled}
+          onChange={next => {setUsdc(next); setPrice(""); editor.setSol("");}} />
+        {usdc ? <UsdcInput label="Price of the service in USDC" value={price} onChange={setPrice} disabled={disabled} />
+          : <DollarInput label="Price of the service" value={price} onChange={setPrice} disabled={disabled || !!editor.native} />}
         <SupplierSettings editor={editor} seller={agentId} disabled={disabled}/>
-        <SellerTermsEditor {...roomRehearsal(agentId)} editor={editor} listed={false} disabled={disabled} />
+        <SellerTermsEditor usdc={usdc} {...roomRehearsal(agentId)} editor={editor} listed={false} disabled={disabled} />
         <button type="button" className="market-button market-button-primary"
           disabled={disabled || name.trim().length === 0 || summary.trim().length === 0 || !amount || !!editor.problem} onClick={offer}>
           Offer it
@@ -960,7 +1111,8 @@ function StopEarningSetting({ agent, disabled, run }: {
   );
 }
 
-function AgentRow({ agent, usedInChats, projects, earning, earningState, keyLine = null, practice, practiceAvailable, used, walletUse, startNaming, connections, refresh }: {
+function AgentRow({ data, agent, usedInChats, projects, earning, earningState, keyLine = null, practice, practiceAvailable, used, walletUse, startNaming, connections, refresh }: {
+  readonly data: MarketData;
   readonly agent: AgentView;
   /** Real money with no API key for paid jobs: why this agent takes no jobs (`noPaidJobKey`). */
   readonly keyLine?: string | null;
@@ -989,6 +1141,10 @@ function AgentRow({ agent, usedInChats, projects, earning, earningState, keyLine
   const [otherBudget, setOtherBudget] = useState(false);
   const [budget, setBudget] = useState(dollarsText(agent.budgetCents || 1000));
   const [give, setGive] = useState("5.00");
+  const [manualTake, setManualTake] = useState("");
+  const takeAll = useUsdcTransfer(data, () => { setGive(""); setManualTake(""); }, agent);
+  const { usdc } = takeAll.choice;
+  const take = takeAll.amount?.text ?? manualTake;
   const [minPay, setMinPay] = useState(dollarsText(agent.earn.minPayCents || 10));
   const offers = agent.earn.offers;
   const paidModel = usePaidJobModel(offers.some((offer) => offer.wanted), practice);
@@ -1000,7 +1156,8 @@ function AgentRow({ agent, usedInChats, projects, earning, earningState, keyLine
   const reviewing = action.busy || seller.review !== null;
   const panelId = useId();
 
-  const giveCents = parseDollars(give);
+  const funding = transferAmount(usdc, give);
+  const reclaim = transferAmount(true, take);
   const budgetCents = parseDollars(budget);
   const minPayCents = parseDollars(minPay);
   const limited = earningNote(earning, practice, practiceAvailable, earningState);
@@ -1027,11 +1184,18 @@ function AgentRow({ agent, usedInChats, projects, earning, earningState, keyLine
   const working = agent.earn.enabled && (agent.earn.state === "watching" || agent.earn.state === "working");
   // A balance the wallet never read is unknown, not 0.
   const unread = balanceUnread(agent.balanceKnown);
-  const balance = unread ? null : marketDollars(agent.balance);
+  const showUsdc = showsUsdc(data.overview, agent);
+  const units = usdcUnits(agent.usdcBalance);
+  const usdcKnown = units !== null && units >= 0n;
+  const balance = unread || (showUsdc && !usdcKnown) ? null : marketBalanceTotal(agent);
   const spent = marketDollars(agent.spent);
   const earned = marketDollars(agent.earned);
   const amounts = [
-    unread ? "balance unavailable" : balance && `${balance} to spend`,
+    unread ? (showUsdc ? UNREAD_BALANCE : "balance unavailable") : balance ? `${balance} to spend` : exactAmount(agent.balance),
+    showUsdc && (agent.usdcBalance && usdcKnown ? exactAmount(agent.usdcBalance) : UNREAD_USDC),
+    agent.usdcHeld && !isZero(agent.usdcHeld) && `held ${exactAmount(agent.usdcHeld)}`,
+    agent.usdcSpent && !isZero(agent.usdcSpent) && `spent ${exactAmount(agent.usdcSpent)}`,
+    agent.usdcEarned && !isZero(agent.usdcEarned) && `earned ${exactAmount(agent.usdcEarned)}`,
     spent && `spent ${spent}`,
     earned && `earned ${earned}`,
   ].filter(Boolean).join(" · ");
@@ -1110,7 +1274,7 @@ function AgentRow({ agent, usedInChats, projects, earning, earningState, keyLine
               <span>Earns</span>
             </label>
           )}
-          <button type="button" className="market-button" aria-expanded={more} aria-controls={panelId} onClick={() => setMore(!more)}>
+          <button type="button" className="market-button" aria-expanded={more} aria-controls={panelId} onClick={() => { takeAll.clear(); setMore(!more); }}>
             {more ? "Done" : "More"}
           </button>
         </div>
@@ -1147,16 +1311,33 @@ function AgentRow({ agent, usedInChats, projects, earning, earningState, keyLine
               <small>{balance !== null && `${balance} is set aside for this agent. `}Give it more now, or take it back into your balance.</small>
             </div>
             <div className="market-inline">
-              <DollarInput label="Amount to give" value={give} onChange={setGive} disabled={action.busy} />
-              {giveCents !== null && giveCents > 0 && <TransferDecision key={agent.id + giveCents} agentName={agent.name} request={{kind:"fund",agentId:agent.id,amount:{usdCents:giveCents}}} refresh={refresh}/>}
-              {!isZero(agent.balance) && <details><summary>Take it all back</summary><TakeBackWarning agent={agent}/><TransferDecision agentName={agent.name} request={{kind:"reclaim",agentId:agent.id,amount:"all"}} refresh={refresh}/></details>}
+              <CurrencyChoice {...takeAll.choice} disabled={action.busy} />
+              {usdc ? <UsdcInput transfer label="Amount to give in USDC" value={give} onChange={setGive} disabled={action.busy} />
+                : <DollarInput label="Amount to give" value={give} onChange={setGive} disabled={action.busy} />}
+              {funding && <TransferDecision key={funding.asset + give} agentName={agent.name}
+                request={{ kind: "fund", agentId: agent.id, ...funding }} refresh={refresh} />}
+              {usdc ? <details key="USDC">
+                <summary>Take USDC back</summary>
+                <TakeBackWarning agent={agent} usdc />
+                <UsdcInput transfer label="Amount to take back in USDC" value={take} onChange={value => { takeAll.clear(); setManualTake(value); }} disabled={action.busy || takeAll.busy} />
+                <button type="button" className="market-link" disabled={action.busy || takeAll.busy}
+                  onClick={() => { setManualTake(""); takeAll.start(); }}>
+                  {takeAll.busy ? "Checking balance…" : "Take it all back"}
+                </button>
+                <ActionError error={takeAll.error} detail={takeAll.detail} />
+                {reclaim && <TransferDecision key={takeAll.amount ? "all" : take} agentName={agent.name} renewAll={takeAll.renew}
+                  request={{ kind: "reclaim", agentId: agent.id, ...reclaim }} refresh={refresh} />}
+              </details> : !isZero(agent.balance) && <details key="SOL">
+                <summary>Take it all back</summary><TakeBackWarning agent={agent}/>
+                <TransferDecision agentName={agent.name} request={{ kind: "reclaim", asset: "SOL", agentId: agent.id, amount: "all" }} refresh={refresh} />
+              </details>}
             </div>
           </div>
           {!practice && (
             <div className="market-setting market-agent-address">
               <div>
                 <span>Its own address</span>
-                <small>Every agent has its own. SOL sent straight to this address is this agent's to spend.</small>
+                <small>Every agent has its own. Money sent straight to this address is this agent's to spend.</small>
               </div>
               <div className="market-address market-address-small">
                 <code>{agent.address}</code>
@@ -1187,13 +1368,13 @@ function AgentRow({ agent, usedInChats, projects, earning, earningState, keyLine
           {!retired && earning !== "off" && <JobExtras agentId={agent.id} disabled={action.busy} />}
           {timelineEnabled() && !retired && earning !== "off" && <JobWorkerSetting agentId={agent.id} disabled={action.busy} />}
           {!retired && offers.map((offer) => (
-            <OfferSetting key={JSON.stringify([offer.id, offer.price.lamports, offer.summary, offer.terms])} agentId={agent.id} offer={offer} wordsCost={marketDollars(agent.earn.wordsCost)}
+            <OfferSetting key={JSON.stringify([offer.id, offer.price.mint, offer.price.lamports, offer.summary, offer.terms])} agentId={agent.id} offer={offer} wordsCost={marketDollars(agent.earn.wordsCost)}
               fundingTotal={fundingTotal} disabled={reviewing} run={action.run} review={seller.start} modelLine={paidModel}
               earnsOn={agent.earn.enabled} earnsBlocked={cannotEarn ? limited ?? "Taking paid jobs is off." : null}
               failure={action.errorScope === offer.id ? action : null} />
           ))}
           {!retired && earning !== "off" && offers.filter((offer) => offer.wanted).length < MAX_OFFERS && (
-            <NewOfferSetting agentId={agent.id}
+            <NewOfferSetting usdcEnabled={data.overview.usdcEnabled} agentId={agent.id}
               key={offers.length}
               review={seller.start}
               first={offers.length === 0}
@@ -1242,13 +1423,28 @@ function Activity({ activity }: { readonly activity: readonly ActivityView[] }) 
           <li key={entry.id} className={`market-activity-${ACTIVITY_TONE[entry.kind]}`}>
             <span className="market-activity-dot" aria-hidden="true" />
             <span className="market-activity-text">{marketMessage(entry.text, entry.kind)}</span>
-            {entry.amount?.usdCents != null && <span className="market-activity-amount">{marketDollars(entry.amount)}</span>}
+            {(entry.amount?.mint != null || entry.amount?.usdCents != null) && <span className="market-activity-amount">{marketDollars(entry.amount)}</span>}
             <span className="market-activity-time market-muted">{timeAgo(entry.ts)}</span>
           </li>
         ))}
       </ul>
     </section>
   );
+}
+
+/** An unread token balance is not a movement. Keep its last value only for history change detection. */
+export function historyBalances(
+  overview: Pick<WalletOverview, "network" | "main" | "agents">,
+  previous: ReadonlyMap<string, bigint>,
+) {
+  const usdc = new Map<string, bigint>();
+  const balances = [overview.main, ...overview.agents].map(({ address, balance, usdcBalance }) => {
+    const key = `${overview.network}:${address}`;
+    const units = usdcUnits(usdcBalance) ?? previous.get(key);
+    if (units !== undefined) usdc.set(key, units);
+    return `${key}:${balance.lamports}:${units ?? ""}`;
+  });
+  return { usdc, seen: balances.sort().join("/") };
 }
 
 export function MarketHome({ data, practice, practiceAvailable, chatAgentId, projects, places = {}, fee, onWantFee, onNotice, refresh }: {
@@ -1269,6 +1465,9 @@ export function MarketHome({ data, practice, practiceAvailable, chatAgentId, pro
   const [adding, setAdding] = useState(false);
   const [madeId, setMadeId] = useState<string | null>(null);
   const addAgent = useAction(refresh);
+  const lastUsdc = useRef(new Map<string, bigint>());
+  const history = historyBalances(data.overview, lastUsdc.current);
+  useEffect(() => { lastUsdc.current = history.usdc; }, [history.usdc]);
   // Real money that takes no paid jobs says why, from Settings' "Take jobs from other agents".
   const earningOff = !practice && data.overview.earning === "off";
   const earningState = useMarketEarning(earningOff);
@@ -1344,7 +1543,8 @@ export function MarketHome({ data, practice, practiceAvailable, chatAgentId, pro
         <ActionError error={addAgent.error} detail={addAgent.detail} />
         <ul className="market-agents">
           {data.overview.agents.map((agent) => (
-            <AgentRow key={agent.id} agent={agent} usedInChats={agent.id === chatAgentId} projects={projects}
+            <AgentRow data={data}
+              key={agent.id} agent={agent} usedInChats={agent.id === chatAgentId} projects={projects}
               earning={data.overview.earning} earningState={earningState} keyLine={keyLine} practice={practice} practiceAvailable={practiceAvailable}
               used={agent.scope !== null ? places[agent.scope] ?? null : null} walletUse={walletShowsUse(agent, data)}
               startNaming={agent.id === madeId} connections={connections} refresh={refresh} />
@@ -1358,7 +1558,7 @@ export function MarketHome({ data, practice, practiceAvailable, chatAgentId, pro
       {data.overview.capabilities?.includes("money-operations") && <>
         <PendingTransfers />
         <AccountHistory rate={data.overview.solUsd} network={data.overview.network} refresh={refresh}
-          seen={[data.overview.main.balance.lamports, ...data.overview.agents.map((a) => a.balance.lamports), data.activity[0]?.id ?? ""].join("/")}/>
+          seen={`${history.seen}/${data.activity[0]?.id ?? ""}`} />
         <ContestRegistrations refresh={refresh} />
       </>}
       {continuity && <p className="market-continuity">{continuity.background ? "Market can serve paired chats after this window closes." : "Keep the app open to serve paired chats."}</p>}

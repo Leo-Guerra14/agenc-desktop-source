@@ -66,6 +66,20 @@ The optional monthly USD warning is stored per provider in Desktop settings.
 It uses this device's local calendar month and recorded subtotal. It displays
 an advisory in the card and never stops tasks or enforces a provider budget.
 
+### DeepSeek models
+
+Choose **DeepSeek V4.1 Flash-1214** (`deepseek-flash`) for text and images.
+Saved chats using `deepseek-v4-flash` or `deepseek-v4-flash-vision-exp` use the same release.
+**DeepSeek V4 Pro** (`deepseek-v4-pro`) accepts text. Both offer Low, High and Max effort.
+High is the default. The [API limits](https://api-docs.deepseek.com/api/list-models/)
+are 1,048,576 tokens of context and 393,216 tokens of output. Core requests 64,000 by default.
+
+Open **Session context** to see the output limit, usage and [token prices](https://api-docs.deepseek.com/quick_start/pricing/).
+Peak rates apply on weekdays from 01:00 to 04:00 and 06:00 to 10:00 UTC.
+All other hours and Chinese public holidays cost half. Core uses peak rates for budgets.
+The panel shows Core's billed estimate when it matches the token counts.
+The “peak” label means only the budget amount is available.
+
 ## Verification
 
 Provider cards animate their measured content height over 300 ms on both

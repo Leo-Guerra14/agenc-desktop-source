@@ -1,3 +1,4 @@
+import { DSH_HARNESS } from "./outsideAgents.js";
 import { piRoomAgents, type PiRoomAgent } from "./piRoomAgents.js";
 
 export const paidRoomAgents = {
@@ -6,6 +7,7 @@ export const paidRoomAgents = {
   opencode: "OpenCode (API key)",
   "opencode-go": "OpenCode (Go plan)",
   hermes: "Hermes Agent",
+  [DSH_HARNESS.id]: DSH_HARNESS.label,
   antigravity: "Antigravity CLI (Gemini API key)",
   "antigravity-business": "Google business (Antigravity login)",
   "codex-api": "Codex (OpenAI API key)",
@@ -25,7 +27,7 @@ export function isPaidRoomAgent(value: unknown): value is PaidRoomAgent {
 
 export const paidAgentProviders = {
   "claude-code": "anthropic", grok: "xai", opencode: "opencode", "opencode-go": "opencode",
-  hermes: "nous", antigravity: "gemini", "antigravity-business": "vertex",
+  hermes: "nous", dsh: "deepseek", antigravity: "gemini", "antigravity-business": "vertex",
   "codex-api": "openai", "codex-plan": "chatgpt",
   "pi-openai": "openai", "pi-anthropic": "anthropic", "pi-opencode": "opencode", "pi-opencode-go": "opencode",
 } as const satisfies Record<PaidRoomAgent, string>;

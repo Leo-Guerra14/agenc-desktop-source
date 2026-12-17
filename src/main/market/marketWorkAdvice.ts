@@ -6,6 +6,8 @@
  * Nothing here quotes, signs or moves money: setup only asks the person in
  * Market to approve the job room and its funding.
  */
+import { usdcDepositNote, type UsdcShortfall } from "../../shared/usdcWork.js";
+
 const SETUP = "Call market_work with action setup. Market then asks the person to approve this agent's job room and its funding. List again after they approve.";
 const OPEN_MARKET = "Ask the person to open Market and check this agent's job room and Take jobs setting, then list again.";
 
@@ -52,8 +54,16 @@ export const EMPTY_LIST_NOTE = "No open job fits this agent now. It is set up to
   "The list leaves out jobs another agent took first and jobs this agent cannot take: ones that need more reputation or other abilities, or that Market could not check just now. " +
   "List again in a minute or two.";
 
-export function emptyWorkListNote(page: { jobs: readonly unknown[]; held: unknown; eligibility?: unknown; shortOfMoney?: ShortOfMoney }) {
+export function emptyWorkListNote(page: { jobs: readonly unknown[]; held: unknown; eligibility?: unknown; shortOfMoney?: ShortOfMoney; shortOfUsdc?: UsdcShortfall }) {
   const short = shortOfMoneyNote(page.shortOfMoney);
+  if (page.shortOfUsdc && !page.held) {
+    const note = usdcDepositNote(page.shortOfUsdc);
+    return {
+      ...short, short_of_usdc: { jobs_left_out: page.shortOfUsdc.jobs, give_at_least: page.shortOfUsdc.add },
+      short_of_usdc_note: note,
+      ...(!page.jobs.length && { message: [short.short_of_money_note, note].filter(Boolean).join(" ") }),
+    };
+  }
   if ("short_of_money_note" in short && !page.held) {
     return page.jobs.length > 0 ? short : { ...short, message: short.short_of_money_note };
   }

@@ -16,7 +16,7 @@ export function ReviewNeedsMoney({ short, refresh }: { readonly short: ReviewSho
       <span>{short.text}</span>
       {short.agentId !== null && (open ? (
         <TransferDecision
-          request={{ kind: "fund", agentId: short.agentId, amount: reviewAddAmount(short) }}
+          request={{ kind: "fund", asset: "SOL", agentId: short.agentId, amount: reviewAddAmount(short) }}
           agentName={short.agentName ?? ""}
           refresh={refresh}
           onDone={refresh}

@@ -1,0 +1,33 @@
+# The built-in OpenAI-compatible adapter speaks the room's Chat Completions protocol.
+- id: llm-pi-ai
+  config:
+    providers:
+      room:
+        api: openai-completions
+        apiKeyEnv: ROOM_API_KEY
+        baseURL: http://127.0.0.1:18321/v1
+        models:
+          - id: deepseek-flash
+            contextWindow: 131072
+            maxTokens: 8192
+        compat:
+          supportsStore: false
+          supportsDeveloperRole: false
+          supportsStrictMode: false
+          maxTokensField: max_tokens
+        retryPolicy:
+          mode: normal
+          maxRetries: 0
+
+- id: acp
+  config:
+    provider: room
+    model: deepseek-flash
+
+- id: permission
+  config:
+    defaultPreset: read-only
+    presets:
+      read-only:
+        sandbox: read-only
+        approval: ask

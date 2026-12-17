@@ -19264,3 +19264,13 @@ html:root .app [data-chat-composer] .composer-inner:has(textarea:focus-visible) 
 .model-choice-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 16px; }
 .model-choice-chip { color: var(--text); }
 .routine-model-note { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+
+.market-currencies {
+  display: block;
+  margin-top: 5px;
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: normal;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}

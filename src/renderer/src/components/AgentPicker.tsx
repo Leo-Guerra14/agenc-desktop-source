@@ -297,6 +297,8 @@ export function AgentList({ active, onPick, onDone, recipients, cwd }: {
       className="mep-sub-item agent-sub-item" disabled={blocked || starting !== null} onClick={() => void pick(agent)}>
       <AgentMark agent={agent} />
       <AgentItemName name={starting === agent ? "Starting…" : name} unavailable={unavailable} />
+      {signInShown && !blocked && agent === "dsh" && signIn.signedIn?.includes(agent) &&
+        <span className="agent-sign-in-mark">signed in</span>}
       {agent === active && <span className="mep-sub-check"><CheckMark /></span>}
     </button>;
     // A signed-out agent is not added to a message either; one already added can still be taken out.

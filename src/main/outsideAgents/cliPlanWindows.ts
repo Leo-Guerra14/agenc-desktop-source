@@ -1,6 +1,6 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { bubblewrapCommand, confinementAvailable, outsideAgentEnv, seatbeltCommand } from "./confinement.js";
+import { bubblewrapCommand, confinementAvailable, dshHomePath, outsideAgentEnv, seatbeltCommand } from "./confinement.js";
 import { atLeast, parseVersion } from "./connect/agentRegistry.js";
 import type { OutsideAgentLauncherDeps } from "./launcher.js";
 import { antigravityWindows, hermesWindows } from "./chat/planLimits.js";
@@ -34,7 +34,8 @@ export async function readCliPlanWindows(deps: LauncherPaths, harness: PlanComma
   if (harness === "antigravity" && !supportsAgyUsage(cli.version)) return [];
   const dir = await mkdtemp(join(deps.tmpRoot, "agenc-usage-"));
   try {
-    const plan = { harness, home: deps.home, cwd: dir, configDir: dir, controlSocketDir: dir,
+    const baseEnv = deps.baseEnv();
+    const plan = { harness, home: deps.home, dshHome: dshHomePath(deps.home, baseEnv.DSH_HOME), cwd: dir, configDir: dir, controlSocketDir: dir,
       walletSocketDir: deps.walletSocketDir, userDataPath: deps.userDataPath, uid: process.getuid?.() ?? 0,
       ...(deps.extraDenied ? { extraDenied: deps.extraDenied } : {}) };
     const args = harness === "hermes" ? ["usage", "--json"] : ["-p", "/usage", "--output-format", "json"];
@@ -43,7 +44,7 @@ export async function readCliPlanWindows(deps: LauncherPaths, harness: PlanComma
       : bubblewrapCommand(plan, command, { bwrap: wall.tool });
     for (const file of confined.files) await writeFile(join(dir, file.name), file.content, { mode: 0o600 });
     const run = await runPiped(confined.file, confined.args, {
-      cwd: dir, env: outsideAgentEnv(deps.baseEnv(), harness), timeoutMs: 10_000, maxBuffer: 64 * 1024,
+      cwd: dir, env: outsideAgentEnv(baseEnv, harness), timeoutMs: 10_000, maxBuffer: 64 * 1024,
     });
     if (run.code !== 0 || run.timedOut || run.overflow) throw new Error("The agent's usage command did not answer.");
     const data: unknown = JSON.parse(run.stdout);

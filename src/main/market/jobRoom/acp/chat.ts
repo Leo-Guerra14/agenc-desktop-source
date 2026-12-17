@@ -17,6 +17,7 @@ function stringContent(v: unknown): string {
     return bad();
   return v.map((b) => b.text).join("\n");
 }
+const allowsDescription = (id: ModelRoomAgent) => !isPiRoomAgent(id) && id !== "dsh";
 function commandArgs(s: unknown, description: boolean) {
   if (typeof s !== "string") return bad();
   const args: unknown = JSON.parse(s);
@@ -85,7 +86,7 @@ export function chatInput(id: ModelRoomAgent, b: Record<string, unknown>, profil
           {
             id: t.id,
             type: "function",
-            function: { name: tool, arguments: JSON.stringify(commandArgs(t.function.arguments, !isPiRoomAgent(id))) },
+            function: { name: tool, arguments: JSON.stringify(commandArgs(t.function.arguments, allowsDescription(id))) },
           },
         ],
       };
@@ -118,14 +119,17 @@ export function chatInput(id: ModelRoomAgent, b: Record<string, unknown>, profil
         description: "Run one foreground shell command inside the job room.",
         parameters: {
           type: "object",
-          properties: { command: { type: "string" }, ...(!isPiRoomAgent(id) && {description: {type: "string"}}) },
+          properties: { command: { type: "string" }, ...(allowsDescription(id) && {description: {type: "string"}}) },
           required: ["command"],
           additionalProperties: false,
         },
       },
     },
   ];
-  return { model, messages, ...(withTool && { tools }), stream: false };
+  // DeepSeek thinking turns require replaying private reasoning with tool results.
+  // This room sends only text and command results.
+  return { model, messages, ...(withTool && { tools }), stream: false,
+    ...(id === "dsh" && { thinking: { type: "disabled" } }) };
 }
 
 export function chatResult(
@@ -155,8 +159,11 @@ export function chatResult(
   if (u.total_tokens !== visible && !(id === "grok" && u.total_tokens === visible + reasoning)) return bad();
   const output = u.total_tokens - prompt;
   if (reasoning > output) return bad();
-  const cached = object(u.prompt_tokens_details) ? (u.prompt_tokens_details.cached_tokens ?? 0) : 0;
+  const detail = object(u.prompt_tokens_details) ? u.prompt_tokens_details.cached_tokens : undefined;
+  const cached = detail ?? (id === "dsh" ? u.prompt_cache_hit_tokens : undefined) ?? 0;
   if (!count(cached) || cached > prompt) return bad();
+  if (id === "dsh" && ((u.prompt_cache_hit_tokens !== undefined && u.prompt_cache_hit_tokens !== cached) ||
+      (u.prompt_cache_miss_tokens !== undefined && u.prompt_cache_miss_tokens !== prompt - cached))) return bad();
   const price = (prompt - cached) * rates.input + cached * rates.cached + output * rates.output;
   const ticks = id === "grok" ? u.cost_in_usd_ticks : price;
   if (!count(ticks)) return bad();
@@ -184,7 +191,7 @@ export function chatResult(
           ts[0].function.name !== tool
         )
           return bad();
-        const args = commandArgs(ts[0].function.arguments, !isPiRoomAgent(id));
+        const args = commandArgs(ts[0].function.arguments, allowsDescription(id));
         argumentsToCheck = { ...args };
         args.command = boundCommand(args.command);
         if (id === "grok" && !args.description) args.description = "Run the job command.";

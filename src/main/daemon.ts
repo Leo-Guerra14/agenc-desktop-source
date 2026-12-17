@@ -1628,6 +1628,7 @@ export class DaemonBridge {
     this.#sessionPermissionModes.clear();
     this.#permissionSwitches.clear();
     this.#sessionEfforts.clear();
+    this.#sessionBills.clear();
     this.#sessionVerbosities.clear();
     this.#sessionLightModes.clear();
     this.#permissionReadVersions.clear();
@@ -2988,6 +2989,13 @@ export class DaemonBridge {
   }
 
   readonly #sessionEfforts = new Map<string, string>();
+  // The live ledger reports the billed estimate. The session snapshot only
+  // carries the peak budget. Match all counters before using them together.
+  readonly #sessionBills = new Map<string, {
+    client: AgencClient; native?: boolean;
+    inputTokens: number; outputTokens: number; totalTokens: number; costUsd?: number; billedEstimateUsd?: number;
+    cacheHitRate?: number;
+  }>();
   readonly #effortReadVersions = new Map<string, number>();
   /** Core's per-session verbosity as last reported; `null` is inherited. */
   readonly #sessionVerbosities = new Map<string, SessionVerbosity>();
@@ -3022,6 +3030,7 @@ export class DaemonBridge {
     this.#permissionReadVersions.set(sessionId, (this.#permissionReadVersions.get(sessionId) ?? 0) + 1);
     this.#sessionPermissionModes.delete(sessionId);
     this.#sessionEfforts.delete(sessionId);
+    this.#sessionBills.delete(sessionId);
     this.#effortReadVersions.set(sessionId, (this.#effortReadVersions.get(sessionId) ?? 0) + 1);
     this.#sessionVerbosities.delete(sessionId);
     this.#verbosityReadVersions.set(sessionId, (this.#verbosityReadVersions.get(sessionId) ?? 0) + 1);
@@ -3601,6 +3610,7 @@ export class DaemonBridge {
       sessionId,
     });
     const usage = snapshot.tokenUsage;
+    const bill = this.#sessionBills.get(sessionId);
     const reasoningEffort = this.#sessionEfforts.get(sessionId) ?? coreSessionEffort(snapshot);
     // The snapshot also carries the cache metrics and the daemon's own
     // context breakdown; both were dropped here, which left the token
@@ -3613,21 +3623,30 @@ export class DaemonBridge {
         contextBreakdown?: UsageInfo["contextBreakdown"];
       }
     ).contextBreakdown;
+    // Current context can change after the calls. Prefer the ledger's own
+    // model identities, falling back to context only for older events.
+    const matched = bill && bill.client === this.#turnClients.get(sessionId) &&
+      (bill.native ?? (breakdown?.provider === "deepseek")) &&
+      bill.inputTokens === usage.inputTokens && bill.outputTokens === usage.outputTokens &&
+      bill.totalTokens === usage.totalTokens ? bill : undefined;
+    const matchedBill = usage.costKnown === true && matched?.costUsd !== undefined &&
+      Math.abs(matched.costUsd - usage.costUsd) < 1e-9 ? matched : undefined;
+    const cacheHitRate = cache?.hitRate ?? matched?.cacheHitRate;
     return {
       ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
       inputTokens: usage.inputTokens,
       outputTokens: usage.outputTokens,
       totalTokens: usage.totalTokens,
       costUsd: usage.costUsd,
+      ...(matchedBill?.native === true ? { deepSeekNative: true } : {}),
+      ...(matchedBill?.billedEstimateUsd !== undefined ? { deepSeekBilledEstimateUsd: matchedBill.billedEstimateUsd } : {}),
       costKnown: usage.costKnown === true,
       ...(usage.costEstimated === true ? { costEstimated: true } : {}),
       ...(planCallsOf(usage) !== undefined ? { planCalls: planCallsOf(usage) } : {}),
       turnCount: snapshot.turnCount,
       ...(breakdown?.provider !== undefined ? { contextProvider: breakdown.provider } : {}),
       ...(breakdown?.model !== undefined ? { contextModel: breakdown.model } : {}),
-      ...(cache?.hitRate !== null && cache?.hitRate !== undefined
-        ? { cacheHitRate: cache.hitRate }
-        : {}),
+      ...(cacheHitRate !== undefined ? { cacheHitRate } : {}),
       ...(breakdown !== undefined ? { contextBreakdown: breakdown } : {}),
     };
   }
@@ -5545,6 +5564,28 @@ export class DaemonBridge {
     this.#forwardTimelineSideEvent(sessionId, turn, message);
     const raw = inspectTurnNotification(message);
     const event = promptEventFromNotification(message);
+    if (raw.method === "event.session_event" && raw.eventType === "session_usage" &&
+        this.#turnClients.get(sessionId) === client) {
+      this.#sessionBills.delete(sessionId);
+      const { inputTokens, outputTokens, totalTokens, costUsd, billedEstimateUsd, hasUnknownCost,
+        hasMissingDispatchTime, models, cachedInputTokens, cacheInputTokens, cacheUnreportedCalls } = raw.payload ?? {};
+      if (typeof inputTokens === "number" && typeof outputTokens === "number" && typeof totalTokens === "number" &&
+          [inputTokens, outputTokens, totalTokens].every(n => Number.isSafeInteger(n) && n >= 0)) {
+        const complete = cacheUnreportedCalls === 0 && cacheInputTokens === inputTokens && inputTokens > 0 &&
+          typeof cachedInputTokens === "number" && Number.isSafeInteger(cachedInputTokens) &&
+          cachedInputTokens >= 0 && cachedInputTokens <= inputTokens;
+        const priced = hasUnknownCost === false && typeof costUsd === "number" && Number.isFinite(costUsd) && costUsd >= 0;
+        const billed = priced && hasMissingDispatchTime !== true && typeof billedEstimateUsd === "number" &&
+          billedEstimateUsd >= 0 && billedEstimateUsd <= costUsd;
+        this.#sessionBills.set(sessionId, {
+          client, inputTokens, outputTokens, totalTokens,
+          ...(Array.isArray(models) ? { native: models.length > 0 && models.every(row => row?.provider === "deepseek") } : {}),
+          ...(priced ? { costUsd } : {}),
+          ...(billed ? { billedEstimateUsd } : {}),
+          ...(complete ? { cacheHitRate: cachedInputTokens / inputTokens } : {}),
+        });
+      }
+    }
     if (raw.eventType === "run_runtime_settings_changed" && this.#turnClients.get(sessionId) === client) {
       const effort = coreSessionEffort(raw.payload);
       if (effort !== undefined) this.#publishSessionEffort(sessionId, effort);

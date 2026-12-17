@@ -36,6 +36,18 @@ function setup(answers: Partial<Record<CheckedAgent, SignInState>>, options: { f
 }
 
 describe("Sign in from the Agent list", () => {
+  it("shows a confirmed dsh login without a terminal or a credential probe", async () => {
+    const { signIn, asked, opened } = setup({});
+    expect((await signIn.state()).signedIn).toBeUndefined();
+    signIn.dshLogin(true);
+    expect((await signIn.state()).signedIn).toEqual(["dsh"]);
+    signIn.dshLogin(false);
+    expect((await signIn.state()).signedIn).toBeUndefined();
+    expect((await signIn.open("dsh", 1, "/work")).ok).toBe(false);
+    expect(asked).not.toContain("dsh");
+    expect(opened).toEqual([]);
+  });
+
   it("opens the agent's own login once, for an agent its check marked, and Back to chat ends it", async () => {
     const { signIn, asked, opened, changes, ended } = setup({ "claude-code": "signed-out", codex: "signed-in" });
     expect(await signIn.state()).toEqual({ signedOut: ["claude-code"], signingIn: [] });

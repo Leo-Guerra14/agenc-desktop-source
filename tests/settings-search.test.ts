@@ -18,6 +18,11 @@ const index = settingsSearchEntries(SECTIONS);
 const find = (query: string): string[] => keys(searchSettings(index, query));
 
 describe("settings search words", () => {
+  it("finds the built-in DeepSeek Harness guidance by name or command", () => {
+    expect(find("DeepSeek Harness")).toContain("general.acpAgents");
+    expect(find("dsh")).toContain("general.acpAgents");
+  });
+
   it("splits on punctuation, folds case and accents", () => {
     expect(searchWords("config.toml")).toEqual(["config", "toml"]);
     expect(searchWords("AGENC_MARKET_RPC_URL")).toEqual(["agenc", "market", "rpc", "url"]);

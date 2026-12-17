@@ -94,7 +94,7 @@ export function useSellerTerms(offer?: OfferView) {
 }
 
 export function SellerTermsEditor({
-  editor: e,
+  editor: e, usdc,
   rehearse,
   listed,
   disabled,
@@ -102,6 +102,7 @@ export function SellerTermsEditor({
 }: {
   rehearse?: Rehearse;
   editor: ReturnType<typeof useSellerTerms>;
+  usdc?: boolean;
   listed: boolean;
   disabled: boolean;
   offer?: OfferView;
@@ -169,7 +170,7 @@ export function SellerTermsEditor({
             onChange={(event) => e.setDelivery(event.target.value)}
           />
         </label>
-        <label className="market-seller-native">
+        {!usdc && <label className="market-seller-native">
           Exact price in SOL
           <input
             className="market-text"
@@ -178,7 +179,7 @@ export function SellerTermsEditor({
             value={e.sol}
             onChange={(event) => e.setSol(event.target.value)}
           />
-        </label>
+        </label>}
         <label>
           Operator address
           <input

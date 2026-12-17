@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import type { Money } from "../../../../vendor/agenc-wallet/types.js";
-import { formatSol } from "../../../../vendor/agenc-wallet/format.js";
+import { exactAmount, formatSol } from "../../../../vendor/agenc-wallet/format.js";
 import { marketDollars } from "../../market.js";
 
 /**
@@ -21,10 +21,7 @@ export function Dollars({ amount }: { amount: Money }) {
 
 /** Every lamport in SOL, for Details: "0.00394632 SOL". */
 export function exactSol(money: Money): string {
-  const negative = money.lamports.startsWith("-");
-  const digits = (negative ? money.lamports.slice(1) : money.lamports).padStart(10, "0");
-  const fraction = digits.slice(-9).replace(/0+$/, "");
-  return (negative ? "-" : "") + digits.slice(0, -9) + (fraction ? "." + fraction : "") + " SOL";
+  return exactAmount(money);
 }
 
 /** The SOL rows behind Details, for the figures shown above in dollars. */

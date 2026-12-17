@@ -11,11 +11,18 @@ import { DISCOVERY_CAPABILITY, type ServiceState } from "./discovery.js";
 import type { DeliveryFile } from "./delivery-files.js";
 export type Lamports = string;
 
+/** An exact token price. Keep this with Money so browser formatters need no socket types. */
+export type TokenInput = { mint: string; decimals: number; units: string };
+
 /**
  * An amount with its dollar estimate. `usdCents` is null when no trustworthy
  * SOL price is available; show the SOL figure then.
  */
 export interface Money {
+  /** Missing fields are native SOL in older journals. The lamports field mirrors units for legacy IPC. */
+  mint?: string | null;
+  decimals?: number;
+  units?: string;
   /** Exact dollars at the saved quote rate when the amount includes a fraction of a cent. */
   quotedUsd?: string;
   lamports: Lamports;
@@ -110,6 +117,8 @@ export interface EarnView {
   /** Present only when the host offers an isolated room for chosen jobs. */
   chooseOpenJobs?: boolean;
   heldChosenJob?: boolean;
+  /** Chosen work can still be approved one quote at a time. */
+  workDailyEmpty?: boolean;
   /** The person switched earning on for this agent. */
   enabled: boolean;
   state: EarnState;
@@ -197,6 +206,10 @@ export interface AgentView {
   address: string;
   /** What the agent can still spend. */
   balance: Money;
+  usdcBalance?: Money | null;
+  usdcHeld?: Money;
+  usdcSpent?: Money;
+  usdcEarned?: Money;
   /**
    * False when the agent's balance has never been read: the network could
    * not be reached and no earlier figure is kept, so `balance` says 0
@@ -231,6 +244,7 @@ export interface WalletOverview {
    * Clients may ignore this field and any capability they do not recognize.
    */
   capabilities: string[];
+  usdcEnabled?: boolean;
   network: WalletNetwork;
   /**
    * The main balance. Money is added here and handed out to agents. `spent`
@@ -240,6 +254,10 @@ export interface WalletOverview {
   main: {
     address: string;
     balance: Money;
+  usdcBalance?: Money | null;
+  usdcHeld?: Money;
+  usdcSpent?: Money;
+  usdcEarned?: Money;
     /** False when the main balance has never been read; see `AgentView.balanceKnown`. */
     balanceKnown: boolean;
     spent: Money;
@@ -675,6 +693,7 @@ export interface JobTerms {
 }
 
 export interface ApprovalView {
+  spendLimitExceeded?: true;
   contestOverBudget?: boolean;
   contestOverage?: string;
   contestCosts?: { entryDeposit: Money; entryRent: Money; firstWorkerRecord: Money; registrationRent: Money; registrationStake: Money };
@@ -784,6 +803,11 @@ export interface WorkerJobView {
   worker: string;
   treasury: string;
   futureRent: Money;
+  /** A token deposit can settle separately from the worker's SOL rent. */
+  ledgerGrowth?: Money;
+  ledgerRentReturned?: Money;
+  ledgerRentDeferred?: Money;
+  depositDeferred?: boolean;
   task: string;
   title: string;
   request: string;

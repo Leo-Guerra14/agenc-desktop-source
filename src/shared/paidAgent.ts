@@ -80,6 +80,8 @@ function loginName(agent: PaidRoomAgent): string {
 /** The words for a reason, made here from the code: never text that came with it. */
 export function roomLoginWords(reason: RoomLoginReason): string {
   const name = loginName(reason.agent);
+  if (reason.agent === "dsh" && (reason.code === "sign-in" || reason.code === "no-key" || reason.code === "replace"))
+    return "Check your DeepSeek key in dsh. Open dsh web and go to Settings > Models.";
   switch (reason.code) {
     case "wait": return `Paid jobs wait for ${name} to renew its login${reason.at === undefined ? "" : ` at about ${roomLoginTime(reason.at)}`}.`;
     case "sign-in": {

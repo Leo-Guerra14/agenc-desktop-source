@@ -18,8 +18,8 @@ function host(options: { installed?: PaidRoomAgent[]; profiles?: Paid["profiles"
   const saved: string[] = [];
   const settings: string[] = [];
   let choice: PaidAgentChoice = options.choice ?? "core";
-  const images = (): AgentImageView[] => (["claude-code", "grok", "antigravity-business"] as PaidRoomAgent[]).map((agent) => ({
-    id: imageId(agent), group: agent === "claude-code" ? "claude" : "acp", name: agent, installed: installed.has(agent), hasFiles: installed.has(agent), bytes: installed.has(agent) ? 0 : 40 * MB + (options.baseBytes ?? 0), have: 0,
+  const images = (): AgentImageView[] => (["claude-code", "grok", "antigravity-business", "dsh"] as PaidRoomAgent[]).map((agent) => ({
+    id: imageId(agent), group: agent === "claude-code" ? "claude-code" : agent === "dsh" ? "dsh" : "acp", name: agent, installed: installed.has(agent), hasFiles: installed.has(agent), bytes: installed.has(agent) ? 0 : 40 * MB + (options.baseBytes ?? 0), have: 0,
   }) as AgentImageView);
   let down = 0;
   const created = new MarketHost({
@@ -35,7 +35,7 @@ function host(options: { installed?: PaidRoomAgent[]; profiles?: Paid["profiles"
       if (options.refuse) throw options.refuse;
       saved.push(next); choice = next;
     },
-    agentRooms: { action: (_a: string, id: string, _e: unknown, changed: () => void) => { down += 1; setTimeout(() => { installed.add(["claude-code", "grok", "antigravity-business"].find((agent) => imageId(agent as PaidRoomAgent) === id)!); changed(); }, 5); }, views: images, removing: () => false, stop: () => {} } as never,
+    agentRooms: { action: (_a: string, id: string, _e: unknown, changed: () => void) => { down += 1; setTimeout(() => { installed.add(["claude-code", "grok", "antigravity-business", "dsh"].find((agent) => imageId(agent as PaidRoomAgent) === id)!); changed(); }, 5); }, views: images, removing: () => false, stop: () => {} } as never,
     showMarketSettings: () => settings.push("market"),
     earningLookMs: 10,
     onState: () => {},
@@ -63,6 +63,19 @@ describe("what a setup card says about an agent for paid jobs", () => {
     const business = host({ installed: ["antigravity-business"], choice: "antigravity-business" }).host.paidSetupPlan("antigravity-business");
     expect(business).toMatchObject({ roomMissing: false, choose: false, needsProjectCheck: true, uses: "Paid jobs use your Antigravity business login on this computer." });
     expect(business.blocked).toBeUndefined();
+  });
+  it("downloads dsh separately and requires ACP admission and the existing dsh login", async () => {
+    const h = host({ profiles: [{ id: "dsh", saved: false, own: "Uses dsh." }] });
+    const plan = h.host.paidSetupPlan("dsh");
+    expect(plan).toMatchObject({ roomMissing: true, uses: "Paid jobs use your dsh login on this computer (DeepSeek Flash)." });
+    expect((await h.host.setPaidAgent("dsh", "pasted")).ok).toBe(false);
+    // This stub has no wallet capability. The same guard as the shared ACP room applies.
+    expect(await h.host.setUpPaidAgent("card", plan, new AbortController().signal, () => true)).toMatch(/Update the wallet/);
+    expect(h.downloads()).toBe(1);
+    expect(h.saved).toEqual([]);
+    const blocked = host({ profiles: [{ id: "dsh", saved: false, unavailable: "Check dsh." }] });
+    expect(blocked.host.paidSetupPlan("dsh").blocked).toBe("Check dsh.");
+    expect(host().host.paidSetupPlan("dsh").blocked).toContain("dsh web");
   });
   it("the plan carries no credential: only words, sizes and flags", () => {
     const text = JSON.stringify(host({ profiles: [{ id: "grok", saved: true, own: "Uses your Grok Build key on this computer (xai)." }] }).host.paidSetupPlan("grok"));

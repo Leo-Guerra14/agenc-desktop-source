@@ -18,7 +18,7 @@ import { MarketError, readOfferOutcome, servicePaymentNote, useNow } from "../..
 import { CardReadyNote, RestartMarket, useCardGuard } from "./parts.js";
 import { MarketTicker } from "./MarketTicker.js";
 import {
-  chatOfCard, doneWords, elapsedWords, plannedSteps, requiredFileSettlementNote, shortApprovalCard, shortOfferCard, SLOW_STEP_MS, type ShortCard,
+  chatOfCard, doneWords, elapsedWords, plannedSteps, POST_LIMIT_WORDS, requiredFileSettlementNote, shortApprovalCard, shortOfferCard, SLOW_STEP_MS, type ShortCard,
 } from "./chatCardWords.js";
 import { approvalCardKey, liveApproval } from "./chatCardLive.js";
 import { offerUnpriced } from "./offerUnpriced.js";
@@ -582,7 +582,7 @@ export function ChatApprovalCard({ approval, waiting, job, onDecide, onOpenMarke
   const fileNote = waiting ? requiredFileSettlementNote(approval) : null;
   const service = approval.service;
   const what = service === null ? `wants to post a ${approval.contestCosts ? "contest" : "request"}` : `wants to hire ${service.name}`;
-  const priced = approval.price.usdCents !== null && approval.fees.usdCents !== null;
+  const priced = (!!approval.price.mint || approval.price.usdCents !== null) && approval.fees.usdCents !== null;
   const steps = [service === null ? "Posting the request" : `Hiring ${service.name}`];
   const answer = async (approve: boolean): Promise<void> => {
     if (!guard.take()) return;
@@ -617,6 +617,7 @@ export function ChatApprovalCard({ approval, waiting, job, onDecide, onOpenMarke
       {paymentNote && <p className="market-muted">{paymentNote}</p>}
       {fileNote && <p className="market-warn">{fileNote}</p>}
       {approval.contestOverBudget && <p className="market-warn">This is more than the agent may still spend today. Your yes allows it once.</p>}
+      {waiting && approval.spendLimitExceeded && <p className="market-warn">{POST_LIMIT_WORDS}</p>}
       <Details card={card}>{approval.acceptance?.length ? <ul className="market-acceptance">{approval.acceptance.map((line, i) => <li key={i}>{line}</li>)}</ul> : null}</Details>
       {phase.kind === "working" && <Steps steps={steps} current={0} since={phase.since} />}
       {phase.kind === "done" && <p className="chat-market-done" role="status">{later ?? phase.words} <button type="button" className="market-link" onClick={onOpenMarket}>Follow it in Market</button></p>}

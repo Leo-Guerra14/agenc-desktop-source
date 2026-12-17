@@ -16,7 +16,7 @@ it("asks the transfer for the exact lamports the agent is short, never cents at 
   const agent = { id: "a1", name: "My assistant" } as AgentView;
   const short = { jobs: 1, needs: { lamports: "8000000", usdCents: 120 }, add: "$1.20" };
   renderToStaticMarkup(createElement(ShortOfMoneyNote, { agent, short, refresh: () => {} }));
-  expect(asked).toEqual([{ kind: "fund", agentId: "a1", amount: { lamports: "8000000" } }]);
+  expect(asked).toEqual([{ kind: "fund", asset: "SOL", agentId: "a1", amount: { lamports: "8000000" } }]);
   expect(shortLamports({ jobs: 1, needs: { lamports: "0", usdCents: 0 }, add: "$0.00" })).toBeNull();
 });
 

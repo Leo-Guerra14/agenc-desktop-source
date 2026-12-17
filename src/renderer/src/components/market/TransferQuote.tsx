@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import type { MoneyMethods, TransferQuote as Quote, PaymentOutcome } from "../../../../vendor/agenc-wallet/money-operations.js";
 import { whenWords } from "./JobTerms.js";
 import { Dollars, exactSol } from "./DollarsFirst.js";
@@ -38,6 +38,24 @@ const STATE_WORDS: Record<PaymentOutcome["state"], string> = {
   failed: "Transfer failed. Nothing moved.",
 };
 
+/** Older quotes have one payer. On a USDC return the main balance can cover the agent's SOL costs. */
+function transferFigures(quote: Quote, from: string): [string, string][] {
+  if (quote.asset !== "USDC") return [
+    ["Maximum debit", exactSol(quote.maximumDebit)],
+    ["Balance after transfer", exactSol(quote.retained)],
+  ];
+  if (quote.kind === "reclaim" && "feePayer" in quote && quote.feePayer === quote.recipient) return [
+    [`USDC from ${from}`, exactSol(quote.credit)],
+    ["SOL from your main balance", exactSol(quote.maximumDebit)],
+    [`USDC left with ${from}`, exactSol(quote.retained)],
+    ["SOL left in your main balance", exactSol(quote.retainedSol)],
+  ];
+  return [
+    ["Maximum debit", `${exactSol(quote.credit)} + ${exactSol(quote.maximumDebit)}`],
+    ["Balance after transfer", `${exactSol(quote.retained)} + ${exactSol(quote.retainedSol)}`],
+  ];
+}
+
 export function TransferQuote({ quote, outcome, onConfirm, agentName, now = Date.now() }: Props) {
   const [checked, setChecked] = useState<PaymentOutcome>();
   const [checkedAt, setCheckedAt] = useState<number>();
@@ -59,10 +77,22 @@ export function TransferQuote({ quote, outcome, onConfirm, agentName, now = Date
   }
 
   const parties = transferParties(quote.kind, agentName);
+  const figures = transferFigures(quote, parties.from);
+  const note = "feeNote" in quote ? quote.feeNote : "reserveNote" in quote ? quote.reserveNote : null;
   return <section aria-label="Transfer quote" style={{ overflowWrap: "anywhere" }}><h3>Review transfer</h3>
     <dl className="market-costs"><dt>From</dt><dd>{parties.from}</dd><dt>To</dt><dd>{parties.to}</dd>
-      <dt>Recipient receives</dt><dd><Dollars amount={quote.credit} /></dd><dt>Network fee</dt><dd><Dollars amount={quote.fee} /></dd>
-      <dt>Maximum debit</dt><dd><Dollars amount={quote.maximumDebit} /></dd><dt>Balance after transfer</dt><dd><Dollars amount={quote.retained} /></dd></dl>
+      {quote.asset === "USDC" ? <>
+        {quote.kind === "withdraw" && <><dt>Address</dt><dd><code>{quote.recipient}</code></dd></>}
+        <dt>Recipient receives</dt><dd>{exactSol(quote.credit)}</dd>
+        <dt>Network fee</dt><dd>{exactSol(quote.fee)}</dd>
+        <dt>{quote.createRecipientAccount ? "New USDC account rent" : "Account rent"}</dt><dd>{exactSol(quote.rent)}
+          {quote.kind === "withdraw" && quote.rent.lamports !== "0" && " (not returned)"}</dd>
+        {figures.map(([label, amount]) => <Fragment key={label}><dt>{label}</dt><dd>{amount}</dd></Fragment>)}
+      </> : <>
+        <dt>Recipient receives</dt><dd><Dollars amount={quote.credit} /></dd><dt>Network fee</dt><dd><Dollars amount={quote.fee} /></dd>
+        <dt>Maximum debit</dt><dd><Dollars amount={quote.maximumDebit} /></dd><dt>Balance after transfer</dt><dd><Dollars amount={quote.retained} /></dd>
+      </>}</dl>
+    {typeof note === "string" && <p className="market-muted">{note}</p>}
     {current ? <><p role="status">{STATE_WORDS[current.state] ?? `Transfer ${current.state}.`}{current.state === "confirmed" && <> <Dollars amount={quote.credit} /> to {partyInSentence(parties.to)}.</>}</p>
       {current.state === "pending" && <>
         {checked?.id === quote.id && checkedAt && <p>Last checked {new Date(checkedAt).toLocaleTimeString()}.</p>}
@@ -82,8 +112,8 @@ export function TransferQuote({ quote, outcome, onConfirm, agentName, now = Date
       <p>To address {quote.recipient}</p>
       <p>Recipient receives {exactSol(quote.credit)}</p>
       <p>Network fee {exactSol(quote.fee)}</p>
-      <p>Maximum debit {exactSol(quote.maximumDebit)}</p>
-      <p>Balance after transfer {exactSol(quote.retained)}</p>
+      {quote.asset === "USDC" && <p>Account rent {exactSol(quote.rent)}</p>}
+      {figures.map(([label, amount]) => <p key={label}>{label} {amount}</p>)}
       <p>Operation {quote.id}</p>
       {current && <p>Receipt {current.signature}</p>}
     </details>

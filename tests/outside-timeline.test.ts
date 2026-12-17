@@ -16,7 +16,8 @@ import { describe, expect, it } from "vitest";
 import type { IpcEvent } from "../src/shared/types.js";
 import type { WireChatTurn } from "../src/shared/chatTurn.js";
 import { readFixture } from "../src/main/outsideAgents/chat/fakeProcess.js";
-import { claudeReplay, codexReplay, hostRun } from "../src/main/outsideAgents/chat/replay.js";
+import { AcpEngine } from "../src/main/outsideAgents/chat/acpEngine.js";
+import { acpReplay, claudeReplay, codexReplay, hostRun, hostRunEngine } from "../src/main/outsideAgents/chat/replay.js";
 import {
   mergeLoadedTurns,
   outsideTurnView,
@@ -47,6 +48,18 @@ function draw(turns: readonly WireChatTurn[], streaming = false): string {
 }
 
 const count = (html: string, text: string) => html.split(text).length - 1;
+
+it("shows dsh's sign-in directions once, with Retry and no terminal login", async () => {
+  const process = acpReplay([...lines("acp-dsh-handshake.jsonl"), ...lines("acp-dsh-turn.jsonl")]);
+  const run = await hostRunEngine("dsh", () => new AcpEngine({ harness: "dsh", label: "DeepSeek Harness", timeline: true,
+    clientVersion: "test", cwd: "/work/project", spawn: async () => ({ process, mcpServers: [] }) }), "Hello");
+  const view = outsideTurnView(received(run.events, run.sessionId), false, timelineStepTitle);
+  const html = renderToStaticMarkup(createElement(Transcript, { items: view.items, streaming: false, sessionKey: run.sessionId,
+    cwd: "/work", timeline: true, timelineTurns: view.turns, login: { label: "Sign in", run: async () => ({ ok: true }) }, onRetry: () => true }));
+  expect(count(html, "Open dsh web and save a DeepSeek key in Settings &gt; Models.")).toBe(1);
+  expect(html).toContain(">Retry</button>");
+  expect(html).not.toMatch(/>Sign in<|DEEPSEEK_API_KEY|Internal error|credentials service/);
+});
 
 it("offers terminal sign-in only on the latest idle signed-out turn, alongside its own Retry", () => {
   const makeTurn = (id: string): WireChatTurn => ({ id, source: "outside", agent: { kind: "gemini" }, startedAt: 1, endedAt: 2,

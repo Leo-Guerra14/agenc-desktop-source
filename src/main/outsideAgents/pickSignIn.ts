@@ -23,6 +23,7 @@ interface OpenLogin {
 }
 
 export class PickSignIn {
+  #dshSignedIn = false;
   readonly #open = new Map<CheckedAgent, OpenLogin>();
 
   constructor(private readonly options: {
@@ -41,7 +42,14 @@ export class PickSignIn {
 
   /** The list's answer: who is signed out (checked at most once every few minutes) and whose login is open. */
   async state(): Promise<OutsideSignInState> {
-    return { signedOut: await this.options.states.signedOut(), signingIn: this.signingIn };
+    return { signedOut: await this.options.states.signedOut(), signingIn: this.signingIn, ...(this.#dshSignedIn && { signedIn: ["dsh"] }) };
+  }
+
+  /** dsh has no auth/status command. Only a successful turn confirms its login. */
+  dshLogin(signedIn: boolean): void {
+    if (this.#dshSignedIn === signedIn) return;
+    this.#dshSignedIn = signedIn;
+    this.#changed();
   }
 
   /** Opens the agent's own login, only for an agent the list marked. */
@@ -101,6 +109,6 @@ export class PickSignIn {
   }
 
   #changed(): void {
-    this.options.changed({ signedOut: this.options.states.keptSignedOut(), signingIn: this.signingIn });
+    this.options.changed({ signedOut: this.options.states.keptSignedOut(), signingIn: this.signingIn, ...(this.#dshSignedIn && { signedIn: ["dsh"] }) });
   }
 }

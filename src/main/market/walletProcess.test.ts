@@ -5,8 +5,34 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { createConnection } from "node:net";
+import { createConnection, type Socket } from "node:net";
 import { bindWalletProcess, pinWalletProcess, walletConnection } from "./walletProcess.js";
+
+it.skipIf(process.platform === "win32")("keeps reading the owner hello while the guard holds the process pin", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "owner-hello-"));
+  const lock = join(dir, "lock");
+  const program = join(dir, "guard");
+  // Like the guard, inherit the socket as fd 4 without consuming any bytes.
+  writeFileSync(program, '#!/bin/sh\nexec 4<&-\necho bound\nread -r line\n', { mode: 0o700 });
+  // A local Socket with a reply we can release after spawn has inherited it.
+  const peer = spawn("/bin/sh", ["-c", 'read -r line && echo hello']);
+  const connection = peer.stdout as Socket;
+  const reply = once(connection, "data");
+  writeFileSync(lock, String(peer.pid));
+  const { dev, ino } = statSync(lock, { bigint: true });
+  let pin: Awaited<ReturnType<typeof pinWalletProcess>> | undefined;
+  try {
+    pin = await pinWalletProcess(program, { pid: peer.pid!, generation: dev + "-" + ino, lock, socket: "fixture", connection });
+    expect(connection.isPaused()).toBe(false);
+    peer.stdin.end("hello\n");
+    expect(String((await reply)[0])).toBe("hello\n");
+  } finally {
+    peer.stdin.end();
+    connection.destroy();
+    await pin?.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 describe.skipIf(process.platform !== "linux" && process.platform !== "darwin").each(["native", "process group"])("generation-bound wallet stop (%s)", backend => {
   let dir: string;

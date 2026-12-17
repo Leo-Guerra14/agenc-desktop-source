@@ -5,10 +5,10 @@
  * the network or moves money: a kept page is the list as it was read, and Refresh jobs reads it again.
  */
 
-import type { WorkerJobView } from "../../../../vendor/agenc-wallet/types.js";
+import type { MethodResult } from "../../../../vendor/agenc-wallet/protocol.js";
 import type { FollowedTake } from "./takeWords.js";
 
-export type KeptWorkPage = { jobs: WorkerJobView[]; next: number | null; held: WorkerJobView | null };
+export type KeptWorkPage = MethodResult<"work.list">;
 
 export type KeptOpenJobs = {
   readonly page: KeptWorkPage | null;

@@ -3,11 +3,11 @@ import type { AgentImageId } from "../../shared/agentRoomImage.js";
 import { imageGroups } from "../../shared/agentRoomImage.js";
 import { readAgentRoomPin } from "./agentRoomImages.js";
 import { PINNED_ROOM_MANIFESTS, roomArch } from "./jobRoomFiles.js";
-import { acpPins } from "./jobRoom/acp/images.js";
+import { acpPins, dshPins } from "./jobRoom/acp/images.js";
 import { agentPins, codexPins } from "./jobRoom/connected/images.js";
 import { piPins } from "./jobRoom/pi/images.js";
 
-const pins = { "claude-code": agentPins, codex: codexPins, acp: acpPins, pi: piPins };
+const pins = { "claude-code": agentPins, codex: codexPins, acp: acpPins, pi: piPins, dsh: dshPins };
 
 export function agentRoomCatalog(cpu: string, env: NodeJS.ProcessEnv) {
   const arch = roomArch(cpu);

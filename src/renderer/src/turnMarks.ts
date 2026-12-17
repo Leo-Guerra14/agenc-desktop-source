@@ -117,6 +117,9 @@ export function validMetrics(metrics: TurnMetrics): boolean {
       && (recovery.model === undefined || typeof recovery.model === "string")))
     && !!usage && ["reported", "estimated", "missing"].includes(usage.mark)
     && [usage.input, usage.output, usage.cached, usage.reasoning, usage.total, usage.costUsd, metrics.durationMs].every(n => n === undefined || number(n))
+    && (usage.deepSeekPrice === undefined || (usage.deepSeekPrice !== null && number(usage.deepSeekPrice.peakUsd)
+      && (usage.deepSeekPrice.billedEstimateUsd === undefined || (number(usage.deepSeekPrice.billedEstimateUsd)
+        && usage.deepSeekPrice.billedEstimateUsd <= usage.deepSeekPrice.peakUsd))))
     && (context === undefined || (context !== null && number(context.promptTokens) && number(context.totalTokens)
       && [context.cachedInputTokens, context.cacheCreationInputTokens].every(n => n === undefined || number(n))));
 }

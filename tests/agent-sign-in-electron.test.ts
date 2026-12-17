@@ -57,9 +57,10 @@ async function run(): Promise<Record<string, unknown>> {
               { id: "claude-code", label: "Claude Code", installed: true, version: "2.1.328" },
               { id: "codex", label: "Codex", installed: true, version: "0.169.0" },
               { id: "grok", label: "Grok Build", installed: true, version: "1.0.5" },
-              { id: "antigravity", label: "Antigravity CLI", installed: false, version: null } ] }),
+              { id: "antigravity", label: "Antigravity CLI", installed: false, version: null },
+              { id: "dsh", label: "DeepSeek Harness", installed: true, version: "0.3.0-rc.2" } ] }),
             outsideChatModels: async () => ({ ok: true, catalog }),
-            outsideAgentsSignIn: async () => { calls.asks += 1; return { signedOut: ["claude-code"], signingIn: [...signingIn] }; },
+            outsideAgentsSignIn: async () => { calls.asks += 1; return { signedIn: ["dsh"], signedOut: ["claude-code"], signingIn: [...signingIn] }; },
             // As the main process: a change carries what it keeps; a login's end forgets that agent's answer.
             outsideAgentSignIn: async (harness, cwd) => {
               calls.signIns.push([harness, cwd]); signingIn.add(harness);
@@ -275,6 +276,7 @@ describe("the Agent list's sign-in marker", () => {
         { name: "Codex", mark: null, role: "menuitemradio", label: null, disabled: false, signedOutClass: false },
         { name: "Grok Build", mark: null, role: "menuitemradio", label: null, disabled: false, signedOutClass: false },
         { name: "Antigravity CLI", mark: null, role: "menuitemradio", label: null, disabled: true, signedOutClass: false },
+        { name: "DeepSeek Harness", mark: "signed in", role: "menuitemradio", label: null, disabled: false, signedOutClass: false },
       ]);
       expect(r.asksAfterOpen, which).toBe(asks + 1);
       expect(r.asksAfterRenders, which).toBe(asks + 1);

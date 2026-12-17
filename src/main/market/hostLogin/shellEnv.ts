@@ -18,6 +18,7 @@ import { HERMES_PROVIDERS } from "../../outsideAgents/hermesProviders.js";
  * non-empty" is read and kept, never the value. Only the place names (paths) carry values.
  */
 export const MOVING_NAMES = {
+  dsh: ["DEEPSEEK_BASE_URL", "DEEPSEEK_API_BASE", "DSH_BASE_URL"],
   grok: ["GROK_CLI_CHAT_PROXY_BASE_URL", "GROK_MODELS_BASE_URL"],
   hermes: ["NOUS_INFERENCE_BASE_URL", "NOUS_BASE_URL"],
   opencode: ["OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG_CONTENT", "OPENCODE_AUTH_CONTENT", "OPENCODE_MODELS_URL", "OPENCODE_API_KEY"],
@@ -27,7 +28,7 @@ export const MOVING_NAMES = {
 } as const;
 /** The variable each Hermes provider's endpoint is moved by (hermesProviders.ts): read as a flag, for the provider in use. */
 export const HERMES_BASE_URL_NAMES: readonly string[] = [...new Set(Object.values(HERMES_PROVIDERS).flatMap(p => p.baseUrl === null ? [] : [p.baseUrl]))];
-export const PLACE_NAMES = ["GROK_HOME", "HERMES_HOME", "HERMES_MANAGED_DIR", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "PI_CODING_AGENT_DIR"] as const;
+export const PLACE_NAMES = ["DSH_HOME", "GROK_HOME", "HERMES_HOME", "HERMES_MANAGED_DIR", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "PI_CODING_AGENT_DIR"] as const;
 export const MOVING_ALL: readonly string[] = [...new Set([...Object.values(MOVING_NAMES).flat(), ...HERMES_BASE_URL_NAMES])];
 export const SELLER_ENV_NAMES: readonly string[] = [...new Set([...MOVING_ALL, ...PLACE_NAMES])];
 
@@ -56,8 +57,26 @@ export interface SellerEnv {
   /** Waits for a read that is pending (within its time limit) and tries a failed one again when due, then answers. */
   ensure(): Promise<SellerEnvSnapshot>;
   snapshot(): SellerEnvSnapshot;
+  /** A separate private pipe keeps the dsh fallback out of the shared snapshot. */
+  dshKey?(): string | undefined;
   /** Called each time a read ends, ready or failed. */
   onEnd(callback: () => void): void;
+}
+
+/**
+ * All launch walls must know the seller's dsh home. Only a dsh chat may
+ * inherit the shell fallback. Keep it out of the snapshot and version probes.
+ * The CLI resolves its own managed reference before trying this fallback.
+ */
+export function withDshEnvironment(base: NodeJS.ProcessEnv, shell: SellerEnv, dshChat: boolean): NodeJS.ProcessEnv {
+  const { ready, env } = shell.snapshot();
+  if (!ready) return base;
+  const key = dshChat && !MOVING_NAMES.dsh.some(name => env[name]) ? shell.dshKey?.() : undefined;
+  return {
+    ...base,
+    ...(env.DSH_HOME && { DSH_HOME: env.DSH_HOME }),
+    ...(key && { DEEPSEEK_API_KEY: key }),
+  };
 }
 
 /** Pulls NAME=value lines between the markers (shell start-up noise before and after is ignored). */
@@ -86,7 +105,8 @@ export function shellScript(): string {
     ? `if [ -n "\${${n}:-}" ]; then printf '%s=1\\n' '${n}'; fi`
     : `if [ -n "\${${n}+x}" ]; then printf '%s=%s\\n' '${n}' "\$${n}"; fi`);
   // The marker text is printed from parts, so the script's own text never holds a marker line.
-  return `printf '@@agenc-env-%s@@\\n' begin; ${lines.join("; ")}; printf '@@agenc-env-%s@@\\n' end`;
+  // Print only to an inherited private descriptor, never to the login shell's stdout or argv.
+  return `set +x; printf '%s\\0' "\${DEEPSEEK_API_KEY-}" >&3; printf '@@agenc-env-%s@@\\n' begin; ${lines.join("; ")}; printf '@@agenc-env-%s@@\\n' end`;
 }
 
 /** The shells that read the one command the same way. Any other shell (nushell, xonsh...) fails closed: no own key. */
@@ -103,6 +123,7 @@ export function createSellerEnv(options: SellerEnvOptions = {}): SellerEnv {
   const retryMs = options.retryMs ?? 10 * 60_000;
   let status: "pending" | "ready" | "failed" = "pending";
   let fromShell: Record<string, string> = {};
+  let deepSeek: string | undefined;
   let started: Promise<void> | undefined;
   let attemptAt = 0;
   const listeners: Array<() => void> = [];
@@ -117,10 +138,10 @@ export function createSellerEnv(options: SellerEnvOptions = {}): SellerEnv {
     let child;
     try {
       child = spawn(shell, ["-l", "-i", "-c", SHELL_COMMAND], {
-        stdio: ["ignore", "pipe", "ignore"], detached: true, env: { ...own(), AGENC_SELLER_ENV_SCRIPT: shellScript() },
+        stdio: ["ignore", "pipe", "ignore", "pipe"], detached: true, env: { ...own(), AGENC_SELLER_ENV_SCRIPT: shellScript() },
       });
     } catch { status = "failed"; ended(); resolve(); return; }
-    let out = "", finished = false;
+    let out = "", finished = false, privateValue = "";
     // The login shell may leave helpers behind: the whole group is stopped.
     const stop = () => { try { if (child.pid) process.kill(0 - child.pid, "SIGKILL"); } catch { /* already gone */ } };
     const end = (next: "ready" | "failed") => { if (finished) return; finished = true; status = next; ended(); resolve(); };
@@ -132,14 +153,23 @@ export function createSellerEnv(options: SellerEnvOptions = {}): SellerEnv {
       const parsed = code === 0 || code === undefined ? parseShellEnv(out) : null;
       clearTimeout(timer);
       stop();
-      if (parsed) { fromShell = parsed; end("ready"); } else end("failed");
+      if (parsed) {
+        deepSeek = privateValue.endsWith("\0") ? privateValue.slice(0, -1) : undefined;
+        fromShell = parsed;
+        end("ready");
+      } else end("failed");
     };
+    const complete = () => out.split("\n").some(l => l.replace(/\r$/, "") === END);
+    child.stdio[3]!.on("data", (chunk: Buffer) => {
+      if (privateValue.length <= 8192) privateValue += chunk.toString("utf8");
+      if (privateValue.endsWith("\0") && complete()) settle(0);
+    });
     child.stdout!.on("data", (d: Buffer) => {
       if (out.length < 1 << 20) out += d.toString("utf8");
-      if (out.split("\n").some(l => l.replace(/\r$/, "") === END)) settle(undefined);
+      if (privateValue.endsWith("\0") && complete()) settle(0);
     });
     child.once("error", () => { clearTimeout(timer); stop(); end("failed"); });
-    child.once("exit", code => { if (code !== 0) settle(code); else if (out.split("\n").some(l => l.replace(/\r$/, "") === END)) settle(0); });
+    child.once("exit", code => { if (code !== 0) settle(code); else if (privateValue.endsWith("\0") && complete()) settle(0); });
     child.once("close", code => settle(code));
   });
   const due = () => status === "failed" && now() - attemptAt >= retryMs;
@@ -164,6 +194,7 @@ export function createSellerEnv(options: SellerEnvOptions = {}): SellerEnv {
       return snapshot();
     },
     snapshot,
+    dshKey: () => status === "ready" ? own().DEEPSEEK_API_KEY || deepSeek : undefined,
     onEnd: callback => { listeners.push(callback); },
   };
 }

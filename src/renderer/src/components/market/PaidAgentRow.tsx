@@ -165,7 +165,7 @@ export function PaidAgentRow({
               )}
             </div>
           )}
-          {!ready && editing && !planOff && <button type="button" className="btn-secondary" disabled={busy} onClick={cancel}>Cancel</button>}
+          {(!ready || unavailable) && editing && !planOff && <button type="button" className="btn-secondary" disabled={busy} onClick={cancel}>Cancel</button>}
           {ready && !planOff && state.choice !== "core" && ownLogin(state.choice) && !editing && !state.refused && <p>{OWN_LOGIN[state.choice].line}</p>}
           {/* Why the job room got no login the last time it asked, while that still applies (`loginLine`): never a silent refusal. */}
           {ready && !planOff && state.choice !== "core" && !editing && !state.refused && state.loginLine !== undefined && (
@@ -187,7 +187,7 @@ export function PaidAgentRow({
               </div>
             </div>
           )}
-          {ready && state.choice !== "core" && !ownLogin(state.choice) && !ownKey && !editing && (
+          {ready && state.choice !== "core" && state.choice !== "dsh" && !ownLogin(state.choice) && !ownKey && !editing && (
             <div className="setting-actions">
               <button
                 type="button"
@@ -251,7 +251,7 @@ export function PaidAgentRow({
           </select>
         </div>
         {/* The key form and what went wrong span the row, under the title, its description and the choice. */}
-        {ready && editing && (!savedChoice || needsProject) && !ownLogin(editing) && (editing !== "antigravity-business" || needsProject) && !state.profiles?.some((p) => p.id === editing && (p.own || p.unavailable)) && (
+        {ready && editing && editing !== "dsh" && (!savedChoice || needsProject) && !ownLogin(editing) && (editing !== "antigravity-business" || needsProject) && !state.profiles?.some((p) => p.id === editing && (p.own || p.unavailable)) && (
           <form key={state.choice + ":" + paidAgentProviders[editing] + "/" + editing} data-agent={editing} onSubmit={submit} className="setting-form market-connection-form">
             <label htmlFor={`${id}-login`}>
               {editing === "antigravity-business" ? (

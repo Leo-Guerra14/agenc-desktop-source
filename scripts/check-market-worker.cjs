@@ -1,7 +1,7 @@
 // Exercise the real Jobs tab and approval card against a wallet double. It only
 // replaces the preview's in-memory read/quote methods, never the service.
 // review: the card a Review asks for opens under its row in "Waiting for you".
-module.exports = async function checkWorker({ review, js, place, untilText, clickText, capture, assert }) {
+module.exports = async function checkWorker({ review, js, place, untilText, panelText, clickText, capture, assert }) {
   // The worker card's main button names its amount when there is one ("Take job for $0.90").
   const clickWork = async (label) => {
     let ok = false;
@@ -93,7 +93,8 @@ module.exports = async function checkWorker({ review, js, place, untilText, clic
   `);
   await place('Jobs');
   await js(`[...document.querySelectorAll('.market-tabs button')].find(b => b.innerText.startsWith('Working on')).click();`);
-  await untilText('Browse open jobs');
+  // The change to earning reaches the worker list on the next overview.
+  await panelText('Browse open jobs', '[aria-labelledby="market-jobs-title"]');
   await clickText('Browse open jobs');
   await untilText('Describe the garden');
   await js(`const input = document.querySelector('input[aria-label="Task address"]');

@@ -81,7 +81,14 @@ html:root :is(.market-workspace, .market-toast) :is(button, input, textarea, sel
 .market-balance { display: flex; flex-direction: column; gap: 16px; padding: 20px 22px 16px; border: 1px solid var(--border); border-radius: 14px; background: linear-gradient(140deg, color-mix(in srgb, var(--brand) 9%, transparent), transparent 46%), var(--section); }
 .market-balance-top { display: flex; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; gap: 12px 16px; }
 .market-balance-main { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
-.market-balance-figure { font-size: 40px; font-weight: 600; line-height: 1.12; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
+.market-balance-figure { font-size: 40px; font-weight: 600; line-height: 1.12; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.market-balance-figure.market-balance-unread { font-size: 24px; font-weight: 500; letter-spacing: 0; color: var(--text-secondary); }
+.market-balance-main .market-currencies { font-variant-numeric: tabular-nums; }
+/* Wrap between amounts first. Keep each number and unit together in the text, too. */
+.market-currencies > span { display: inline-block; max-width: 100%; text-align-last: start; }
+.market-currencies > span:not(:last-child) { margin-inline-end: 12px; }
+.market-currency-unit { margin-inline-start: 2px; color: var(--card-ink-2, var(--text-secondary)); font-size: 11px; font-weight: 600; letter-spacing: 0.045em; }
+.market-currency-unavailable { color: var(--card-ink-2, var(--text-secondary)); font-size: 13px; font-weight: 400; }
 .market-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px 18px; padding-top: 13px; border-top: 1px solid var(--border); }
 .market-stats > div { display: flex; flex-direction: column; min-width: 0; }
 .market-stats dt { color: var(--text-secondary); font-size: 11px; }
@@ -425,15 +432,10 @@ html:has(.tl-ask-panel) .market-toast { max-height: max(64px, calc(50vh - 88px))
 .market-connect-confirm { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); font-size: 12px; }
 .market-connect .market-button[aria-pressed="true"] { border-color: var(--accent, currentColor); }
 
-/* ── The balance as a real card (timeline switch on; owner 2026-11-18) ──────
-   MarketHome draws .market-wallet only with the switch on: a card of its own,
-   in a bank card's proportions, with the actions and the totals beside it.
-   The card keeps its own material in each theme (graphite on dark, light
-   titanium on light), like a real card does. Decoration only: no motion. */
+/* With the timeline on, leave room for the actions and totals beside the card. */
 .market-balance.market-wallet {
   display: grid;
-  /* Owner 2026-11-26: the card a little longer, and what is beside it aligned to the right. */
-  grid-template-columns: minmax(0, 380px) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 380px) minmax(232px, 1fr);
   align-items: center;
   gap: 16px 32px;
   padding: 0;
@@ -443,6 +445,7 @@ html:has(.tl-ask-panel) .market-toast { max-height: max(64px, calc(50vh - 88px))
 }
 .market-wallet > .market-sheet { grid-column: 1 / -1; }
 
+/* Job inputs, conversations and delivery manifests also use this surface. */
 .market-card {
   --card-ink: #f3f3f4;
   --card-ink-2: rgba(243, 243, 244, 0.62);
@@ -470,35 +473,7 @@ html:has(.tl-ask-panel) .market-toast { max-height: max(64px, calc(50vh - 88px))
     0 14px 30px -12px rgba(0, 0, 0, 0.55),
     0 34px 64px -34px rgba(0, 0, 0, 0.6);
 }
-/* The issuer's mark, top left. */
-.market-card-mark { width: 22px; height: 22px; color: var(--card-ink); opacity: 0.92; flex: none; }
-/* The balance where a card's number goes: printed metal, a hair of emboss. */
-.market-card .market-balance-figure {
-  margin-top: auto;
-  font-size: 34px;
-  line-height: 1.1;
-  letter-spacing: 0.01em;
-  background: linear-gradient(180deg, #ffffff 0%, #dcdce1 55%, #a8a8b1 100%);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  filter: drop-shadow(0 1px 0 rgba(0, 0, 0, 0.55));
-  overflow-wrap: anywhere;
-}
-/* A balance Market could not read says so in words, smaller than a figure (MarketHome.tsx, marketBalance). */
-.market-balance-figure.market-balance-unread { font-size: 24px; font-weight: 500; letter-spacing: 0; color: var(--text-secondary); }
-.market-card .market-balance-figure.market-balance-unread { font-size: 22px; letter-spacing: 0.01em; }
-.market-card-foot { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-top: 8px; min-width: 0; }
-.market-card .market-label { color: var(--card-ink-2); font-size: 10.5px; letter-spacing: 0.08em; text-transform: uppercase; }
-.market-card-number { color: var(--card-ink-2); font-family: var(--mono); font-size: 12px; letter-spacing: 0.12em; white-space: nowrap; }
-
-.market-wallet-side { display: flex; flex-direction: column; align-items: flex-end; gap: 20px; min-width: 0; text-align: right; }
-.market-wallet-side > .market-actions { justify-content: flex-end; }
-.market-wallet .market-stats { grid-template-columns: repeat(2, max-content); justify-content: end; justify-items: end; gap: 14px 40px; padding-top: 0; border-top: none; }
-.market-wallet .market-stats dd { font-size: 15px; }
-
-/* Light theme: light titanium, dark print. */
-:root:not(.theme-dark) .market-card {
+:where(:root:not(.theme-dark)) .market-card {
   --card-ink: #19191c;
   --card-ink-2: rgba(25, 25, 28, 0.58);
   --card-rim: rgba(0, 0, 0, 0.09);
@@ -515,12 +490,58 @@ html:has(.tl-ask-panel) .market-toast { max-height: max(64px, calc(50vh - 88px))
     0 14px 30px -12px rgba(0, 0, 0, 0.2),
     0 34px 64px -34px rgba(0, 0, 0, 0.24);
 }
-:root:not(.theme-dark) .market-card .market-balance-figure {
-  background: linear-gradient(180deg, #34343a 0%, #0e0e11 100%);
-  -webkit-background-clip: text;
-  background-clip: text;
-  filter: drop-shadow(0 1px 0 rgba(255, 255, 255, 0.85));
+
+/* The balance keeps card proportions until the exact amounts need another line. */
+.market-wallet > .market-card {
+  --card-ink: #f8f9fb;
+  --card-ink-2: #bcc2ce;
+  --card-rim: rgb(255 255 255 / 15%);
+  --card-shine: rgb(255 255 255 / 4.5%);
+  --card-surface: linear-gradient(145deg, #383c46, #22252d 62%, #181a20);
+  --card-shadow: rgb(0 0 0 / 38%);
+  container-type: inline-size;
+  width: 100%;
+  min-height: min-content;
+  gap: 16px;
+  padding: clamp(16px, 6.5%, 24px);
+  overflow: visible;
+  background: linear-gradient(135deg, transparent 25%, var(--card-shine) 50%, transparent 75%), var(--card-surface);
+  box-shadow: inset 0 0 0 1px var(--card-rim), 0 8px 20px -10px var(--card-shadow);
 }
+:root:not(.theme-dark) .market-wallet > .market-card {
+  --card-ink: #191c24;
+  --card-ink-2: #555e6f;
+  --card-rim: rgb(25 28 36 / 14%);
+  --card-shine: rgb(255 255 255 / 38%);
+  --card-surface: linear-gradient(145deg, #fafbfc, #e9edf2 62%, #dfe4eb);
+  --card-shadow: rgb(25 28 36 / 18%);
+}
+.market-card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.market-card-mark { width: 26px; height: 26px; flex: none; }
+.market-card-number { font-family: var(--mono); font-size: 13px; letter-spacing: 0.05em; white-space: nowrap; }
+.market-card-number > span { color: var(--card-ink-2); letter-spacing: 0.1em; }
+.market-card .market-balance-main { margin-top: auto; gap: 4px; }
+.market-card .market-label { color: var(--card-ink-2); font-size: 11px; font-weight: 600; letter-spacing: 0.09em; text-transform: uppercase; }
+.market-card .market-balance-figure {
+  font-size: clamp(30px, 13.3cqi, 44px);
+  line-height: 1.08;
+  letter-spacing: -0.045em;
+}
+.market-balance-figure.market-balance-long { font-size: clamp(20px, 9cqi, 30px); }
+.market-card .market-balance-unread { font-size: 24px; letter-spacing: -0.02em; color: var(--card-ink); }
+.market-card .market-currencies {
+  margin-top: clamp(10px, 5.5cqi, 18px);
+  padding-top: clamp(10px, 4.25cqi, 14px);
+  border-top: 1px solid var(--card-rim);
+  font-size: clamp(12px, 8px + 2.2cqi, 15px);
+  letter-spacing: -0.01em;
+  text-align-last: justify;
+}
+
+.market-wallet-side { display: flex; flex-direction: column; align-items: flex-end; gap: 20px; min-width: 0; text-align: right; }
+.market-wallet-side > .market-actions { justify-content: flex-end; }
+.market-wallet .market-stats { max-width: 100%; grid-template-columns: repeat(2, minmax(0, max-content)); justify-content: end; justify-items: end; gap: 14px 40px; padding-top: 0; border-top: none; }
+.market-wallet .market-stats dd { font-size: 15px; overflow-wrap: anywhere; }
 
 /* A narrow pane: the card on top, the actions and totals under it. */
 @container (max-width: 600px) {

@@ -1,7 +1,9 @@
 import { useState } from "react";
+import { usdcUnits } from "../../../../shared/market.js";
+import { exactAmount } from "../../../../vendor/agenc-wallet/format.js";
 import type { HistoryRow, MoneyMethods } from "../../../../vendor/agenc-wallet/money-operations.js";
 import type { Money } from "../../../../vendor/agenc-wallet/types.js";
-import { Dollars, exactSol } from "./DollarsFirst.js";
+import { Dollars } from "./DollarsFirst.js";
 
 /** A history row's kind in plain words. */
 const KIND_WORDS: Record<HistoryRow["kind"], string> = {
@@ -14,6 +16,17 @@ const KIND_WORDS: Record<HistoryRow["kind"], string> = {
   "turn-down": "Turn-down",
 };
 
+function movement(row: HistoryRow): string {
+  return row.tokenDelta?.units ?? row.tokenDelta?.lamports ?? row.delta;
+}
+
+function oppositeSides(a: HistoryRow, b: HistoryRow): boolean {
+  if (!a.tokenDelta && !b.tokenDelta) return a.delta.startsWith("-") !== b.delta.startsWith("-");
+  // Fees and account rent can make the SOL change negative on either side.
+  const units = usdcUnits(a.tokenDelta);
+  return units !== null && units !== 0n && usdcUnits(b.tokenDelta) === -units;
+}
+
 /**
  * One transfer between the person's own balances is one row (rt8-b: an unnamed Money out and
  * Money in pair in the same second): the two sides of one receipt, out and in, become one entry.
@@ -24,47 +37,56 @@ export function joinTransfers(rows: readonly HistoryRow[]): (HistoryRow | { pair
   for (const row of rows) {
     if (used.has(row)) continue;
     const other = row.kind === "transfer" && !row.failed ? rows.find((next) => next !== row && !used.has(next) && next.signature === row.signature
-      && next.kind === "transfer" && next.account !== row.account && next.delta.startsWith("-") !== row.delta.startsWith("-")) : undefined;
+      && next.kind === "transfer" && !next.failed && next.account !== row.account && oppositeSides(row, next)) : undefined;
     if (other === undefined) { out.push(row); continue; }
     used.add(row); used.add(other);
-    out.push({ pair: row.delta.startsWith("-") ? [row, other] : [other, row] });
+    out.push({ pair: movement(row).startsWith("-") ? [row, other] : [other, row] });
   }
   return out;
 }
 
+/** A token receipt's SOL balance change already includes the network fee. */
+function SolChange({ row }: { row: HistoryRow }) {
+  const fee = row.payerFee === "0" ? null : exactAmount({ lamports: row.payerFee, usdCents: null });
+  if (row.delta === "0" || row.delta === `-${row.payerFee}`) return fee && <> · Fee {fee}</>;
+  return <> · SOL change {exactAmount({ lamports: row.delta, usdCents: null })}{fee && ` (includes ${fee} fee)`}</>;
+}
+
 /** The two sides of a transfer between the person's own balances, as one row. */
 function TransferEntry({ pair: [from, to], amount, onReceipt }: { pair: [HistoryRow, HistoryRow]; amount: Props["amount"]; onReceipt: Props["onReceipt"] }) {
-  const moved = amount(to.delta.replace(/^-/, ""));
-  const fee = from.payerFee !== "0" ? amount(from.payerFee) : null;
+  const moved = to.tokenDelta ?? amount(to.delta);
+  const fee = !to.tokenDelta && from.payerFee !== "0" ? amount(from.payerFee) : null;
   return <li>
     Transfer between your balances · Moved <Dollars amount={moved}/>
+    {to.tokenDelta && <><SolChange row={from}/><SolChange row={to}/></>}
     {fee && <> · Fee <Dollars amount={fee}/></>}
     {from.at !== null && <> · {new Date(from.at).toLocaleString()}</>}
     <details className="market-details"><summary>Details</summary>
-      <p>Moved {exactSol(moved)}{fee && <>, fee {exactSol(fee)}</>}</p>
-      <p>From account {from.account}</p>
-      <p>To account {to.account}</p>
+      <p>Moved {exactAmount(moved)}{fee && <>, fee {exactAmount(fee)}</>}</p>
+      <p>From account {from.account}{from.tokenDelta && <SolChange row={from}/>}</p>
+      <p>To account {to.account}{to.tokenDelta && <SolChange row={to}/>}</p>
       {from.jobId && <p>Job {from.jobId}</p>}
       <button onClick={() => onReceipt(from.signature)}>Receipt {from.signature}</button>
     </details></li>;
 }
 
-/**
- * One row of wallet history (rt6 tester A 2e): what it was and the dollars in
- * the open; the address, the job, the receipt and every SOL figure behind its
- * Details.
- */
+/** Keep token amounts out of the SOL exchange-rate conversion. */
 function HistoryEntry({ row, amount, onReceipt }: { row: HistoryRow; amount: Props["amount"]; onReceipt: Props["onReceipt"] }) {
-  const out = row.delta.startsWith("-");
-  const moved = amount(row.delta.replace(/^-/, ""));
-  const fee = row.payerFee !== "0" ? amount(row.payerFee) : null;
+  const change = movement(row);
+  const out = change.startsWith("-");
+  const units = change.replace(/^-/, "");
+  const moved = row.tokenDelta ? { ...row.tokenDelta, units, lamports: units } : amount(units);
+  const fee = !row.tokenDelta && row.payerFee !== "0" ? amount(row.payerFee) : null;
   return <li>
     {KIND_WORDS[row.kind] ?? "Other change"} · {out ? "Money out" : "Money in"} <Dollars amount={moved}/>
+    {row.tokenDelta && <SolChange row={row}/>}
     {fee && <> · Fee <Dollars amount={fee}/></>}
     {row.failed && <> · Failed, nothing moved</>}
     {row.at !== null && <> · {new Date(row.at).toLocaleString()}</>}
     <details className="market-details"><summary>Details</summary>
-      <p>{out ? "Out" : "In"} {exactSol(moved)}{fee && <>, fee {exactSol(fee)}</>}</p>
+      {row.tokenDelta
+        ? <p>Change {exactAmount(row.tokenDelta)}<SolChange row={row}/></p>
+        : <p>{out ? "Out" : "In"} {exactAmount(moved)}{fee && <>, fee {exactAmount(fee)}</>}</p>}
       <p>Account {row.account}</p>
       {row.externalSender && <p>From {row.externalSender}</p>}
       {row.jobId && <p>Job {row.jobId}</p>}
