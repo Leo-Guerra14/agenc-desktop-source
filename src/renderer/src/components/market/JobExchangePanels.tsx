@@ -312,7 +312,7 @@ export function CollectedDelivery({ job, refresh }: { job: JobView; refresh: () 
   );
 }
 
-async function readEvidence(job: JobView, part: string, expected?: string) {
+async function readEvidence(job: JobView, part: string, expected?: string, limit = 8 * 1024 * 1024) {
   let manifest = expected;
   const { data, page } = await readDeliveryPart(
     async (offset) => {
@@ -327,16 +327,20 @@ async function readEvidence(job: JobView, part: string, expected?: string) {
         row.binding.deliveryHash !== job.result?.hash ||
         row.part !== part ||
         row.offset !== offset ||
-        (manifest && manifest !== row.manifest)
+        !row.manifest ||
+        (manifest !== undefined && manifest !== row.manifest)
       )
         throw new Error("The delivery changed. Open it again.");
       manifest = row.manifest;
       return row;
     },
-    8 * 1024 * 1024,
+    limit,
   );
   return { data, manifest: page.manifest };
 }
+
+// One wallet evidence chunk per preview. Larger files keep the explicit read and save path.
+const PREVIEW_BYTES = 24 * 1024;
 
 export function BuyerEvidence({
   job,
@@ -348,9 +352,16 @@ export function BuyerEvidence({
   const [evidence, setEvidence] = useState<{
     text: string;
     manifest: string;
+    files: readonly DeliveryFile[];
+    previews?: ReadonlyMap<string, string>;
   }>();
   const [file, setFile] = useState<{ name: string; url: string }>();
   const action = useAction(refresh);
+  const shown = useRef(false);
+  useEffect(() => {
+    shown.current = true;
+    return () => { shown.current = false; };
+  }, []);
   useEffect(
     () => () => {
       if (file) URL.revokeObjectURL(file.url);
@@ -364,11 +375,25 @@ export function BuyerEvidence({
         disabled={action.busy}
         onClick={() =>
           void action.run(async () => {
+            setEvidence(undefined);
+            setFile(undefined);
             const { data, manifest } = await readEvidence(job, "text");
-            setEvidence({
-              text: new TextDecoder().decode(data),
-              manifest: manifest!,
-            });
+            const inspected = { text: new TextDecoder().decode(data), manifest, files: job.result?.files ?? [] };
+            setEvidence(inspected);
+            // Read only on Inspect, in sequence. Never follow a link from the message or interpret file markup.
+            const previews = new Map<string, string>();
+            for (const f of inspected.files) {
+              if (!shown.current) return;
+              if (f.type !== "text/markdown" && f.type !== "text/plain") continue;
+              if (!Number.isSafeInteger(f.bytes) || f.bytes <= 0 || f.bytes > PREVIEW_BYTES) continue;
+              const { data: bytes } = await readEvidence(job, f.name, manifest, f.bytes);
+              await verifyFileBytes(bytes, f);
+              if (bytes.includes(0)) continue;
+              const preview = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+              if (!preview.trim()) continue;
+              previews.set(f.name, preview);
+              setEvidence({ ...inspected, previews: new Map(previews) });
+            }
           })
         }
       >
@@ -377,7 +402,8 @@ export function BuyerEvidence({
       {evidence && (
         <DeliveryManifest
           text={evidence.text}
-          files={job.result?.files ?? []}
+          files={evidence.files}
+          previews={evidence.previews}
           repairs={[]}
           verified
           reviewEndsAt={job.autoApproveAt}

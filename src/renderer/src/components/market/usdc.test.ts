@@ -339,6 +339,24 @@ describe("Market Home balance", () => {
     return { view, overview, quote, wallet, press, enter, openUsdc };
   }
 
+  it("keeps the unit visible when a seller edits a filled USDC price", async () => {
+    const data = balances("1000000", "28410000");
+    data.agents[0]!.earn.offers = [{
+      id: "tips", name: "Winter Tips", listing: "listing", summary: "One tip", price: token("1000000"),
+      status: "paused", statusText: "Paused", listed: true, wanted: false,
+    }];
+    const { view, press, enter } = await mountHome(data);
+    await press("More");
+    const selector = 'input[aria-label="Price of Winter Tips in USDC"]';
+    const input = view.querySelector(selector)!;
+    expect(input.value).toBe("1");
+    expect(input.parentElement!.textContent).toContain("Price in USDC");
+    await enter(selector, "0.123456");
+    expect(input.value).toBe("0.123456");
+    expect(input.parentElement!.textContent).toContain("Price in USDC");
+    expect(input.parentElement!.textContent).toContain("Fees and rent use SOL.");
+  });
+
   it("refuses a return quote without a fee payer before showing a confirmation", async () => {
     const { view, wallet, press, enter, openUsdc } = await mountHome(balances("1000000", "28410000"));
     wallet.older = true;

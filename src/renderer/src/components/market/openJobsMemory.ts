@@ -6,7 +6,7 @@
  */
 
 import type { MethodResult } from "../../../../vendor/agenc-wallet/protocol.js";
-import type { FollowedTake } from "./takeWords.js";
+import type { FollowedTake, MarketNotice } from "./takeWords.js";
 
 export type KeptWorkPage = MethodResult<"work.list">;
 
@@ -41,21 +41,29 @@ export function keepMarketPlace(place: KeptMarketPlace): void { keptPlace = plac
  * card is answered after its card left Waiting for you, often minutes later on mainnet, and a person who went to a
  * chat meanwhile found nothing said when Market came back.
  */
-let keptNotice: string | null = null;
-/** The take that line follows until Market knows what became of it (`takeOutcomeWords`), kept with it. */
-let keptTake: FollowedTake | null = null;
-export function keptMarketNotice(): string | null { return keptNotice; }
-export function keptFollowedTake(): FollowedTake | null { return keptTake; }
-export function keepMarketNotice(text: string | null, take?: FollowedTake): void {
-  keptNotice = text;
-  keptTake = text === null ? null : take ?? null;
+type KeptNotice = { readonly text: string; readonly take?: FollowedTake };
+let keptNotice: KeptNotice | null = null;
+const listeners = new Set<() => void>();
+export function keptMarketNotice(): KeptNotice | null { return keptNotice; }
+// A work decision can finish after the pane that started it unmounted and a new one opened.
+export function subscribeMarketNotice(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
 }
+export const keepMarketNotice: MarketNotice = (text, follow) => {
+  const notice = text === null ? null : follow && follow !== "submitted" ? { text, take: follow } : { text };
+  keptNotice = notice;
+  for (const listener of listeners) listener();
+  if (follow === "submitted" && notice) {
+    // The timer belongs only to this confirmation, even across trips away from Market.
+    setTimeout(() => { if (keptNotice === notice) keepMarketNotice(null); }, 8_000);
+  }
+};
 
 export function resetOpenJobsMemoryForTest(): void {
   kept.clear();
   keptPlace = null;
   keptNotice = null;
-  keptTake = null;
 }
 
 /**

@@ -32,7 +32,8 @@ export function typeGoesToComposer(scene: TypingScene): boolean {
   return !scene.focusTakesTyping && !scene.overlayOpen && !scene.textSelected;
 }
 
-const TAKES_TYPING = "input, textarea, select, [contenteditable=''], [contenteditable='true'], [role='textbox'], [role='combobox'], [role='searchbox'], .xterm, [role='listbox'], [role='menu'], [role='tree'], [role='grid'], [role='tablist']";
+// Select exposes a combobox for accessibility, but its button has no text entry or type-ahead.
+const TAKES_TYPING = "input, textarea, select, [contenteditable=''], [contenteditable='true'], [role='textbox'], [role='combobox']:not(button.select-trigger), [role='searchbox'], .xterm, [role='listbox'], [role='menu'], [role='tree'], [role='grid'], [role='tablist']";
 const CONTROL = "button, a[href], summary, [role='button'], [role='radio'], [role='checkbox'], [role='switch'], [role='tab'], [role='menuitem'], [role='menuitemradio'], [role='menuitemcheckbox'], [role='option'], [tabindex]:not([tabindex='-1'])";
 
 type Focusable = { readonly isContentEditable?: boolean; closest?: (selector: string) => unknown; matches?: (selector: string) => boolean };
@@ -40,6 +41,10 @@ type Focusable = { readonly isContentEditable?: boolean; closest?: (selector: st
 const asFocusable = (value: unknown): Focusable | null =>
   value !== null && typeof value === "object" && typeof (value as Focusable).closest === "function" ? value as Focusable : null;
 const OVERLAY = "[role='dialog'], dialog[open], [role='menu'], [role='listbox']";
+
+export function takesTyping(focused: Focusable): boolean {
+  return focused.isContentEditable === true || focused.closest?.(TAKES_TYPING) != null;
+}
 
 // Inline approval and plan cards have a dialog role but sit in the conversation.
 export function isInlineApprovalCard(element: Element): boolean {
@@ -90,8 +95,7 @@ export function useTypeToBox(
         modified: event.metaKey || event.ctrlKey || event.altKey,
         composing: event.isComposing,
         handled: event.defaultPrevented,
-        focusTakesTyping: focused !== null && active !== target
-          && (focused.isContentEditable === true || focused.closest?.(TAKES_TYPING) != null),
+        focusTakesTyping: focused !== null && active !== target && takesTyping(focused),
         focusIsBox: active === target,
         focusIsControl: focused !== null && active !== target && focused.matches?.(CONTROL) === true,
         boxUsable: target !== null && target.isConnected && !target.disabled && !target.readOnly

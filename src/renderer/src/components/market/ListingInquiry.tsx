@@ -58,12 +58,12 @@ function InquiryForm({ identity, client, address, onSelect }: InquiryProps) {
     catch { setError("The message was not confirmed. Refresh to check it."); }
     finally { setBusy(false); }
   }, [client]);
-  const enabled = availabilityView(view?.heartbeat?.message ?? null, now).inquiries;
+  const availability = availabilityView(view?.heartbeat?.message ?? null, now);
   return <section aria-label="Listing inquiries">
     <Availability heartbeat={view?.heartbeat?.message ?? null} />
     <button type="button" onClick={() => reload(n => n + 1)} disabled={busy}>Refresh provider replies</button>
     {error && <p role="alert">{error}</p>}
-    {enabled && !isSeller && <div>
+    {availability.inquiries && !isSeller && <div>
       <label>Public question for the provider <textarea maxLength={1000} value={question} onChange={e => setQuestion(e.target.value)} /></label>
       <button type="button" disabled={busy || !address || !question.trim()} onClick={() => {
         const issued = Date.now();
@@ -71,7 +71,7 @@ function InquiryForm({ identity, client, address, onSelect }: InquiryProps) {
       }}>Send public question</button>
       {!address && <p>Connect a buyer account to ask.</p>}
     </div>}
-    {!enabled && view && <p>The provider is not taking new inquiries.</p>}
+    {availability.status === "available" && !availability.inquiries && <p>The provider is not taking new inquiries.</p>}
     {view?.threads.filter(t => t.question.message.expires > now).map(thread => {
       const q = thread.question, r = thread.reply;
       return <article key={q.signature}>

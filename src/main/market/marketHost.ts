@@ -1118,12 +1118,14 @@ export function earnQuoteParams(request: unknown): MarketEarnQuoteRequest | null
  * gate does).
  */
 export function walletRefusal(error: WalletClientError): Extract<MarketCallResult, { ok: false }> {
+  const { retryAt } = error as WalletClientError & { retryAt?: number };
   return {
     ok: false,
     error: {
       code: error.code,
       message: error.message,
       ...(typeof error.retryable === "boolean" ? { retryable: error.retryable } : {}),
+      ...(typeof retryAt === "number" && Number.isFinite(retryAt) ? { retryAt } : {}),
     },
   };
 }
@@ -3057,7 +3059,12 @@ export class MarketHost {
       noteAction(quote);
       noteSubmitCard(quote);
     }
-    if (method === "work.pending" && Array.isArray(result)) for (const quote of result) { note(quote?.id, quote?.agentId); noteAction(quote); }
+    if (method === "work.pending" && Array.isArray(result)) for (const quote of result) {
+      note(quote?.id, quote?.agentId);
+      noteAction(quote);
+      // The panel may see an existing card before the watch gets its first successful overview.
+      if (quote?.action === "submit") noteSubmitCard(quote);
+    }
   }
 
   /** The seller a money step acts for, so only the paired seller waits on its peer. Undefined when unknown. */

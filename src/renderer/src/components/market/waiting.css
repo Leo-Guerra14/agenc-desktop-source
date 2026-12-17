@@ -1,8 +1,10 @@
 /*
- * "Waiting for you" (WaitingForYou.tsx): one open list above Market's places.
+ * "Waiting for you" (WaitingForYou.tsx): one open list shared by Market's places.
  * No boxes: rows sit between hairlines, the way the agents and jobs lists do,
  * and a card that opens under its row loses its own frame.
  */
+.market-wait-jump { display: flex; align-items: center; gap: 7px; height: var(--market-control-h); white-space: nowrap; }
+.market-wait-jump:disabled { visibility: hidden; }
 .market-needs.market-waiting { margin: 14px 0 22px; padding: 0; border: 0; border-radius: 0; background: transparent; min-width: 0; }
 .market-waiting > h3 { display: flex; align-items: center; gap: 7px; margin: 0 0 6px; color: var(--text-secondary); font-size: 12px; font-weight: 400; }
 .market-waiting > h3 .market-count { background: var(--brand-soft, var(--section)); color: var(--text); }

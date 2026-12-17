@@ -81,5 +81,5 @@ function dailyAmountFit(quote: WorkerQuote) {
   const fits = BigInt(quote.charge.lamports) <= BigInt(quote.dailyRemaining.lamports);
   const amount = quote.job.reward.mint ? workAmount : formatMoney;
   return fits ? { fits_daily_amount: true } : { fits_daily_amount: false,
-    daily_amount_note: `This needs ${amount(quote.charge)} of the agent's daily amount and ${amount(quote.dailyRemaining)} is left today. The person can approve this exact quote on its card in this chat (also in Market), and that yes covers it for this job only. Do not ask for a new quote.` };
+    daily_amount_note: `This needs ${amount(quote.charge)} of the agent's daily amount and ${amount(quote.dailyRemaining)} is left today. The person can approve this exact quote under Waiting for you in Market. That yes covers it for this job only. Do not ask for a new quote.` };
 }

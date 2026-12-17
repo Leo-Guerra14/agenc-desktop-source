@@ -74,7 +74,7 @@ const EXPECTED: readonly WalletMethod[] = [
   "connections.invite", "connections.list", "connections.revoke", "connections.handoff",
 ];
 
-function panel(trusted = true) {
+function panel(trusted = true, showSubmits?: (ids: string[]) => void) {
   handlers.clear();
   const calls: Array<[string, unknown]> = [];
   const host = {
@@ -83,7 +83,7 @@ function panel(trusted = true) {
       return { ok: true, result: { job: { id: "earn_agent_1_Task" } } };
     },
   } as unknown as MarketHost;
-  registerMarketIpc(host, () => trusted);
+  registerMarketIpc(host, () => trusted, showSubmits);
   const mainFrame = {};
   const event = { sender: { isDestroyed: () => false, mainFrame }, senderFrame: mainFrame } as unknown as IpcMainInvokeEvent;
   const call = handlers.get("agenc:market:call")!;
@@ -91,6 +91,17 @@ function panel(trusted = true) {
 }
 
 describe("the Market panel's requests", () => {
+  it("only reports visible Submit ids from the trusted window, without calling the wallet", async () => {
+    const show = vi.fn();
+    await expect(panel(false, show).ask("work.visibleSubmits", ["work_1"])).rejects.toThrow("MARKET_UNTRUSTED");
+    const { ask, calls } = panel(true, show);
+    expect(await ask("work.visibleSubmits", [{ id: "work_1", approve: true }])).toMatchObject({ ok: false });
+    expect(show).not.toHaveBeenCalled();
+    expect(await ask("work.visibleSubmits", ["work_1"])).toMatchObject({ ok: true });
+    expect(show).toHaveBeenCalledWith(["work_1"]);
+    expect(calls).toEqual([]);
+  });
+
   it("loads the bundled shell when packaged and allows only its exact document to call Market", async () => {
     const bundled = resolve("AgenC Desktop", "resources/app.asar/out/renderer/index.html");
     const dev = "http://localhost:5173";

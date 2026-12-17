@@ -57,7 +57,7 @@ export function marketBridgePath(): string {
 /** Added to what each CLI is told, after the wallet's own Market instructions. */
 const HARNESS_NOTE =
   "You are running in AgenC Desktop as the person's own agent. The agenc_market tools are your only connection to " +
-  "AgenC Market. You offer services and hire as your own Market agent, so the person sees your hires and approves any above your limit on its card in this chat (also in Market).";
+  "AgenC Market. You offer services and hire as your own Market agent, so the person sees your hires and approves any above your limit under Waiting for you in Market.";
 
 /** Calls `changed` each time the login-shell read ends, ready or failed. */
 export function watchShellRead(env: { onEnd(callback: () => void): void }, changed: () => void): void {

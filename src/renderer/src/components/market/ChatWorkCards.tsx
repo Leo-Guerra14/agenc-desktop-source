@@ -24,6 +24,7 @@ import { noteChatCardOutcome } from "./chatCardRecords.js";
 import { roomResultPreview } from "./deliveryPreview.js";
 import { workLaterWords, type WorkLaterJob } from "./workLaterWords.js";
 import { lastTryWords } from "./roomResultWords.js";
+import { useWorkQuote } from "./workQuoteExpiry.js";
 import { doneWords, JOB_TAKEN, sendingWords } from "./takeWords.js";
 import type { JobView } from "../../../../vendor/agenc-wallet/types.js";
 
@@ -77,7 +78,7 @@ export function shortWorkCard(quote: WorkerQuote): { readonly lines: readonly Sh
   if (job.deadline > 0) details.push({ label: "Deliver by", value: whenWords(job.deadline * 1000) });
   if (!job.direct && job.reviewSeconds > 0) details.push({ label: "Buyer review window", value: durationWords(job.reviewSeconds) });
   if (job.releaseBy !== null) details.push({ label: "Deposit return window ends", value: whenWords(job.releaseBy * 1000) });
-  details.push({ label: "Quote expires", value: whenWords(quote.expiresAt) });
+  details.push({ label: quote.expiresAt > Date.now() ? "Quote expires" : "Quote expired", value: whenWords(quote.expiresAt) });
   if (token) return { lines: token.lines, details, note: token.note || null };
   const lines = [
     lineOf("Reward", job.reward),
@@ -135,6 +136,7 @@ export function ChatWorkCard({ quote, waiting, onOpenMarket, job: worked }: {
 }): ReactNode {
   const guard = useCardGuard();
   const [phase, setPhase] = useState<Phase>(() => phaseOf(quote.id));
+  const { card: element, expired, live } = useWorkQuote(quote, waiting && phase.kind !== "working" && phase.kind !== "done");
   const now = useNow(15_000);
   const { job } = quote;
   const title = job.cleanup && quote.action === "release" ? "Close expired claim" : WORK_TITLES[quote.action];
@@ -143,7 +145,7 @@ export function ChatWorkCard({ quote, waiting, onOpenMarket, job: worked }: {
   let overDaily = false;
   try { overDaily = BigInt(quote.charge.lamports) > BigInt(quote.dailyRemaining.lamports); } catch { /* no figure, no note */ }
   const answer = async (approve: boolean): Promise<void> => {
-    if (!guard.take()) return;
+    if (!live() || !guard.take()) return;
     if (approve) setPhase({ kind: "working" });
     try {
       const endWatch = beginDecisionWatch();
@@ -173,9 +175,8 @@ export function ChatWorkCard({ quote, waiting, onOpenMarket, job: worked }: {
   if (!waiting && phase.kind === "asking") {
     return <p className="chat-market-ended market-muted" data-chat-market-card={quote.id}>{later !== null ? `${job.title}: ${later}` : `${job.title}: this is no longer waiting for you.`}</p>;
   }
-  const expired = quote.expiresAt <= now;
   return (
-    <article className="market-approval chat-market-card" data-chat-market-card={quote.id} tabIndex={-1} aria-label={`${title}: ${job.title}`}>
+    <article ref={element} className="market-approval chat-market-card" data-chat-market-card={quote.id} tabIndex={-1} aria-label={`${title}: ${job.title}`}>
       <p className="market-approval-ask"><strong>{title}</strong> {job.title}</p>
       {lastTry !== null && waiting && phase.kind === "asking" && <p className="market-warn" role="status">{lastTry}</p>}
       {job.request !== "" && <blockquote className="market-request">{job.request}</blockquote>}
@@ -197,11 +198,11 @@ export function ChatWorkCard({ quote, waiting, onOpenMarket, job: worked }: {
           <button type="button" className="market-button market-button-primary" disabled={!guard.settled || expired} onClick={() => void answer(true)}>
             {phase.kind === "failed" ? "Retry" : workApprovalLabel(title, quote)}
           </button>
-          <button type="button" className="market-button" disabled={!guard.settled} onClick={() => void answer(false)}>Decline</button>
+          <button type="button" className="market-button" disabled={!guard.settled || expired} onClick={() => void answer(false)}>Decline</button>
           <CardReadyNote guard={guard} />
         </div>
       )}
-      {expired && waiting && phase.kind === "asking" && <p className="market-muted">This quote ran out. Ask the agent for a new one.</p>}
+      {expired && waiting && phase.kind !== "working" && phase.kind !== "done" && <p className="market-muted" role="status">This quote expired.</p>}
     </article>
   );
 }

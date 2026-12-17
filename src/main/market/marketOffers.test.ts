@@ -662,7 +662,7 @@ describe("market_offer on the host", () => {
     // While a request to put it back waits, another change to it waits its turn.
     await offers.run("agent_a", { action: "resume", service: "offer_1" });
     expect(offers.asks().map((ask) => ask.kind)).toEqual(["back"]);
-    expect((await offers.run("agent_a", { action: "retire", service: "offer_1" })).message).toContain("already has its card in this chat for the user to answer");
+    expect((await offers.run("agent_a", { action: "retire", service: "offer_1" })).message).toContain("If approval is needed, tell the person the card is under Waiting for you in Market");
     const [resumeAsk] = offers.asks();
     await decide(offers, resumeAsk!, false);
     const retiring = offers.run("agent_a", { action: "retire", service: "offer_1" });
@@ -776,7 +776,7 @@ describe("market_offer on the host", () => {
     const waiting: OfferToolResult = await offers.run("agent_a", CREATE, { chat: "oa-chat-1" });
     expect(offers.asks()[0]).toMatchObject({ chatSessionId: "oa-chat-1" });
     expect(waiting.message).not.toMatch(/\$\d+\.\d{3,}/);
-    expect(waiting.message).toContain("on its card in this chat");
+    expect(waiting.message).toContain("under Waiting for you in Market");
     offers.dropAsks();
   });
 
@@ -787,7 +787,7 @@ describe("market_offer on the host", () => {
     expect(waiting).toMatchObject({ ok: true, outcome: "waiting" });
     // rt13-a bug 2: what the agent repeats stays true after the yes, so no "Nothing has been sent".
     // rt14-a bug 2, rt14-c bug 1: no "waits for their answer", and no later check that no turn keeps.
-    expect(waiting.message).toContain("Asked the user to put it on offer, on its card in this chat (also in Market). The card shows what happens when they answer; nothing is sent before their yes. Its card says: Moves $3.45 from your main balance. Its lines: Price per hire $10.00; Fees, not returned $0.45; Kept for taking jobs $3.00. "
+    expect(waiting.message).toContain("Asked the user to put it on offer. They can review the card under Waiting for you in Market. Nothing is sent before their yes. Its card says: Moves $3.45 from your main balance. Its lines: Price per hire $10.00; Fees, not returned $0.45; Kept for taking jobs $3.00. "
       + "Tell the user every one of these lines, each with its label and amount as they are, and no other figure: never a fee the card does not show, and never estimate a fee of your own. "
       + "The outcome is not known in this turn: do not tell the user it is or is not on offer. If they ask later, market_offer with action list says it: Live, their no, or what went wrong.");
     expect(waiting.message).not.toMatch(/waits for their answer|learn the outcome/);
@@ -795,7 +795,7 @@ describe("market_offer on the host", () => {
     expect(waiting.message).not.toContain("the user's main balance into");
     expect(waiting.message).not.toContain("Market panel");
     expect((await offers.run("agent_a", { action: "list" })).waiting_for_the_user).toEqual(["put it on offer: Security Code Reporter"]);
-    expect((await offers.run("agent_a", CREATE)).message).toContain("already has its card in this chat for the user to answer");
+    expect((await offers.run("agent_a", CREATE)).message).toContain("If approval is needed, tell the person the card is under Waiting for you in Market");
     const [ask] = offers.asks();
     offers.dropAsks();
     expect(offers.asks()).toEqual([]);
@@ -1821,7 +1821,7 @@ describe("market_offer calls from more than one chat", () => {
     const ask = await askUp(offers);
     // Chat 2's call is its own: it does not wait on chat 1's request and take its answer.
     const second = answerOf(await two.callTool(call));
-    expect(second).toMatchObject({ ok: false, outcome: "refused", message: "Putting Security Code Reporter on offer already has its card in this chat for the user to answer; do not ask again. If they ask later, market_offer with action list says the outcome." });
+    expect(second).toMatchObject({ ok: false, outcome: "refused", message: "Putting Security Code Reporter on offer was already requested. Do not ask again. If approval is needed, tell the person the card is under Waiting for you in Market. If they ask later, market_offer with action list says the outcome." });
     expect(offers.asks()).toHaveLength(1);
     await decide(offers, ask, true);
     const made = answerOf(await first);

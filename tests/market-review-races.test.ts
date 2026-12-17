@@ -26,6 +26,53 @@ afterEach(async () => {
 
 const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 
+it.each([true, false])("holds Approve while the file read is pending, then respects the check (passed %s)", async passed => {
+  const { MarketJobs } = await import("../src/renderer/src/components/market/MarketJobs.js");
+  const job = { ...deliveredJob(), id: "files-" + passed };
+  const approvals: unknown[] = [];
+  let terms = 0;
+  dom.window.agenc = {
+    timeline: true,
+    marketCall: async (method: string, params: Record<string, unknown>) => {
+      if (method === "jobs.approve") {
+        approvals.push(params);
+        return { ok: true, result: null };
+      }
+      if (method !== "jobs.reviewRecord") throw Error(method);
+      // The short history read must never authorize the pending terms quote.
+      const pending = params.termsOnly && ++terms === 1;
+      const verified = !params.termsOnly || passed;
+      const quote = { id: "checked", submissionCount: 1, deliveryHash: job.result!.hash, actions: ["reject"], fee: job.price,
+        canPay: pending ? null : verified, ...(!pending && { missingRequiredFiles: verified ? [] : ["report.txt"] }) };
+      return { ok: true, result: { quote, termsAvailable: true, entries: [], historyAvailable: true, draft: null } };
+    },
+  };
+  await act(async () => root.render(createElement(MarketJobs, {
+    data: { overview: { agents: [] }, buying: [job], working: [] } as never,
+    role: "buying", onRole() {}, focusJobId: null, onFocused() {}, onFindSomeone() {}, refresh() {},
+  })));
+  const pay = () => dom.document.querySelectorAll("button").find(b => b.textContent.startsWith("Approve and pay"));
+  expect(dom.document.body.textContent).toContain("Still checking the files.");
+  expect(dom.document.body.textContent).not.toContain("Payment is unavailable");
+  expect(pay()?.hasAttribute("disabled")).toBe(true);
+  await act(async () => { pay()!.dispatchEvent(new MiniEvent("click")); });
+  expect(approvals).toEqual([]);
+  await advance(9_999);
+  expect(terms).toBe(1);
+  await advance(1);
+  expect(terms).toBe(2);
+  expect(dom.document.body.textContent).not.toContain("Still checking");
+  if (passed) {
+    expect(pay()?.hasAttribute("disabled")).toBe(false);
+    await act(async () => { pay()!.dispatchEvent(new MiniEvent("click")); });
+    expect(approvals).toEqual([{ jobId: job.id, quoteId: "checked" }]);
+  } else {
+    expect(dom.document.body.textContent).toContain("Missing: report.txt");
+    expect(pay()).toBeUndefined();
+    expect(approvals).toEqual([]);
+  }
+});
+
 it.each(["approval", "deadline"])("replaces the quote when the buyer's %s changes during history", async change => {
   const { MarketJobs } = await import("../src/renderer/src/components/market/MarketJobs.js");
   const job = { ...deliveredJob(), canApprove: change !== "approval" };

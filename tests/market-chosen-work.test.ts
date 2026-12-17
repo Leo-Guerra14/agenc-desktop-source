@@ -1,7 +1,8 @@
-import { createElement } from "react";
+import { act, createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { expect, it } from "vitest";
-import type { WorkerQuote } from "../src/vendor/agenc-wallet/types.js";
+import { expect, it, vi } from "vitest";
+import { installMiniDom, MiniEvent } from "./helpers/mini-dom.js";
+import type { AgentView, WorkerQuote } from "../src/vendor/agenc-wallet/types.js";
 import { marketWaitingCount } from "../src/renderer/src/market.js";
 import { MarketApprovalToast } from "../src/renderer/src/components/market/MarketApprovalToast.js";
 import { MarketWorkerJobs, WorkApproval } from "../src/renderer/src/components/market/MarketWorkerJobs.js";
@@ -44,6 +45,63 @@ it("shows the same contest recipients, deadline, contingent payout, cost thresho
 });
 it("explains when the connected service lacks the picker", () => {
   expect(renderToStaticMarkup(createElement(MarketWorkerJobs, { agents: [], supported: false, refresh() {} }))).toContain("updated wallet");
+});
+
+it("names the open jobs list and options and lets the keyboard change agents or cancel", async () => {
+  const { window, document } = installMiniDom();
+  window.agenc = { timeline: true, platform: "darwin" };
+  vi.stubGlobal("getComputedStyle", (node: Element) => {
+    Object.assign(node, { offsetTop: 0, offsetLeft: 0 });
+    return { width: "200px", height: "64px" };
+  });
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(document.body.appendChild(document.createElement("div")) as unknown as Element);
+  const agent = (name: string, enabled: boolean) => ({
+    id: name, name, address: name, balance: small, earn: { enabled, retired: false },
+  } as AgentView);
+  const key = (name: string) => act(async () => {
+    document.activeElement.dispatchEvent(new MiniEvent("keydown", { key: name }));
+  });
+  try {
+    await act(async () => root.render(createElement(MarketWorkerJobs, {
+      supported: true, agents: [agent("Writer", true), agent("Editor", false)], refresh() {},
+    })));
+    const trigger = document.querySelector('[role="combobox"][aria-label="Agent for open jobs"]')!;
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    trigger.focus();
+    await key("ArrowDown");
+    const menu = document.querySelector('[role="listbox"][aria-label="Agent for open jobs"]')!;
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(trigger.getAttribute("aria-controls")).toBe(menu.getAttribute("id"));
+    const options = menu.querySelectorAll('[role="option"]');
+    expect(options.map(o => [o.getAttribute("aria-label"), o.getAttribute("aria-selected")]))
+      .toEqual([["Writer", "true"], ["Editor", "false"]]);
+    expect(menu.querySelector(".select-check")?.getAttribute("aria-hidden")).toBe("true");
+    expect(document.activeElement).toBe(options[0]);
+    await key("End");
+    expect(document.activeElement).toBe(options[1]);
+    expect(options[1]!.getAttribute("tabindex")).toBe("0");
+    expect(options[1]!.getAttribute("aria-selected")).toBe("false");
+    await key("Escape");
+    expect(document.activeElement).toBe(trigger);
+    expect(trigger.textContent).toContain("Writer");
+    await key("ArrowDown");
+    await key("ArrowDown");
+    await key("Enter");
+    expect(document.activeElement).toBe(trigger);
+    expect(trigger.textContent).toContain("Editor");
+    expect(document.body.textContent).toContain("Set up to take work");
+    await key("ArrowUp");
+    expect(document.activeElement.getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement.getAttribute("aria-label")).toBe("Editor");
+    await key("Home");
+    await key(" ");
+    expect(trigger.textContent).toContain("Writer");
+    expect(document.querySelector('[role="listbox"]')).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
 });
 
 it("labels both sets of transfers on the release card and in chat", () => {

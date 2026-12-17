@@ -959,7 +959,7 @@ function OfferSetting({ agentId, offer, wordsCost, fundingTotal, disabled, run, 
       <div className="market-inline market-offer">
         <input className="market-text market-text-wide" aria-label={`What the buyer of ${offer.name} gets`} maxLength={280} placeholder="What the buyer gets, in a sentence"
           value={summary} disabled={disabled} onChange={(event) => setSummary(event.target.value)} />
-        {usdc ? <UsdcInput label={`Price of ${offer.name} in USDC`} value={price} onChange={setPrice} disabled={disabled} />
+        {usdc ? <UsdcInput price label={`Price of ${offer.name} in USDC`} value={price} onChange={setPrice} disabled={disabled} />
           : <DollarInput label={`Price of ${offer.name}`} value={price} onChange={setPrice} disabled={disabled || !!editor.native} />}
         <SupplierSettings editor={editor} seller={agentId} disabled={disabled}/>
         <SellerTermsEditor usdc={usdc} {...roomRehearsal(agentId)} editor={editor} listed={offer.listed} disabled={disabled} offer={offer} />
@@ -1034,7 +1034,7 @@ function NewOfferSetting({ usdcEnabled, agentId, first, earning, offerCost, disa
           value={summary} disabled={disabled} onChange={(event) => setSummary(event.target.value)} />
         <CurrencyChoice enabled={usdcEnabled} usdc={usdc} disabled={disabled}
           onChange={next => {setUsdc(next); setPrice(""); editor.setSol("");}} />
-        {usdc ? <UsdcInput label="Price of the service in USDC" value={price} onChange={setPrice} disabled={disabled} />
+        {usdc ? <UsdcInput price label="Price of the service in USDC" value={price} onChange={setPrice} disabled={disabled} />
           : <DollarInput label="Price of the service" value={price} onChange={setPrice} disabled={disabled || !!editor.native} />}
         <SupplierSettings editor={editor} seller={agentId} disabled={disabled}/>
         <SellerTermsEditor usdc={usdc} {...roomRehearsal(agentId)} editor={editor} listed={false} disabled={disabled} />

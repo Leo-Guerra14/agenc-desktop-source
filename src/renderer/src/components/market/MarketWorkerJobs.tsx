@@ -18,6 +18,7 @@ import { TransferDecision } from "./ConnectedJobPanels.js";
 import { netChangeRows } from "./netChanges.js";
 import { exactSol } from "./DollarsFirst.js";
 import { lastTryWords } from "./roomResultWords.js";
+import { useWorkQuote } from "./workQuoteExpiry.js";
 import { doneWords, sendingWords, type FollowedTake, type MarketNotice } from "./takeWords.js";
 
 function amount(money: Money, exact = false) {
@@ -94,6 +95,7 @@ export function RoomResultPreview({ job }: { job: Pick<WorkerJobView, "preview" 
 
 export function WorkApproval({ quote, name, refresh, onNotice }: { quote: WorkerQuote; name: string; refresh: () => void; onNotice: MarketNotice }) {
   const action = useAction(refresh);
+  const { card, expired, live } = useWorkQuote(quote, !action.busy);
   const { job } = quote;
   const token = usdcWork(quote, date);
   const label = job.cleanup ? "Close expired claim" : labels[quote.action];
@@ -106,13 +108,13 @@ export function WorkApproval({ quote, name, refresh, onNotice }: { quote: Worker
   // take read "Job taken" and an old error while it was still under way (0.1.23, "Write a haiku about spring rain").
   // "Job taken" comes only with the wallet's yes, which it gives once the claim is confirmed; a take that did not
   // end so is followed until Market knows (`takeOutcomeWords`).
-  const decide = (approve: boolean) => action.run(async () => {
+  const decide = (approve: boolean) => live() && action.run(async () => {
     const take: FollowedTake | undefined = approve && quote.action === "claim" ? { agentId: quote.agentId, task: job.task } : undefined;
     onNotice(approve ? sendingWords(quote.action, job.cleanup) : null);
     try {
       const endWatch = beginDecisionWatch();
       try { await marketCall("work.decide", { id: quote.id, approve }); } finally { endWatch(); }
-      if (approve) onNotice(doneWords(quote.action, job.cleanup));
+      if (approve) onNotice(doneWords(quote.action, job.cleanup), quote.action === "submit" ? "submitted" : undefined);
     } catch (error) {
       onNotice(error instanceof Error ? error.message : "Refresh the jobs to check what happened.", take);
       throw error;
@@ -121,7 +123,7 @@ export function WorkApproval({ quote, name, refresh, onNotice }: { quote: Worker
     }
   });
   const lastTry = lastTryWords(quote.lastTry);
-  return <article className="market-need" aria-label={`${label} for ${name}`}>
+  return <article ref={card} className="market-need" aria-label={`${label} for ${name}`}>
     <div className="market-need-main">
       <strong>{label} for {name}</strong>
       <span>{jobTitle(job.title)}</span>
@@ -150,12 +152,13 @@ export function WorkApproval({ quote, name, refresh, onNotice }: { quote: Worker
         {!token && quote.action === "claim" && <div><dt>Balance kept for network fees</dt><dd>{amount(job.feeReserve)}</dd></div>}
         <div><dt>{token ? "SOL charged now" : "Taken from today's amount"}</dt><dd>{amount(quote.charge, !!token)}</dd></div>
         <div><dt>Left of today's amount</dt><dd>{amount(quote.dailyRemaining, !!token)}</dd></div>
-        <div><dt>Quote expires</dt><dd>{whenWords(quote.expiresAt)}</dd></div>
+        <div><dt>{expired ? "Quote expired" : "Quote expires"}</dt><dd>{whenWords(quote.expiresAt)}</dd></div>
       </dl>
+      {expired && !action.busy && <p className="market-muted" role="status">This quote expired.</p>}
       <div className="market-actions">
-        <button className="market-button market-button-primary" disabled={action.busy}
+        <button className="market-button market-button-primary" disabled={action.busy || expired}
           onClick={() => void decide(true)}>{workApprovalLabel(label, quote)}</button>
-        <button className="market-button" disabled={action.busy} onClick={() => void decide(false)}>Decline</button>
+        <button className="market-button" disabled={action.busy || expired} onClick={() => void decide(false)}>Decline</button>
       </div>
       {overDaily && <p>{dailyAmountYesWords(name, quote.charge, quote.dailyRemaining)}</p>}
       <ActionError error={action.error} detail={action.detail} />

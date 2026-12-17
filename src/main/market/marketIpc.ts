@@ -183,7 +183,7 @@ export function practiceConversation(answer: MarketCallResult): MarketCallResult
   return { ok: false, error: { ...answer.error, message: PRACTICE_NO_CONVERSATION } };
 }
 
-export function registerMarketIpc(host: MarketHost, isTrustedShellDocument: TrustedConnectionsSender) {
+export function registerMarketIpc(host: MarketHost, isTrustedShellDocument: TrustedConnectionsSender, showSubmits?: (ids: string[]) => void) {
   const guard = (event: IpcMainInvokeEvent): void => {
     const sender = event.sender;
     if (
@@ -254,6 +254,13 @@ export function registerMarketIpc(host: MarketHost, isTrustedShellDocument: Trus
     "agenc:market:call",
     async (event, method: unknown, params: unknown): Promise<MarketCallResult> => {
       guard(event);
+      // Only visibility, never a request to decide or a renderer-supplied job to quote.
+      if (method === "work.visibleSubmits") {
+        const ids = z.array(z.string().min(1).max(200)).max(48).safeParse(params);
+        if (!ids.success) return { ok: false, error: { code: "BAD_REQUEST", message: "Invalid card list." } };
+        showSubmits?.(ids.data);
+        return { ok: true, result: null };
+      }
       if (method==="business.resume") {
         const restoredAt=(params as {restoredAt?:number})?.restoredAt;
         if (!Number.isSafeInteger(restoredAt) || !restoredAt || host.callScope()!=="mainnet")

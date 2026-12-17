@@ -1,9 +1,10 @@
 /** Said on a delivered job whose payment terms the wallet could not read yet. */
 export const TERMS_UNREAD = "The payment terms could not be read yet. Market reads them again soon.";
+export const CHECKING_FILES = "Still checking the files.";
 
 interface ReviewTerms {
   readonly termsAvailable: boolean;
-  readonly quote: { readonly canPay: boolean; readonly deliveryHash: string } | null;
+  readonly quote: { readonly canPay: boolean | null; readonly deliveryHash: string } | null;
 }
 
 /**
@@ -23,6 +24,7 @@ export function approveBlocked(
   if (record === null || record.quote === null) {
     return { text: "The payment terms could not be read. Market is reading them again. Try again in a moment.", reread: true };
   }
+  if (record.quote.canPay === null) return { text: CHECKING_FILES, reread: true };
   if (!record.quote.canPay) return { text: "This delivery cannot be paid from here right now. Open the job again to see why.", reread: true };
   if (shownHash !== record.quote.deliveryHash) {
     return { text: "The delivery changed since it was shown. Read it again, then approve.", reread: true };

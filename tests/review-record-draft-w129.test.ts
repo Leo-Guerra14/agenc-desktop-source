@@ -39,6 +39,15 @@ it("shows no draft when the terms read has none, even if a history read carries 
   expect(record.draft).toBeNull();
 });
 
+it("keeps a failed required-file check for the same quote across later history pages", () => {
+  const payable = { ...termsRead, quote: { ...quote, canPay: true, missingRequiredFiles: [] } };
+  const failed = { ...termsRead, quote: { ...quote, canPay: false, missingRequiredFiles: ["note.txt"] } };
+  const checked = recordWithHistory(payable, failed, [], false);
+  expect(recordWithHistory(checked, payable, [], false).quote).toEqual(failed.quote);
+  const earlier = { ...failed, quote: { ...failed.quote, id: "earlier" } };
+  expect(recordWithHistory(payable, earlier, [], false).quote).toEqual(payable.quote);
+});
+
 it("takes the history read's entries and says when a page of them was missing", () => {
   const entry = { action: "change", at: 1, signature: "s", note: "Fix the title.", attachments: [], hash: "b".repeat(64),
     fee: null, rent: null, bond: null, deadline: null } as unknown as ReviewRecord["entries"][number];

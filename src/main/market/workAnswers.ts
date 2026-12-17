@@ -32,7 +32,7 @@ const MOST = 200;
  * job room made the real result. A taken job is the room's to do.
  */
 export const ROOM_DOES_THE_JOB =
-  "A taken job is done by the job room, not by you: the room makes the result, and it comes back to this chat as a Submit card for the person to answer. Do not do the job yourself: never write files, run commands or send your own result for it. Tell the person the room is working on it and that its Submit card will show here.";
+  "The job room does the work. Tell the person its Submit card will appear under Waiting for you in Market when the result is ready. Do not do the job yourself. Never write files, run commands or send your own result for it.";
 
 /**
  * rt16-a bug 3: asked only to find paid work, the agent raised a Take card on
@@ -101,7 +101,7 @@ export class WorkAnswers {
         out.push({ card: entry.what, outcome: "lapsed", message: "Nobody answered it in time. Nothing was done; ask again for a new card." });
         this.#asked.delete(id);
       } else {
-        out.push({ card: entry.what, outcome: "waiting", message: "The person has not answered its card in this chat yet; the card shows what happens when they do." });
+        out.push({ card: entry.what, outcome: "waiting", message: "The person has not answered its card yet. It is under Waiting for you in Market." });
       }
     }
     for (const [id, entry] of this.#asked) if (entry.told) this.#asked.delete(id);
@@ -114,17 +114,7 @@ export const workAnswers = new WorkAnswers();
 
 /** The sentence every worker card's tool answer ends with. */
 export const WORK_CARD_WORDS =
-  "Its card is in this chat: the person answers it there (also in Market), and the card shows what happens. Nothing happens before they do. If the person asks later what became of it, market_work with action list says: approved, declined or what went wrong.";
-
-/**
- * A give-back card's sentence. Mainnet 12-01 read "the release card is in this chat" against a card seen only
- * under Market's Waiting for you, from captures of a window in the background, which do not repaint. QA 0.1.21
- * drew it: a release quote is noted for the chat that asked exactly as a claim's is (`notingChatCards`), and the
- * card shows in that chat under the turn that asked, as a Take job card does. So its words say both places
- * plainly, never "when the chat shows it".
- */
-export const RELEASE_CARD_WORDS =
-  "Its card is in this chat and under Waiting for you in Market: the person answers it in either place, and the card shows what happens. Nothing happens before they do. If the person asks later what became of it, market_work with action list says: approved, declined or what went wrong.";
+  "Tell the person they can review the card under Waiting for you in Market. Nothing happens before their approval. If they ask later, market_work with action list says what happened.";
 
 /** The owner's `work.decide` went through the host: note what became of that card. */
 export function noteWorkAnswer(params: unknown, answer: { readonly ok: boolean; readonly error?: { readonly message?: string } }, book: WorkAnswers = workAnswers): void {

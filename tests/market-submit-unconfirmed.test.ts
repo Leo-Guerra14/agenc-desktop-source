@@ -122,9 +122,11 @@ describe("Market after a Submit whose transaction was not confirmed", { timeout:
   /** The pretend wallet: the held job, the cards that wait, and a yes that answers when the test says. */
   function wallet() {
     const state = { job: heldJob(), pending: [submitQuote("work_1")] as WorkerQuote[], decides: [] as string[],
-      answer: null as null | ((reply: { ok: boolean; error?: { code: string; message: string } }) => void) };
-    const listeners: Array<(event: { type: string }) => void> = [];
-    const emit = () => { for (const listener of listeners) listener({ type: "overview" }); };
+      answer: null as null | ((reply: { ok: boolean; result?: { approved: boolean }; error?: { code: string; message: string } }) => void) };
+    const listeners: Array<(event: { type: string; approvalId?: string }) => void> = [];
+    const emit = (approvalId?: string) => {
+      for (const listener of listeners) listener(approvalId ? { type: "approval", approvalId } : { type: "overview" });
+    };
     dom.window.agenc = {
       timeline: true,
       marketState: async () => ({ status: "ready", network: "mainnet", message: null, practiceAvailable: false, agentId: "agent_codex" }),
@@ -138,6 +140,7 @@ describe("Market after a Submit whose transaction was not confirmed", { timeout:
           case "approvals.page": return { ok: true, result: { entries: [] } };
           case "jobs.list": return { ok: true, result: { jobs: params.role === "working" ? [state.job] : [], next: null } };
           case "activity.list": return { ok: true, result: { activity: [] } };
+          case "market.find": return { ok: true, result: { services: [], total: 0, fee: null } };
           case "work.pending": return { ok: true, result: state.pending };
           case "work.decide": {
             state.decides.push(String(params.id));
@@ -177,6 +180,174 @@ describe("Market after a Submit whose transaction was not confirmed", { timeout:
     await act(async () => { button.dispatchEvent(new MiniEvent("click")); });
     await settle(100);
   };
+
+  it("keeps an expired Submit disabled across an empty queue, then answers only the fresh card", async () => {
+    let intersect!: (shown: boolean) => void;
+    vi.stubGlobal("IntersectionObserver", class {
+      constructor(notify: (entries: { isIntersecting: boolean }[]) => void) {
+        intersect = shown => notify([{ isIntersecting: shown }]);
+      }
+      observe() {}
+      disconnect() {}
+    });
+    const { state, emit } = wallet();
+    const bridge = dom.window.agenc as { marketCall: (method: string, params: unknown) => Promise<unknown> };
+    const calls = vi.spyOn(bridge, "marketCall");
+    const shown = () => calls.mock.calls.filter(([method]) => method === "work.visibleSubmits").map(([, ids]) => ids);
+    state.pending[0]!.expiresAt = Date.now() + 2_000;
+    const view = await mount();
+    const submit = () => buttonNamed(dom, "Submit room result for $0.13");
+    try {
+      expect(shown()).toEqual([]);
+      await press("Review");
+      await act(async () => intersect(true));
+      expect(shown()).toEqual([["work_1"]]);
+      Object.assign(dom.document, { hidden: true });
+      await act(async () => { dom.document.dispatchEvent(new MiniEvent("visibilitychange")); });
+      expect(shown().at(-1)).toEqual([]);
+      Object.assign(dom.document, { hidden: false });
+      await act(async () => { dom.document.dispatchEvent(new MiniEvent("visibilitychange")); });
+      expect(shown().at(-1)).toEqual(["work_1"]);
+      await settle(state.pending[0]!.expiresAt - Date.now() - 1);
+      expect(submit()?.hasAttribute("disabled")).toBe(false);
+      await settle(1);
+      expect(submit()?.hasAttribute("disabled")).toBe(true);
+      expect(view.text()).toContain("This quote expired.");
+      expect(view.text()).not.toContain("Quote expires");
+      state.pending = [];
+      emit();
+      await settle(21_000);
+      expect(submit()?.hasAttribute("disabled")).toBe(true);
+      await press("Submit room result for $0.13");
+      expect(state.decides).toEqual([]);
+      await act(async () => intersect(false));
+      expect(shown().at(-1)).toEqual([]);
+      state.pending = [submitQuote("work_2")];
+      emit();
+      await settle(21_000);
+      await press("Review");
+      expect(submit()?.hasAttribute("disabled")).toBe(false);
+      await press("Submit room result for $0.13");
+      expect(state.decides).toEqual(["work_2"]);
+      state.answer!({ ok: false, error: { code: "NETWORK", message: PENDING } });
+      await settle(100);
+      expect(view.banner()).toContain(PENDING);
+    } finally { await view.unmount(); }
+  });
+
+  it.each(["chat", "market"])("checks the time on a %s click even if the expiry timer has not run", async place => {
+    const { state } = wallet();
+    const { createRoot } = await import("react-dom/client");
+    const { ChatWorkCard } = await import("../src/renderer/src/components/market/ChatWorkCards.js");
+    const { WorkApproval } = await import("../src/renderer/src/components/market/MarketWorkerJobs.js");
+    const container = dom.document.createElement("div");
+    dom.document.body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    const quote = state.pending[0]!;
+    const draw = (quote: WorkerQuote) => act(async () => root.render(place === "chat"
+      ? createElement(ChatWorkCard, { key: quote.id, quote, waiting: true, onOpenMarket() {} })
+      : createElement(WorkApproval, { key: quote.id, quote, name: "Codex", refresh() {}, onNotice() {} })));
+    try {
+      await draw(quote);
+      await settle(1_000);
+      const label = "Submit room result for $0.13";
+      expect(buttonNamed(dom, label)?.hasAttribute("disabled")).toBe(false);
+      vi.setSystemTime(quote.expiresAt);
+      await press(label);
+      expect(state.decides).toEqual([]);
+      expect(buttonNamed(dom, label)?.hasAttribute("disabled")).toBe(true);
+      expect(container.textContent).toContain("This quote expired.");
+      await draw({ ...quote, id: "work_stale", expiresAt: Date.now() - 60_000 });
+      expect(buttonNamed(dom, label)?.hasAttribute("disabled")).toBe(true);
+      expect(container.textContent).not.toContain("Quote expires");
+      await draw({ ...quote, id: "work_new", expiresAt: Date.now() + 1_500 });
+      await settle(1_499);
+      expect(buttonNamed(dom, label)?.hasAttribute("disabled")).toBe(false);
+      await settle(1);
+      expect(buttonNamed(dom, label)?.hasAttribute("disabled")).toBe(true);
+      expect(state.decides).toEqual([]);
+    } finally { await act(async () => root.unmount()); }
+  });
+
+  it("keeps the changing queue below Hire and the same jump button above the focused request", async () => {
+    const { state, emit } = wallet();
+    state.pending = [];
+    const view = await mount();
+    await press("Hire");
+    await press("Post a request");
+    const field = dom.document.querySelector(".market-post")!.querySelector("textarea")!;
+    field.focus();
+    const jump = dom.document.querySelector(".market-wait-jump")!;
+    expect(jump.hasAttribute("disabled")).toBe(true);
+    for (const count of [1, 2, 0, 1]) {
+      state.pending = Array.from({ length: count }, (_, i) => submitQuote("work_" + i));
+      emit("work_0");
+      await settle(2_000);
+      expect(dom.document.activeElement).toBe(field);
+      expect(dom.document.querySelector(".market-post")!.querySelector("textarea")).toBe(field);
+      expect(dom.document.querySelector(".market-wait-jump")).toBe(jump);
+      expect(jump.textContent).toContain(String(count));
+      const order = dom.document.querySelectorAll(".market-wait-jump,.market-post,.market-waiting");
+      expect(order.map(el => el.getAttribute("class"))).toEqual([
+        "market-link market-wait-jump", "market-post", ...(count ? ["market-needs market-waiting"] : []),
+      ]);
+    }
+    await act(async () => { jump.dispatchEvent(new MiniEvent("click")); });
+    expect(dom.document.activeElement).toBe(dom.document.querySelector('[id="market-needs-title"]'));
+    await press("Review");
+    await press("Home");
+    expect(dom.document.querySelector(".market-wait-details")!.hasAttribute("hidden")).toBe(false);
+    expect(dom.document.querySelectorAll(".market-waiting")).toHaveLength(1);
+    expect(state.decides).toEqual([]);
+    await view.unmount();
+  });
+
+  it("expires only the confirmed submission banner, including across trips away from Market", async () => {
+    const { state } = wallet();
+    let view = await mount();
+    await press("Review");
+    await press("Submit room result for $0.13");
+    await settle(11_000);
+    expect(view.banner()).toContain(SUBMITTING);
+    // The original pane's callback must also update a pane opened before the answer.
+    await view.unmount();
+    view = await mount();
+    expect(view.banner()).toContain(SUBMITTING);
+    state.job = heldJob({ status: "paid", statusText: "Paid.", resultReady: undefined });
+    state.answer!({ ok: true, result: { approved: true } });
+    await settle(500);
+    expect(view.banner()).toContain("Room result submitted.");
+    await view.unmount();
+    await settle(5_000);
+    view = await mount();
+    expect(view.banner()).toContain("Room result submitted.");
+    await settle(3_000);
+    expect(view.banner()).toBeNull();
+    await view.unmount();
+    view = await mount();
+    expect(view.banner()).toBeNull();
+    expect(state.decides).toEqual(["work_1"]);
+    await view.unmount();
+  });
+
+  it("does not dismiss a later uncertain send on the previous success timer", async () => {
+    const { state, emit } = wallet();
+    const view = await mount();
+    await press("Review");
+    await press("Submit room result for $0.13");
+    state.answer!({ ok: true, result: { approved: true } });
+    await settle(500);
+    expect(view.banner()).toContain("Room result submitted.");
+    state.pending = [submitQuote("work_2")];
+    emit();
+    await settle(2_000);
+    await press("Review");
+    await press("Submit room result for $0.13");
+    state.answer!({ ok: false, error: { code: "NETWORK", message: PENDING } });
+    await settle(11_000);
+    expect(view.banner()).toContain(PENDING);
+    await view.unmount();
+  });
 
   it("says what became of the Submit after its card left, on the job's row, above Market and on the card that comes back", async () => {
     const { state, emit } = wallet();

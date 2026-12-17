@@ -47,6 +47,9 @@ import { earningFile, readTakeJobs, writeTakeJobs, type EarningChoice } from "./
 import { fundingApprovalText } from "../../shared/market.js";
 import { backgroundName, processManager, unlockSocketPath, type BackgroundServiceManager } from "./marketBackground.js";
 
+// These host tests run under Node. No Electron process is needed for wallet calls.
+vi.mock("electron", () => ({ app: {}, net: {}, Notification: class {}, safeStorage: {} }));
+
 const checkout = resolve(
   process.env.AGENC_PROTOCOL_DIR ?? join(__dirname, "..", "..", "..", "..", "agenc-protocol"),
   "packages",
@@ -420,6 +423,8 @@ describe("wallet host", () => {
       error: { code: "NOT_ALLOWED", message: "This job can no longer be cancelled." },
     });
     expect("retryable" in walletRefusal(new WalletClientError("NETWORK", "Market could not reach the marketplace right now.")).error).toBe(false);
+    const pause = Object.assign(new WalletClientError("BUSY", "The connection is paused."), { retryAt: Date.now() + 63_000 });
+    expect(walletRefusal(pause).error.retryAt).toBe(pause.retryAt);
   });
 
   it("keeps what an agent may use on a job beside its room, with everything off until chosen", () => {

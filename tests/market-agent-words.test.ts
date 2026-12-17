@@ -95,7 +95,7 @@ describe("taking paid work goes to market_work, never to a made-up service (rt13
 describe("words said while a card waits stay true after the answer (rt13-a bug 2)", () => {
   it("tells the agent the card waits and shows what happens, and to say nothing the answer makes false", async () => {
     for (const { who, text } of await guidance(["market_offer", "market_work", "market_hire", "market_post"])) {
-      expect(text, who).toContain("say what you asked for, its figures, and that the card in this chat shows what happens");
+      expect(text, who).toContain("Say what you asked for and give its figures. Direct the user to Waiting for you in Market.");
       expect(text, who).toContain("Never say that nothing has been sent");
     }
   });

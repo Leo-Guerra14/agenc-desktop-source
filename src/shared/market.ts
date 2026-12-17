@@ -107,7 +107,7 @@ export type MarketCallResult =
        * request may work later (for example the marketplace is not yet on the
        * revision this wallet signs for); absent when it does not say.
        */
-      readonly error: { readonly code: string; readonly message: string; readonly retryable?: boolean };
+      readonly error: { readonly code: string; readonly message: string; readonly retryable?: boolean; readonly retryAt?: number };
     };
 
 /** Match the size shown for system downloads in Settings. */

@@ -26,13 +26,16 @@ import { approvalFromMain, APPROVAL_REQUIRED, fundingApprovalText, STILL_SAVING,
 import { listAllJobs } from "../../shared/marketJobs.js";
 import { noteMarketAnswer } from "./components/market/chatCardRecords.js";
 import { READ_GAP_MS, rereadMs } from "./components/market/readPace.js";
+import { keepShownSubmits } from "./components/market/workQuoteExpiry.js";
 import { isWindowVisible, onWindowShown } from "./windowVisibility.js";
 import { marketPresence, onMarketScreenChange, watchMarketScreen } from "./marketPresence.js";
 import { badgeGapMs, createReadGate, decisionWatched, PERSON_READ_GAP_MS, shownReadDue, type ReadGate } from "./readGate.js";
 
 /** How often the open panel reads its figures again while reads succeed. */
 export const PANEL_READ_MS = 20_000;
-/** A window that comes back (or gets focus) reads again only when the last read is older than the panel's pace (`shownReadDue`). */
+/** A long panel interval still checks the visible job lists once a minute while reads succeed. */
+const JOBS_READ_MS = 60_000;
+type JobLists = JobView["role"] | "both";
 
 /** The panel's read pace in ms: the server's ask (kept to its safe range by the main process), else 20 s. */
 export function panelReadMs(host: Pick<MarketHostState, "refreshSeconds">): number {
@@ -123,6 +126,10 @@ export interface MarketData {
   readonly earnsNotBack?: readonly EarnsNotBackRow[];
   readonly buying: readonly JobView[];
   readonly working: readonly JobView[];
+  /** All cards wait for a usable pair of lists on mount, wake or read failure. */
+  readonly jobsStale?: boolean;
+  /** Wallet job ids changed since the last successful read of both lists began. */
+  readonly staleJobIds?: ReadonlySet<string>;
   /** An open row disagrees with its details. The panel can recheck just this list. */
   readonly recheckJobs?: (role: JobView["role"]) => void;
   readonly activity: readonly ActivityView[];
@@ -271,7 +278,8 @@ function usePendingWork() {
     const request = { again: false };
     pending.current = request;
     void marketCall("work.pending", {}).then(quotes => {
-      if (pending.current === request && !request.again && Array.isArray(quotes)) setWorkAsks(quotes);
+      if (pending.current === request && !request.again && Array.isArray(quotes))
+        setWorkAsks(previous => keepShownSubmits(previous, quotes));
     }, () => { /* Keep the last confirmed queue until the next successful read. */ }).finally(() => {
       if (pending.current !== request) return;
       pending.current = null;
@@ -392,12 +400,17 @@ export function useMarketPanel(): MarketPanelState {
   const alive = useRef(true);
   /** Panel reads that failed (or came back offline) in a row (0.1.20 D4: back off while they fail). */
   const failures = useRef(0);
-  /**
-   * When the last panel read began, then when it ended: a wallet event reads no sooner than the timer would
-   * (review 30, MAJOR 4; review 32, MAJOR 1).
-   */
+  /** Count the gap from the end of a read. Job corrections leave the full panel on its own pace. */
   const lastRead = useRef(Number.NEGATIVE_INFINITY);
   const lastFullRead = useRef(Number.NEGATIVE_INFINITY);
+  const jobsChanged = useRef(false);
+  const [jobHolds, setJobHolds] = useState<"all" | ReadonlySet<string>>("all");
+  // Only one read runs at a time. A new global hold invalidates any read already in flight.
+  const changedDuringRead = useRef<Set<string> | null>(null);
+  const holdAllJobs = useCallback(() => {
+    changedDuringRead.current = null;
+    setJobHolds("all");
+  }, []);
   const recheckJobs = useRef<MarketData["recheckJobs"]>(undefined);
   /** Sets the panel's next timed read from when the last read ended (the effect below owns the timer). */
   const reschedule = useRef<(() => void) | null>(null);
@@ -409,11 +422,14 @@ export function useMarketPanel(): MarketPanelState {
     shownHost = state;
     panelMs.current = panelReadMs(state);
     if (network.current !== state.network) setRead(unread);
-    if (network.current !== state.network || state.status !== "ready") resetWork();
+    if (network.current !== state.network || state.status !== "ready") {
+      resetWork();
+      holdAllJobs();
+    }
     network.current = state.network;
     ready.current = state.status === "ready";
     setHostState(state);
-  }, [resetWork]);
+  }, [resetWork, holdAllJobs]);
   useEffect(() => { shownRead = read; }, [read]);
 
   const overviewRevision = useRef(0);
@@ -455,7 +471,12 @@ export function useMarketPanel(): MarketPanelState {
   /** An event the person must see came during a read: the next read comes `PERSON_READ_GAP_MS` after it, not at the pace. */
   const soonNext = useRef(false);
   /** One panel read; `fresh` only when the person (or the window coming back) asks for figures right now. */
-  const refreshWith = useCallback((fresh: boolean, jobsOnly?: JobView["role"]) => {
+  const refreshWith = useCallback((fresh: boolean, jobsOnly?: JobLists) => {
+    if (!alive.current || !ready.current) return;
+    if (resting()) {
+      reschedule.current?.();
+      return;
+    }
     if (reading.current) {
       if (jobsOnly) return;
       again.current = true;
@@ -463,21 +484,46 @@ export function useMarketPanel(): MarketPanelState {
       return;
     }
     reading.current = true;
+    if (!jobsOnly || jobsOnly === "both") {
+      jobsChanged.current = false;
+      changedDuringRead.current = new Set();
+    }
+    const listsReady = () => {
+      // Keep every event that could be newer than either list, including repeats for the same id.
+      if (changedDuringRead.current === null) return;
+      setJobHolds(changedDuringRead.current);
+      changedDuringRead.current = null;
+    };
     lastRead.current = Date.now();
     const requestedNetwork = network.current;
     const revision = overviewRevision.current;
     const stillCurrent = () => alive.current && ready.current && network.current === requestedNetwork;
+    const readList = async (role: JobView["role"]) => {
+      const { jobs } = await listJobs(role);
+      if (!stillCurrent()) return;
+      if (resting()) {
+        jobsChanged.current = true;
+        holdAllJobs();
+        return;
+      }
+      setRead(last => last.data?.overview.network === requestedNetwork
+        ? { ...last, data: { ...last.data, [role]: jobs } } : last);
+    };
     const request = jobsOnly
-      ? listJobs(jobsOnly).then(({ jobs }) => {
+      ? Promise.allSettled(jobsOnly === "both" ? [readList("buying"), readList("working")] : [readList(jobsOnly)]).then(results => {
           if (!stillCurrent()) return;
-          setRead(last => last.data?.overview.network === requestedNetwork
-            ? { ...last, data: { ...last.data, [jobsOnly]: jobs } } : last);
-        }, () => { failures.current++; })
+          if (results.some(result => result.status === "rejected")) {
+            failures.current++;
+            holdAllJobs();
+          } else if (jobsOnly === "both") listsReady();
+        })
       : readAll(fresh).then(
         (next) => {
           // The wallet answers offline when the network did not answer it: the same back-off as a failure.
-          failures.current = next.overview.offline === true ? failures.current + 1 : 0;
           if (stillCurrent() && next.overview.network === requestedNetwork) {
+            failures.current = next.overview.offline === true ? failures.current + 1 : 0;
+            if (next.overview.offline === true) holdAllJobs();
+            else listsReady();
             if (next.overview.capabilities?.includes("chosen-work")) readWork();
             // A transfer can read newer balances while this read waits for the job lists.
             const keepOverview = revision !== overviewRevision.current;
@@ -489,8 +535,9 @@ export function useMarketPanel(): MarketPanelState {
           }
         },
         (error: unknown) => {
-          failures.current++;
           if (stillCurrent()) {
+            failures.current++;
+            holdAllJobs();
             const loadError = error instanceof Error ? error.message : "Market did not answer.";
             setRead((last) => ({ ...last, loadError }));
             // The wallet's figures stay as they were; the requests waiting for the person do not (0.1.19 D2).
@@ -513,7 +560,7 @@ export function useMarketPanel(): MarketPanelState {
       }
       reschedule.current?.();
     });
-  }, [readWork]);
+  }, [readWork, holdAllJobs]);
   /** What a screen calls: the person's own action or the Refresh button, so the figures are never 60 s old. */
   const refresh = useCallback(() => refreshWith(true), [refreshWith]);
 
@@ -536,10 +583,12 @@ export function useMarketPanel(): MarketPanelState {
     // reads the key from the keychain), so only Try again does that, never this timer.
     let tick: ReturnType<typeof setTimeout> | null = null;
     let due = Number.POSITIVE_INFINITY;
-    let correction: JobView["role"] | undefined;
+    let correction: JobLists | undefined;
+    let lastEventRead = Number.NEGATIVE_INFINITY;
+    const eventDelay = (now: number) => Math.max(150, lastRead.current + PERSON_READ_GAP_MS - now, lastEventRead + READ_GAP_MS - now);
     const canCorrect = () => ready.current && !reading.current && !failures.current &&
       !shownHost?.agencLimitReached && !shownHost?.refreshesSlower;
-    const arm = (ms: number, jobsOnly?: JobView["role"]): void => {
+    const arm = (ms: number, jobsOnly?: JobLists): void => {
       if (tick !== null) clearTimeout(tick);
       correction = jobsOnly;
       due = Date.now() + ms;
@@ -553,8 +602,10 @@ export function useMarketPanel(): MarketPanelState {
           return;
         }
         if (correction) {
-          if (canCorrect()) refreshWith(false, correction);
-          else if (!reading.current) next();
+          if (canCorrect()) {
+            if (jobsChanged.current) lastEventRead = Date.now();
+            refreshWith(false, correction);
+          } else if (!reading.current) next();
         } else if (ready.current) refreshWith(false);
         else next();
       }, ms);
@@ -565,11 +616,16 @@ export function useMarketPanel(): MarketPanelState {
       // Back on screen: one read when the timer slept or the last read is old, then the usual pace.
       if (!shownReadDue(Date.now(), lastRead.current, sleeping, rereadMs(panelMs.current, failures.current))) return;
       sleeping = false;
+      holdAllJobs();
       readOffers();
       if (ready.current) refreshWith(true);
       else next();
     });
     const next = (): void => {
+      if (resting()) {
+        sleeping = true;
+        return;
+      }
       if (soonNext.current) {
         soonNext.current = false;
         arm(Math.max(150, lastRead.current + PERSON_READ_GAP_MS - Date.now()));
@@ -578,7 +634,12 @@ export function useMarketPanel(): MarketPanelState {
       const pace = rereadMs(panelMs.current, failures.current);
       // A list correction leaves the regular panel read due at its original time, subject to the gap.
       const elapsed = lastRead.current === lastFullRead.current ? 0 : lastRead.current - lastFullRead.current;
-      arm(Math.max(READ_GAP_MS, pace - elapsed));
+      const gap = correction === "both" && canCorrect() ? PERSON_READ_GAP_MS : READ_GAP_MS;
+      const full = Math.max(gap, pace - elapsed);
+      // An event can arrive after jobs.list took its snapshot but before the panel finished.
+      const lists = jobsChanged.current ? eventDelay(Date.now()) : JOBS_READ_MS;
+      if (canCorrect() && lists < full) arm(lists, "both");
+      else arm(full);
     };
     // Share the panel timer and single flight. A pending full read always wins a tie.
     recheckJobs.current = role => {
@@ -587,11 +648,14 @@ export function useMarketPanel(): MarketPanelState {
       const at = Math.max(now, lastRead.current + READ_GAP_MS);
       if (at < due) arm(at - now, role);
     };
-    // The wallet says something changed: the same timer reads sooner, never a second one (review 30, MAJOR 4). An
-    // earning agent's job events came every few seconds, each a whole panel read 150 ms later, failures or not.
-    // Now a read waits at least `READ_GAP_MS` from when the last one began, and while reads fail as long as the
-    // timer would (its back-off). Events meanwhile join that one read.
+    // Both roles share the panel timer. A job event carries an id, not a row or a role.
     const offEvent = window.agenc.onMarketEvent((event) => {
+      const jobs = event.type === "job" || event.type === "overview";
+      if (jobs) jobsChanged.current = true;
+      if (event.type === "job") {
+        changedDuringRead.current?.add(event.jobId);
+        setJobHolds(ids => ids === "all" || ids.has(event.jobId) ? ids : new Set(ids).add(event.jobId));
+      }
       // Hidden: the change is read when the window comes back.
       if (resting()) {
         sleeping = true;
@@ -603,8 +667,7 @@ export function useMarketPanel(): MarketPanelState {
       // answered: a take or submit that did not go through brings its card back) is read within about 2 s of the event,
       // with the same single flight and one trailing read. The rest of the churn keeps the server's pace.
       const soon = event.type === "approval" || decisionWatched();
-      // A read under way takes the change in with its end, which sets the next timed read (review 32, MAJOR 1):
-      // arming now, once a slow read has run past the pace, started a second read straight after it.
+      // Wait until an in-flight read ends before timing the trailing read.
       if (reading.current) {
         if (soon) soonNext.current = true;
         return;
@@ -616,9 +679,15 @@ export function useMarketPanel(): MarketPanelState {
         if (at < due) arm(at - Date.now());
         return;
       }
-      // The server's slower pace holds back the timer, not wallet events: an event costs no read by itself and the
-      // 0.1.28 wallet answers the overview behind it from its cache (review D3).
-      // Never under the server's panel pace (0.1.29: events came every 10 s while the server asked for 20 s or more).
+      // Move only the job lists up. Coalesce bursts, pace repeated corrections and never postpone a full read.
+      if (jobs && canCorrect()) {
+        if (correction) correction = "both";
+        const now = Date.now();
+        const delay = eventDelay(now);
+        if (now + delay < due) arm(delay, "both");
+        return;
+      }
+      // All other reads keep the server's panel pace and failure back-off.
       const pace = rereadMs(panelMs.current, failures.current);
       const at = Math.max(Date.now() + 150, lastRead.current + pace);
       if (at < due) arm(at - Date.now());
@@ -635,7 +704,7 @@ export function useMarketPanel(): MarketPanelState {
       offShown();
       if (tick !== null) clearTimeout(tick);
     };
-  }, [refreshWith, setHost, readOffers, readWork]);
+  }, [refreshWith, setHost, readOffers, readWork, holdAllJobs]);
 
   useEffect(() => {
     if (host.status === "ready") refresh();
@@ -652,8 +721,9 @@ export function useMarketPanel(): MarketPanelState {
 
   // Keep the callback local to this mount, out of the cached panel snapshot.
   const data = useMemo(() => read.data && {
-    ...read.data, workAsks, applyOverview, recheckJobs: (role: JobView["role"]) => recheckJobs.current?.(role),
-  }, [read.data, workAsks, applyOverview]);
+    ...read.data, jobsStale: jobHolds === "all", staleJobIds: jobHolds === "all" ? undefined : jobHolds,
+    workAsks, applyOverview, recheckJobs: (role: JobView["role"]) => recheckJobs.current?.(role),
+  }, [read.data, jobHolds, workAsks, applyOverview]);
   return { host, data, loadError: read.loadError, refresh, setNetwork, retry };
 }
 

@@ -348,6 +348,10 @@ function refuse(message: string): OfferToolResult {
   return { ok: false, outcome: "refused", message };
 }
 
+function alreadyAsked(what: string): OfferToolResult {
+  return refuse(`${what} was already requested. Do not ask again. If approval is needed, tell the person the card is under Waiting for you in Market. If they ask later, market_offer with action list says the outcome.`);
+}
+
 const PUBLIC = "Anyone can read its name, description and price.";
 /** A service the marketplace does not list: nobody can see or hire it yet. */
 const NOT_LISTED = "It is not on offer, so nobody can see or hire it yet.";
@@ -1496,7 +1500,7 @@ export class MarketOffers implements MarketOffersApi {
         return refuse(`${agent.name} already has a service called ${existing.name} (id ${existing.id}). Use change or resume with that id.`);
       }
       if ([...this.#asks.values()].some((ask) => ask.view.agentId === agent.id && ask.intent.kind === "create" && ask.intent.name.toLowerCase() === same)) {
-        return refuse(`Putting ${name} on offer already has its card in this chat for the user to answer; do not ask again. If they ask later, market_offer with action list says the outcome.`);
+        return alreadyAsked(`Putting ${name} on offer`);
       }
       if (agent.earn.offers.filter((entry) => entry.wanted).length + drafts.length >= MAX_OFFERS) {
         return refuse(`An agent can offer up to ${MAX_OFFERS} services. Retire one first.`);
@@ -1585,7 +1589,7 @@ export class MarketOffers implements MarketOffersApi {
     if (!go.canGoLive && !go.setup) return refuse(`It cannot go on offer yet. ${go.note ?? ""}`.trim());
     if (agent.earn.retired) return refuse(`${agent.name} stopped earning for good, so it cannot offer services.`);
     if ([...this.#asks.values()].some((ask) => ask.view.agentId === agent.id && ask.intent.kind === "create" && ask.intent.draftId === draft.id)) {
-      return refuse(`Putting ${draft.name} on offer already has its card in this chat for the user to answer; do not ask again. If they ask later, market_offer with action list says the outcome.`);
+      return alreadyAsked(`Putting ${draft.name} on offer`);
     }
     const description = textArg(args.description, "description", OFFER_DESCRIPTION_MAX);
     const priceCents = centsArg(args.price_usd);
@@ -1609,7 +1613,7 @@ export class MarketOffers implements MarketOffersApi {
       ...pending.filter(ask => ask.view.progress).map(ask => `${ask.view.name}: ${ask.view.progress}`),
       !agent.earn.enabled && !agent.earn.retired ? `Market will ask to turn on Earns for ${agent.name} when offering a service.` : null,
       ...[...this.#outcomes.values()].filter(entry => entry.agentId === agent.id && entry.network === context.network).slice(-3).map(entry => `${entry.title}: ${entry.body}`),
-      waiting.length > 0 ? `${waiting.length === 1 ? "One change waits" : `${waiting.length} changes wait`} for the user's yes on their cards in this chat.` : null,
+      waiting.length > 0 ? `${waiting.length === 1 ? "One change waits" : `${waiting.length} changes wait`} for approval under Waiting for you in Market.` : null,
       unknown > 0 ? `Market has not yet shown what became of ${unknown === 1 ? "one change" : `${unknown} changes`} sent for it.` : null,
     ].filter((note): note is string => typeof note === "string" && note.length > 0);
     return {
@@ -1652,7 +1656,7 @@ export class MarketOffers implements MarketOffersApi {
     if (!context.stillAllowed()) return refuse(STOPPED);
     const offerId = intent.kind === "create" ? null : intent.offerId;
     if (offerId !== null && [...this.#asks.values()].some((ask) => ask.view.agentId === agent.id && ask.intent.kind !== "create" && ask.intent.offerId === offerId)) {
-      return refuse(`A change to ${service.name} already has its card in this chat for the user to answer; do not ask again. If they ask later, market_offer with action list says the outcome.`);
+      return alreadyAsked(`A change to ${service.name}`);
     }
     // A change that may move money is asked with the wallet's own figures, or not at all.
     const publish = kind === "new" || kind === "back";
@@ -1668,11 +1672,11 @@ export class MarketOffers implements MarketOffersApi {
       // That read took a moment: the call may have been stopped, or the same change asked for, meanwhile.
       if (!context.stillAllowed()) return refuse(STOPPED);
       if (offerId !== null && [...this.#asks.values()].some((ask) => ask.view.agentId === agent.id && ask.intent.kind !== "create" && ask.intent.offerId === offerId)) {
-        return refuse(`A change to ${service.name} already has its card in this chat for the user to answer; do not ask again. If they ask later, market_offer with action list says the outcome.`);
+        return alreadyAsked(`A change to ${service.name}`);
       }
       if (intent.kind === "create" && [...this.#asks.values()].some((ask) => ask.view.agentId === agent.id && ask.intent.kind === "create" &&
         (ask.intent.name.toLowerCase() === intent.name.toLowerCase() || (intent.draftId !== null && ask.intent.draftId === intent.draftId)))) {
-        return refuse(`Putting ${intent.name} on offer already has its card in this chat for the user to answer; do not ask again. If they ask later, market_offer with action list says the outcome.`);
+        return alreadyAsked(`Putting ${intent.name} on offer`);
       }
     }
     const charged = service.charged;
@@ -1757,8 +1761,8 @@ export class MarketOffers implements MarketOffersApi {
       ok: true,
       outcome: "waiting",
       // Said so that it stays true once the person answers (rt14-a bug 2, rt14-c bug 1): no turn of the agent's runs then.
-      message: ask.view.progress ? `${ask.view.progress} The card in this chat shows each step. If the user asks later, market_offer with action list says the outcome: Live, or what went wrong.` :
-        `Asked the user to ${ASKED[ask.view.kind]}, on its card in this chat (also in Market). The card shows what happens when they answer; nothing is sent before their yes.${cost}${moves} The outcome is not known in this turn: do not tell the user it is or is not on offer. If they ask later, market_offer with action list says it: Live, their no, or what went wrong. ${WHILE_A_CARD_WAITS} ${PERSON_WORDS}`,
+      message: ask.view.progress ? `${ask.view.progress} If the user asks later, market_offer with action list says the outcome: Live, or what went wrong.` :
+        `Asked the user to ${ASKED[ask.view.kind]}. They can review the card under Waiting for you in Market. Nothing is sent before their yes.${cost}${moves} The outcome is not known in this turn: do not tell the user it is or is not on offer. If they ask later, market_offer with action list says it: Live, their no, or what went wrong. ${WHILE_A_CARD_WAITS} ${PERSON_WORDS}`,
     };
   }
 

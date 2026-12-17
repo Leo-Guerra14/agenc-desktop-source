@@ -33,16 +33,19 @@ export function UsdcInput({
   disabled,
   onChange,
   transfer = false,
+  price = false,
 }: {
   label: string;
   value: string;
   disabled: boolean;
   onChange: (value: string) => void;
   transfer?: boolean;
+  price?: boolean;
 }) {
   return (
     <span className="market-field">
       {transfer && <span>{label}</span>}
+      {price && <span>Price in USDC</span>}
       <input
         className="market-text"
         aria-label={label}

@@ -57,7 +57,7 @@ export const PLAIN_SENTENCES =
  * stood under the card's "Live" and "Job taken").
  */
 export const WHILE_A_CARD_WAITS =
-  "What you tell the user about a card must stay true after they answer it, yes or no: say what you asked for, its figures, and that the card in this chat shows what happens. Never call the card or what it asks for waiting, pending, not live or not posted yet, and never promise to check, list or follow up once they answer: no turn of yours runs when they do. Never say that nothing has been sent, that something is not on offer or not set up yet, or anything else their answer will make false. " + PLAIN_SENTENCES;
+  "Say what you asked for and give its figures. Direct the user to Waiting for you in Market. If the card also appears in chat, they can answer it there. Keep your words true after either answer. Never call the card or what it asks for waiting, pending, not live or not posted yet. Never promise to check, list or follow up once they answer. No turn of yours runs when they do. Never say that nothing has been sent, that something is not on offer or not set up yet, or anything else their answer will make false. " + PLAIN_SENTENCES;
 
 /**
  * The person's words, not the tool's (rt13-a bug 4, rt12-a): the tool texts

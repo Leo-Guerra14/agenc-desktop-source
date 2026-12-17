@@ -1,6 +1,6 @@
 /**
  * "Waiting for you": everything in Market that waits for the person, in one
- * open list above Home, Hire and Jobs.
+ * open list shared by Home, Hire and Jobs.
  *
  * One row per item: what it is, who asks, the amount in dollars and one main
  * action. Anything that moves money opens with Review, which shows the very
@@ -348,7 +348,7 @@ export function WaitingList({ rows }: { readonly rows: readonly WaitingRow[] }) 
   });
   return (
     <section className="market-needs market-waiting" aria-labelledby="market-needs-title">
-      <h3 id="market-needs-title">
+      <h3 id="market-needs-title" tabIndex={-1}>
         <span className="market-needs-dot" aria-hidden="true" />
         Waiting for you
         <span className="market-count">{rows.length}</span>
@@ -365,7 +365,22 @@ export function WaitingList({ rows }: { readonly rows: readonly WaitingRow[] }) 
   );
 }
 
-/** What waits for the person, shown above every place of Market. */
+/** Keep one line above Hire even when the queue goes from empty to full. */
+export function HireWaitingLink({ data }: { readonly data: WaitingData }) {
+  const count = waitingCount(data, useNow());
+  const jump = () => {
+    const heading = document.querySelector<HTMLElement>('[id="market-needs-title"]');
+    heading?.focus({ preventScroll: true });
+    heading?.scrollIntoView({ block: "start" });
+  };
+  return (
+    <button type="button" className="market-link market-wait-jump" disabled={!count} onClick={jump}>
+      Waiting for you <span className="market-count" aria-live="polite">{count}</span>
+    </button>
+  );
+}
+
+/** What waits for the person in each place of Market. */
 export function WaitingForYou(props: Omit<Parameters<typeof waitingRows>[0], "now" | "names" | "data"> & { readonly data: MarketData }) {
   const now = useNow();
   const names = new Map(props.data.overview.agents.map((agent) => [agent.id, agent.name]));

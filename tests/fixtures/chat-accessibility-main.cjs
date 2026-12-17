@@ -149,7 +149,7 @@ async function run() {
       await key("Enter"); await focusIs("button", /Pick an editor/);
       await tabTo('[aria-label="Diff scope"]'); await key("Down");
       await focusIs("option", /uncommitted/i); await key("End"); await focusIs("option", /one commit/i);
-      await key("Escape"); await focusIs("button", /^Diff scope$/);
+      await key("Escape"); await focusIs("combobox", /^Diff scope$/);
       await tabTo(".gitp-file-btn"); await key("Space");
       assert.ok(await matches('[aria-expanded="true"]'));
       // The expanded diff hides the chat. Collapse it before opening the picture.

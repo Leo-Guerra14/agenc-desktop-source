@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { typeGoesToComposer, type TypingScene } from "./typeToComposer.js";
+import { takesTyping, typeGoesToComposer, type TypingScene } from "./typeToComposer.js";
 
 const scene = (over: Partial<TypingScene> = {}): TypingScene => ({
   key: "h", modified: false, composing: false, handled: false,
@@ -32,6 +32,19 @@ describe("typing anywhere goes to the message box", () => {
 });
 
 describe("a focused control keeps the keys it uses", () => {
+  it("routes letters past a Select trigger but leaves them in a text combobox", () => {
+    // Model closest() on a single element in the Node test environment.
+    const focused = (...matches: string[]) => ({
+      closest: (selectors: string) => selectors.split(", ").find(rule => {
+        const [base, excluded] = rule.split(/:not\(|\)/);
+        return matches.includes(base) && !matches.includes(excluded);
+      }),
+    });
+    const trigger = focused("button", "button.select-trigger", "[role='combobox']");
+    const text = focused("[role='combobox']", "[aria-autocomplete='list']");
+    expect(takesTyping(trigger)).toBe(false);
+    expect(takesTyping(text)).toBe(true);
+  });
   it("lets Space press the focused button or radio, while letters still go to the box", () => {
     expect(typeGoesToComposer(scene({ key: " ", focusIsControl: true }))).toBe(false);
     expect(typeGoesToComposer(scene({ key: "h", focusIsControl: true }))).toBe(true);

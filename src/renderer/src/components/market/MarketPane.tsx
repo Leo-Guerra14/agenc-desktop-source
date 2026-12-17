@@ -1,6 +1,6 @@
 import type { PublicSelection } from "./PublicMarketEntry.js";
 import { followMarketJob } from "../../market.js";
-import { WaitingForYou } from "./WaitingForYou.js";
+import { HireWaitingLink, WaitingForYou } from "./WaitingForYou.js";
 import type { JobLink } from "../../../../vendor/agenc-wallet/business.js";
 /**
  * Market: what your agents may spend, what they are buying, what they earn.
@@ -11,11 +11,10 @@ import type { JobLink } from "../../../../vendor/agenc-wallet/business.js";
  * transaction do not appear anywhere.
  *
  * Three places: Home (your balance and your agents), Hire (what is on offer)
- * and Jobs (what is under way). Whatever waits for the person is shown above
- * all three: a hire to say yes to, a delivery to look at.
+ * and Jobs (what is under way). All three show what waits for the person.
  */
 
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { tabListKeys } from "../../chatKeyboard.js";
 import { timelineEnabled } from "../../timeline.js";
 import type { JobView } from "../../../../vendor/agenc-wallet/types.js";
@@ -28,8 +27,8 @@ import { ReviewLimit } from "./JobReview.js";
 import { MarketJobs, isOpenJob } from "./MarketJobs.js";
 import { MarketTicker } from "./MarketTicker.js";
 import { noteMarketAnswer } from "./chatCardRecords.js";
-import { keepMarketNotice, keepMarketPlace, keptMarketNotice, keptMarketPlace, keptFollowedTake } from "./openJobsMemory.js";
-import { takeOutcomeWords, type FollowedTake, type MarketNotice } from "./takeWords.js";
+import { keepMarketNotice, keepMarketPlace, keptMarketNotice, keptMarketPlace, subscribeMarketNotice } from "./openJobsMemory.js";
+import { takeOutcomeWords, type MarketNotice } from "./takeWords.js";
 import "../../../market.css";
 
 export { ApprovalCard, OfferAskCard } from "./parts.js";
@@ -43,7 +42,7 @@ const NO_PLACES: Readonly<Record<string, MarketPlaceUse>> = {};
 const RECORD_STATUSES: ReadonlySet<JobView["status"]> = new Set(["paid", "in_review", "refunded"]);
 
 /**
- * What waits for the person, shown above every place: a hire to say yes to, a
+ * What waits for the person in every place: a hire to say yes to, a
  * delivery to look at, and a buyer's turn-down of their agent's work that
  * they may still dispute before its time runs out. One open list, one row each
  * (`WaitingForYou.tsx`); the cards that ask open under their rows.
@@ -147,9 +146,13 @@ function Ready({ selection, data, offline, practice, practiceAvailable, chatAgen
     { id: "jobs", label: "Jobs", ...(open > 0 ? { count: open } : {}) },
   ];
 
+  // Keep the same cards mounted when changing tabs. On Hire only, let new rows
+  // grow below the forms so they cannot move a field under the pointer.
+  const waiting = <NeedsYou key="waiting" data={data} refresh={refresh} onNotice={onNotice} onDecide={decide}
+    onDecideOffer={decideOffer} onLook={showJob} open={openLink} onHome={showHome} />;
   return (
     <>
-      <NeedsYou data={data} refresh={refresh} onNotice={onNotice} onDecide={decide} onDecideOffer={decideOffer} onLook={showJob} open={openLink} onHome={showHome} />
+      {hireShown ? <HireWaitingLink data={data} /> : waiting}
       <div className="market-nav" role="tablist" aria-label="Market" onKeyDown={timelineEnabled() ? tabListKeys : undefined}>
         {places.map((entry) => (
           <button key={entry.id} type="button" role="tab" id={`market-tab-${entry.id}`} aria-selected={place === entry.id}
@@ -174,6 +177,7 @@ function Ready({ selection, data, offline, practice, practiceAvailable, chatAgen
         <MarketJobs selectedTask={selection?.kind === "task" ? selection.id : undefined} data={data} role={role} onRole={setRole} focusJobId={focusJobId} onFocused={clearFocus}
           onFindSomeone={() => setPlace("hire")} refresh={refresh} />
       </div>
+      {hireShown && waiting}
     </>
   );
 }
@@ -203,20 +207,26 @@ export function MarketPane({ projects = [] }: { readonly projects?: readonly Mar
   const [selection, setSelection] = useState<PublicSelection>();
   const [switching, setSwitching] = useState<"mainnet" | "sandbox" | null>(null);
   // Said above everything, and kept while Market restarts underneath it, and while Market is away (0.1.23).
-  const [notice, setShownNotice] = useState<string | null>(() => keptMarketNotice());
-  // The take that line follows, if any: it says what became of it once Market reads it (0.1.23).
-  const [followed, setFollowed] = useState<FollowedTake | null>(() => keptFollowedTake());
-  const setNotice = useCallback<MarketNotice>((text, take) => {
-    keepMarketNotice(text, take);
-    setShownNotice(text);
-    setFollowed(take ?? null);
-  }, []);
+  const notice = useSyncExternalStore(subscribeMarketNotice, keptMarketNotice, keptMarketNotice);
   useEffect(() => {
-    if (followed === null || data === null) return;
-    const said = takeOutcomeWords(followed, data);
-    if (said !== null) setNotice(said);
-  }, [data, followed, setNotice]);
+    if (!notice?.take || data === null) return;
+    const said = takeOutcomeWords(notice.take, data);
+    if (said !== null) keepMarketNotice(said);
+  }, [data, notice]);
   const practice = host.network === "sandbox";
+  // Older wallet services have only the read-limit signal from the host.
+  const pause = (data?.overview as (MarketData["overview"] & {
+    sendPause?: { resetAt: number; message: string };
+  }) | undefined)?.sendPause;
+  const resetAt = pause?.resetAt;
+  const [, wake] = useState(0);
+  useEffect(() => {
+    if (!resetAt || resetAt <= Date.now()) return;
+    const timer = setTimeout(() => wake(n => n + 1), resetAt - Date.now() + 1);
+    return () => clearTimeout(timer);
+  }, [resetAt]);
+  const sendPaused = !practice && pause && pause.resetAt > Date.now();
+  const limitLine = sendPaused ? pause.message : host.agencLimitReached ? AGENC_LIMIT_LINE : null;
   const offline = host.status === "ready" && data !== null && (data.overview.offline || loadError !== null);
   const switchTo = (network: "mainnet" | "sandbox"): void => {
     if (network === host.network) return;
@@ -231,7 +241,7 @@ export function MarketPane({ projects = [] }: { readonly projects?: readonly Mar
           <MarketIcon />
           <h1>Market</h1>
           {practice && <span className="market-chip">practice money</span>}
-          {offline && <span className="market-warn" role="status">Offline</span>}
+          {offline && !sendPaused && <span className="market-warn" role="status">Offline</span>}
         </div>
         {/* Practice chosen on a build that cannot run it still needs the way back to real money. */}
         {(host.practiceAvailable || practice) && (
@@ -245,9 +255,10 @@ export function MarketPane({ projects = [] }: { readonly projects?: readonly Mar
           </div>
         )}
       </header>
-      {host.agencLimitReached === true && !practice ? (
-        // AgenC's connection refuses this install for the rest of the day: one plain line, in place of the subtitle.
-        <p className="market-subtitle market-subtitle-limit" role="status">{AGENC_LIMIT_LINE}</p>
+      {limitLine && !practice ? (
+        <p className="market-subtitle market-subtitle-limit" role="status">
+          {limitLine}{offline && sendPaused ? " Balances may be out of date." : ""}
+        </p>
       ) : (
         <p className="market-subtitle">
           {host.refreshesSlower === true && !practice ? `${REFRESH_SLOWER_LINE} ` : ""}
@@ -264,8 +275,8 @@ export function MarketPane({ projects = [] }: { readonly projects?: readonly Mar
 
       {notice !== null && (
         <div className="market-banner" role="status">
-          <span>{notice}</span>
-          <button type="button" className="market-close" aria-label="Dismiss" onClick={() => setNotice(null)}>
+          <span>{notice.text}</span>
+          <button type="button" className="market-close" aria-label="Dismiss" onClick={() => keepMarketNotice(null)}>
             <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
               <path d="M3 3l8 8M11 3l-8 8" />
             </svg>
@@ -276,7 +287,7 @@ export function MarketPane({ projects = [] }: { readonly projects?: readonly Mar
       {host.status === "ready" && data !== null ? (
         <ReviewLimit.Provider value={host.agencLimitReached === true || host.refreshesSlower === true}>
           <Ready selection={selection} key={host.network} data={data} offline={offline} practice={practice} practiceAvailable={host.practiceAvailable} chatAgentId={host.agentId} projects={projects} agentPlaces={host.places ?? NO_PLACES}
-            onNotice={setNotice} refresh={refresh} />
+            onNotice={keepMarketNotice} refresh={refresh} />
         </ReviewLimit.Provider>
       ) : host.status === "unavailable" ? (
         <Notice title="Market is not available here">

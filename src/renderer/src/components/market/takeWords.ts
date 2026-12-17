@@ -40,8 +40,9 @@ export interface FollowedTake {
 /**
  * Says `message` above Market in place of whatever was there (null clears it). With `take`, the line follows that
  * take and changes to what became of it once Market reads it (`takeOutcomeWords`).
+ * Only a confirmed submission is temporary. Never infer that from wallet text.
  */
-export type MarketNotice = (message: string | null, take?: FollowedTake) => void;
+export type MarketNotice = (message: string | null, follow?: FollowedTake | "submitted") => void;
 
 /**
  * What became of `take` as Market reads it now, or null while that is not known: "Job taken." once its job is held

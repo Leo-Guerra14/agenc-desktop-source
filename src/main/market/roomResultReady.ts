@@ -27,7 +27,7 @@ import { workFigures } from "./workFigures.js";
 type CallResult = { readonly ok: true; readonly result: unknown } | { readonly ok: false; readonly error?: unknown };
 
 export interface RoomResultWatchDeps {
-  readonly call: (method: string, params: unknown) => Promise<CallResult>;
+  readonly call: (method: string, params: object) => Promise<CallResult>;
   readonly cards: Pick<ChatCards, "note" | "sessionOf"> & Partial<Pick<ChatCards, "sessionOfJob">>;
   readonly answers: Pick<WorkAnswers, "asked" | "outcome">;
   readonly now?: () => number;
@@ -37,16 +37,16 @@ export interface RoomResultWatchDeps {
   readonly madeCards?: Map<string, RaisedCard>;
 }
 
-interface RaisedCard { readonly task: string; readonly result: string | null; readonly expiresAt: number }
+interface RaisedCard { readonly agentId: string; readonly task: string; readonly result: string | null; readonly expiresAt: number }
 
 /**
  * The panel and chat can both make a Submit card and answer it between two looks.
  */
 const submitCardsMade = new Map<string, RaisedCard>();
-export function noteSubmitCard(quote: { readonly id: string; readonly action: string; readonly expiresAt: number; readonly job: { readonly task: string; readonly resultHash?: string | null } },
+export function noteSubmitCard(quote: Pick<WorkerQuote, "id" | "agentId" | "action" | "expiresAt"> & { readonly job: { readonly task: string; readonly resultHash?: string | null } },
   made: Map<string, RaisedCard> = submitCardsMade): void {
   if (quote.action !== "submit" || typeof quote.id !== "string" || !quote.job?.task) return;
-  made.set(quote.id, { task: quote.job.task, result: quote.job.resultHash ?? null, expiresAt: quote.expiresAt });
+  made.set(quote.id, { agentId: quote.agentId, task: quote.job.task, result: quote.job.resultHash ?? null, expiresAt: quote.expiresAt });
   while (made.size > 200) made.delete(made.keys().next().value!);
 }
 
@@ -107,6 +107,9 @@ export function createRoomResultWatch(deps: RoomResultWatchDeps) {
   /** The submit cards this watch asked for: quote id to task and when it runs out. */
   const raised = new Map<string, RaisedCard>();
   const made = deps.madeCards ?? submitCardsMade;
+  // The pending list drops a card as it expires. Remember it until we learn what replaced it.
+  const expired = new Map<string, { id: string; task: string }>();
+  let visible = new Set<string>();
   /** Jobs whose Submit card the person declined: not asked again. */
   const declined = new Set<string>();
   /** Each agent's held job: which one, since when this watch reads it, and when it last did. */
@@ -117,37 +120,76 @@ export function createRoomResultWatch(deps: RoomResultWatchDeps) {
     failedSubmit?: "failed" | "unconfirmed" | "ready"; changed?: boolean;
   }>();
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let normalAt = Infinity;
+  let retryAt = 0;
+  let failures = 0;
+  let reading = false;
   let queue: Promise<void> = Promise.resolve();
   let again = false;
   let disposed = false;
 
   /** The chat that took a job: seen on its pending claim card, else noted when its claim quote was asked (rt15-a 4). */
   const chatOfJob = (task: string): string | undefined => claimChats.get(task) ?? deps.cards.sessionOfJob?.(task);
-  const result = async <T>(method: string, params: unknown): Promise<T | null> => {
-    const answer = await deps.call(method, params);
-    return answer.ok ? answer.result as T : null;
+  // A visible, unanswered Submit can bring the normal timer forward. Hiding it restores
+  // the original deadline, even after a failed look. Only wallet-supplied ids count.
+  const visibleExpiry = (): number => {
+    let at = Infinity;
+    for (const id of visible) {
+      const card = raised.get(id) ?? made.get(id);
+      if (card && !deps.answers.outcome(id)) at = Math.min(at, card.expiresAt);
+    }
+    for (const card of expired.values()) if (visible.has(card.id) && !deps.answers.outcome(card.id)) return 0;
+    return at;
   };
-
-  const schedule = (wait: number): void => {
-    if (!Number.isFinite(wait) || disposed) return;
+  const arm = (): void => {
     clearTimeout(timer);
-    timer = setTimeout(() => void check(), Math.max(1_000, wait));
+    if (disposed || reading) return;
+    const at = Math.max(retryAt, Math.min(normalAt, visibleExpiry()));
+    if (!Number.isFinite(at)) return;
+    timer = setTimeout(() => void check(), Math.min(2 ** 31 - 1, Math.max(1_000, at - now())));
     timer.unref?.();
   };
 
+  const result = async <T>(method: string, params: object): Promise<T | null> => {
+    const answer = await deps.call(method, params);
+    if (answer.ok) return answer.result as T;
+    const until = (answer.error as { retryAt?: number } | undefined)?.retryAt;
+    if (typeof until === "number" && Number.isFinite(until)) {
+      retryAt = Math.max(retryAt, until);
+      // Do not start the next read in this look during a wallet pause.
+      if (retryAt > now()) throw new Error("The connection is paused.");
+    }
+    return null;
+  };
+
   // A look that failed still looks again (money review 11): one failed read must not stop the watch
-  // for good, since the wallet sends no event when a room's result is ready. Slowly, so a wallet that
-  // keeps failing costs at most six looks an hour.
+  // for good, since the wallet sends no event when a room's result is ready. Keep the slow
+  // fallback unless the person is looking at a card that ran out.
   const look = async (): Promise<void> => {
-    try { await lookOnce(); } catch { schedule(ROOM_RESULT_SLOW_MS); }
+    if (disposed || now() < retryAt) return;
+    const renewing = visibleExpiry() <= now();
+    reading = true;
+    clearTimeout(timer);
+    normalAt = Infinity;
+    try { await lookOnce(); } catch { normalAt = now() + ROOM_RESULT_SLOW_MS; }
+    finally {
+      // An expired card still waiting after the read backs off 20, 40, 80, then 120 s.
+      // Events use the same gate. A longer wallet pause always wins.
+      if (renewing && visibleExpiry() <= now()) {
+        retryAt = Math.max(retryAt, now() + Math.min(120_000, ROOM_RESULT_GAP_MS * 2 ** Math.min(failures++, 3)));
+      } else failures = 0;
+      reading = false;
+      arm();
+    }
   };
 
   const lookOnce = async (): Promise<void> => {
     if (disposed) return;
     const overview = await result<{ readonly agents?: readonly AgentView[] }>("overview", {});
-    const pending = await result<readonly WorkerQuote[]>("work.pending", {});
-    if (overview === null || pending === null) { schedule(ROOM_RESULT_SLOW_MS); return; }
+    const listed = overview && await result<readonly WorkerQuote[]>("work.pending", {});
+    if (overview === null || listed === null) { normalAt = now() + ROOM_RESULT_SLOW_MS; return; }
     const clock = now();
+    const pending = listed.filter(quote => quote.action !== "submit" || quote.expiresAt > clock);
     for (const [id, card] of made) if (!raised.has(id)) raised.set(id, card);
     made.clear();
     for (const quote of pending) {
@@ -174,7 +216,11 @@ export function createRoomResultWatch(deps: RoomResultWatchDeps) {
       const outcome = deps.answers.outcome(id);
       if (outcome === "declined") { declined.add(declinedKey(entry.task, entry.result)); raised.delete(id); continue; }
       if (outcome === "failed") failedSubmits.add(entry.task);
+      if (outcome === undefined && entry.expiresAt <= clock) expired.set(entry.agentId, { id, task: entry.task });
       if (outcome !== undefined || entry.expiresAt <= clock) raised.delete(id);
+    }
+    for (const agent of expired.keys()) {
+      if (!overview.agents?.some(a => a.id === agent && a.earn?.heldChosenJob)) expired.delete(agent);
     }
     /** When the soonest held job may be read again, for the watch's own timer. */
     let nextRead = Infinity;
@@ -182,11 +228,12 @@ export function createRoomResultWatch(deps: RoomResultWatchDeps) {
       if (agent.earn?.heldChosenJob !== true) { reads.delete(agent.id); continue; }
       const pendingSubmit = pending.find(quote => quote.agentId === agent.id && quote.action === "submit");
       if (pendingSubmit !== undefined) {
+        expired.delete(agent.id);
         const read = reads.get(agent.id);
         if (read) { read.failedSubmit = undefined; read.changed = false; }
         // The agent's own submit card waits already: it is drawn in the chat that took the job. It is
         // kept with the watch's own cards (money review 10), so the person's no to it is not asked again.
-        if (!raised.has(pendingSubmit.id)) raised.set(pendingSubmit.id, { task: pendingSubmit.job.task, result: pendingSubmit.job.resultHash ?? null, expiresAt: pendingSubmit.expiresAt });
+        if (!raised.has(pendingSubmit.id)) noteSubmitCard(pendingSubmit, raised);
         const chat = chatOfJob(pendingSubmit.job.task);
         if (deps.cards.sessionOf(pendingSubmit.id) === undefined && chat !== undefined) deps.cards.note(pendingSubmit.id, chat);
         continue;
@@ -203,8 +250,11 @@ export function createRoomResultWatch(deps: RoomResultWatchDeps) {
       const slow = ended || read.used >= ROOM_RESULT_READS;
       if (read.task !== null && failedSubmits.has(read.task)) read.failedSubmit = "failed";
       const verify = (read.changed && read.failedSubmit === "failed") || read.failedSubmit === "ready";
+      const renewal = expired.get(agent.id);
+      if (ended) expired.delete(agent.id);
+      const renew = !ended && renewal && visible.has(renewal.id) && !deps.answers.outcome(renewal.id);
       const gap = slow && !verify ? ROOM_RESULT_SLOW_MS : ROOM_RESULT_GAP_MS;
-      if (clock - read.last < gap) { nextRead = Math.min(nextRead, read.last + gap); continue; }
+      if (clock - read.last < (renew ? ROOM_RESULT_GAP_MS : gap)) { nextRead = Math.min(nextRead, read.last + gap); continue; }
       read.last = clock;
       read.changed = false;
       // An unsuccessful yes can still land. If this check finds no result, wait
@@ -212,10 +262,11 @@ export function createRoomResultWatch(deps: RoomResultWatchDeps) {
       if (verify) read.failedSubmit = read.failedSubmit === "failed" ? "unconfirmed" : undefined;
       if (!slow) read.used += 1;
       let again = clock + (slow || read.used >= ROOM_RESULT_READS ? ROOM_RESULT_SLOW_MS : ROOM_RESULT_GAP_MS);
-      const page = await result<{ readonly held: WorkerJobView | null }>("work.list", { agentId: agent.id });
+      const page = await result<{ readonly held: WorkerJobView | null }>("work.list", { agentId: agent.id, resultWatch: true });
       // A read that failed, or no held view while the overview says a job is held: read again in its turn.
       if (page === null || page.held === null) { nextRead = Math.min(nextRead, again); continue; }
       const held = page.held;
+      if (held.cleanup || !held.canSubmit || held.task !== renewal?.task) expired.delete(agent.id);
       // Another job held since: its own budget (also learnt in the slow lane).
       if (read.task !== held.task) {
         if (read.task !== null) { read.used = 1; again = clock + ROOM_RESULT_GAP_MS; }
@@ -229,20 +280,21 @@ export function createRoomResultWatch(deps: RoomResultWatchDeps) {
       if (held.cleanup) continue;
       if (!held.canSubmit) { if (!held.ownerDecision) nextRead = Math.min(nextRead, again); continue; }
       read.failedSubmit = undefined;
-      if (declined.has(declinedKey(held.task, held.resultHash ?? null))) continue;
+      if (declined.has(declinedKey(held.task, held.resultHash ?? null))) { expired.delete(agent.id); continue; }
       // A card for this result is still out, or its answer is still on its way: never a second one.
       if ([...raised.values()].some(entry => entry.task === held.task && entry.result === (held.resultHash ?? null))) continue;
       const quote = await result<WorkerQuote>("work.quote", { agentId: agent.id, task: held.task, action: "submit" });
-      if (quote === null) { nextRead = Math.min(nextRead, again); continue; }
+      if (quote === null || !(quote.expiresAt > now())) { nextRead = Math.min(nextRead, again); continue; }
       made.delete(quote.id); // The host also saw this call. The watch tracks it directly.
-      raised.set(quote.id, { task: held.task, result: held.resultHash ?? null, expiresAt: quote.expiresAt });
-      deps.cards.note(quote.id, chatOfJob(held.task));
+      expired.delete(agent.id);
+      raised.set(quote.id, { agentId: agent.id, task: held.task, result: held.resultHash ?? null, expiresAt: quote.expiresAt });
+      deps.cards.note(quote.id, (renewal && renewal.task === held.task ? deps.cards.sessionOf(renewal.id) : undefined) ?? chatOfJob(held.task));
       deps.answers.asked(quote.id, agent.id, "submit", `Submit room result: ${jobTitle(quote.job.title)}`, quote.expiresAt, workFigures(quote)?.words);
     }
     // Look again while a room works, and when a raised card runs out unanswered.
-    const soonest = [...raised.values()].reduce((least, entry) => Math.min(least, entry.expiresAt + 1_000 - clock), Infinity);
+    const soonest = [...raised.values()].reduce((least, entry) => Math.min(least, entry.expiresAt + 1_000), Infinity);
     // The next allowed read: every 20 s in the budget, every 10 min past it; never sooner than `every`.
-    schedule(Math.min(nextRead === Infinity ? Infinity : Math.max(nextRead - clock, every), soonest));
+    normalAt = now() + Math.min(Math.max(nextRead - clock, every), soonest - clock);
   };
 
   /** Look once; a call made while a look runs gives one more look after it. */
@@ -280,6 +332,7 @@ export function createRoomResultWatch(deps: RoomResultWatchDeps) {
   return {
     onEvent,
     check,
+    showSubmits(ids: string[]) { visible = new Set(ids); arm(); },
     dispose(): void { disposed = true; readyListeners.delete(ready); clearTimeout(timer); clearTimeout(soon); },
   };
 }
