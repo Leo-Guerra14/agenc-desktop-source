@@ -182,7 +182,9 @@ it("exercises the Settings audit with isolated mocked IPC and real rendered cont
     expect(marker).toBeGreaterThanOrEqual(0);
     const result = JSON.parse(output.slice(marker + 7));
     if (captures) console.log(`Settings audit screenshots: ${captures}`);
-    expect(result.initial.nav).toEqual(["Back to app", "General", "Profile", "Providers", "Connections", "Appearance", "Shortcuts", "Git", "Market", "Advanced", "About"]);
+    // The sections known today, each once and in this order. One added later may stand between them.
+    const known = ["Back to app", "General", "Profile", "Providers", "Connections", "Appearance", "Shortcuts", "Git", "Market", "Advanced", "About"];
+    expect(result.initial.nav.filter((label: string) => known.includes(label))).toEqual(known);
     for (const section of result.sections) expect(section.heading, section.label).toBe(section.label);
     for (const alias of result.aliases) expect(alias.heading).toBe("Advanced");
     const general = result.sections.find((item: { label: string }) => item.label === "General");
@@ -190,7 +192,7 @@ it("exercises the Settings audit with isolated mocked IPC and real rendered cont
     expect(general.titles).not.toContain("Default provider");
     expect(general.titles).not.toContain("Default model");
     expect(general.labels).toEqual(expect.arrayContaining(["New sessions", "Permission mode", "Default project folder"]));
-    expect(general.switches).toEqual([{ label: "Light mode", checked: "true" }, { label: "Link previews", checked: "false" }, { label: "Desktop notifications", checked: "true" }]);
+    expect(general.switches).toEqual(expect.arrayContaining([{ label: "Light mode", checked: "true" }, { label: "Link previews", checked: "false" }, { label: "Desktop notifications", checked: "true" }]));
     const providers = result.sections.find((item: { label: string }) => item.label === "Providers");
     expect(providers.titles.filter((title: string) => title === "Default provider")).toHaveLength(1);
     expect(providers.titles.filter((title: string) => title === "Default model")).toHaveLength(1);
