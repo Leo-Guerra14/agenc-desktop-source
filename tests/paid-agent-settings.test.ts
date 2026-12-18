@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { buttonNamed, installMiniDom, MiniEvent } from "./helpers/mini-dom.js";
 import { PaidAgentRow } from "../src/renderer/src/components/market/PaidAgentRow.js";
 import { paidJobsOff } from "../src/shared/paidAgent.js";
+import { paidRoomAgents } from "../src/shared/paidRoomAgents.js";
 import { paidAgentStore, paidRoomScope } from "../src/main/market/paidAgent.js";
 import { MarketHost } from "../src/main/market/marketHost.js";
 import { codexLogin } from "../src/main/market/hostLogin/codex.js";
@@ -23,6 +24,8 @@ type State = ComponentProps<typeof PaidAgentRow>["state"];
 async function mount(state: State, api: object) {
   const dom = installMiniDom();
   Object.assign(dom.window, { agenc: api });
+  // The menu measures itself when it opens; the mini DOM has no layout, so a menu of no size is placed.
+  vi.stubGlobal("getComputedStyle", () => ({ width: "0px", height: "0px" }));
   const { createRoot } = await import("react-dom/client");
   const container = dom.document.createElement("div");
   dom.document.body.appendChild(container);
@@ -32,11 +35,16 @@ async function mount(state: State, api: object) {
   await render(state);
   return {
     render, button: (label: string) => buttonNamed(dom, label),
-    choose: (id: string) => act(async () => {
-      const select = container.querySelector("select")!;
-      select.value = id;
-      select.dispatchEvent(new MiniEvent("change"));
-    }),
+    // The app's own menu: open it, then press the agent's entry.
+    choose: async (id: string) => {
+      await act(async () => { container.querySelector("button.select-trigger")!.dispatchEvent(new MiniEvent("click")); });
+      await act(async () => {
+        const label = id === "core" ? "AgenC Core (API key)" : paidRoomAgents[id as keyof typeof paidRoomAgents];
+        const entry = container.querySelectorAll('[role="option"]').find((node) => node.getAttribute("aria-label") === label);
+        expect(entry, label).toBeDefined();
+        entry!.dispatchEvent(new MiniEvent("click"));
+      });
+    },
     click: (label: string) => act(async () => {
       const button = buttonNamed(dom, label);
       expect(button, label).toBeDefined();

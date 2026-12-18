@@ -13,6 +13,7 @@ import {
   type PaidRoomAgent,
 } from "../../../../shared/paidRoomAgents.js";
 import { useId, useState, type FormEvent } from "react";
+import { Select, type SelectOption } from "../Select.js";
 import { businessRefusalView, roomMissing, usesOwnCredential } from "./paidAgentChoice.js";
 import type { MarketEarningState } from "../../../../shared/market.js";
 import { CODEX_PLAN_UNAVAILABLE, paidJobsOff } from "../../../../shared/paidAgent.js";
@@ -31,6 +32,23 @@ export function notSignedInLine(agent: OwnLogin, saved: boolean): string {
   return saved
     ? `Paid jobs could not use your saved ${program} login. Open ${program} and sign in. If ${program} is not installed, install it first. Then pick another agent here, then ${choice} again.`
     : `${program} is not signed in on this computer. Open ${program} and sign in. After you sign in, click Check again.`;
+}
+
+/** The agents the row offers. One that cannot be picked yet is listed but disabled, as the native list did. */
+export function paidAgentOptions(
+  state: NonNullable<MarketEarningState["paidAgent"]>,
+  canGet: (image: AgentImageId) => boolean | undefined,
+): SelectOption[] {
+  const options: SelectOption[] = [
+    { value: "core", label: "AgenC Core (API key)" },
+    { value: "claude-code", label: "Claude Code", disabled: !state.available && !canGet("claude-code") },
+    { value: "codex-api", label: "Codex (OpenAI API key)", disabled: !state.codexAvailable && !canGet("codex") },
+    { value: "codex-plan", label: paidRoomAgents["codex-plan"],
+      disabled: (!state.codexAvailable && !canGet("codex")) || !state.chatgptConfigured },
+  ];
+  for (const p of state.profiles ?? []) options.push({ value: p.id, label: paidRoomAgents[p.id] });
+  if (state.choice !== "core" && !options.some((option) => option.value === state.choice)) options.push({ value: state.choice, label: paidRoomAgents[state.choice], disabled: true });
+  return options;
 }
 
 export function PaidAgentRow({
@@ -141,9 +159,7 @@ export function PaidAgentRow({
     <>
       <div className="setting-row form-row market-paid-agent">
         <div className="setting-text">
-          <label className="setting-title" htmlFor={id}>
-            Agent for paid jobs
-          </label>
+          <div className="setting-title">Agent for paid jobs</div>
           <p className="setting-desc">Changing agents stops the current paid job.</p>
           {firstCall !== undefined && (
             <p className="setting-desc">
@@ -202,16 +218,16 @@ export function PaidAgentRow({
           )}
         </div>
         <div className="setting-control">
-          <select
-            id={id}
+          <Select
+            ariaLabel="Agent for paid jobs"
             value={editing ?? state.choice}
+            options={paidAgentOptions(state, canGet)}
             disabled={busy}
-            onChange={(event) => {
+            onChange={(choice) => {
               setError("");
               setRefusal(null);
               setReceipt(null);
               setNeedsProject(false);
-              const choice = event.target.value;
               if (isPaidRoomAgent(choice)) {
                 setEditing(choice);
                 if (ownLogin(choice) && !paidJobsOff(choice) && !roomMissing(state, choice)) void checkLogin(choice);
@@ -220,35 +236,7 @@ export function PaidAgentRow({
                 if (state.choice !== "core") void save("core");
               }
             }}
-          >
-            <option value="core">AgenC Core (API key)</option>
-            <option value="claude-code" disabled={!state.available && !canGet("claude-code")}>
-              Claude Code
-            </option>
-            <option value="codex-api" disabled={!state.codexAvailable && !canGet("codex")}>
-              Codex (OpenAI API key)
-            </option>
-            <option
-              value="codex-plan"
-              disabled={(!state.codexAvailable && !canGet("codex")) || !state.chatgptConfigured}
-            >
-              {paidRoomAgents["codex-plan"]}
-            </option>
-            {state.profiles?.map((p) => (
-              <option key={p.id} value={p.id}>
-                {paidRoomAgents[p.id]}
-              </option>
-            ))}
-            {state.choice !== "core" &&
-              state.choice !== "claude-code" &&
-              state.choice !== "codex-api" &&
-              state.choice !== "codex-plan" &&
-              !state.profiles?.some((p) => p.id === state.choice) && (
-                <option value={state.choice} disabled>
-                  {paidRoomAgents[state.choice]}
-                </option>
-              )}
-          </select>
+          />
         </div>
         {/* The key form and what went wrong span the row, under the title, its description and the choice. */}
         {ready && editing && editing !== "dsh" && (!savedChoice || needsProject) && !ownLogin(editing) && (editing !== "antigravity-business" || needsProject) && !state.profiles?.some((p) => p.id === editing && (p.own || p.unavailable)) && (

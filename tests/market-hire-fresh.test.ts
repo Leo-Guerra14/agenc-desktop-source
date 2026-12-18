@@ -10,8 +10,9 @@
  * list's answers changed under it as another computer would change the marketplace.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mountCountedMarket, NETWORK, type Counter } from "./helpers/market-read-counter.js";
-import type { ServiceView } from "../src/vendor/agenc-wallet/types.js";
+import { deliveredJob, mountCountedMarket, NETWORK, type Counter } from "./helpers/market-read-counter.js";
+import { MiniEvent } from "./helpers/mini-dom.js";
+import type { JobView, ServiceView } from "../src/vendor/agenc-wallet/types.js";
 
 const MINUTE = 60_000;
 /** `HIRE_READ_MS` and `HIRE_FOLLOW_MS` in useServices.ts. */
@@ -52,8 +53,8 @@ function marketplace() {
   };
 }
 
-async function openHire(place = marketplace()): Promise<{ market: Counter; place: ReturnType<typeof marketplace> }> {
-  const market = await mountCountedMarket("answers", { find: place.find });
+async function openHire(place = marketplace(), job?: JobView): Promise<{ market: Counter; place: ReturnType<typeof marketplace> }> {
+  const market = await mountCountedMarket("answers", { find: place.find, job });
   await market.go("hire");
   await market.advance(2_000);
   return { market, place };
@@ -85,6 +86,31 @@ describe("an open Hire list keeps up with the marketplace (0.1.23)", () => {
     await market.advance(1_000);
     expect(market.calls()["market.find"]).toBe(1);
     expect(market.textOf(LIST)).toContain("Tiny Story");
+  }, 60_000);
+
+  it("reads the list once when Hire is opened again after a job was paid, though both ask for it (0.1.36)", async () => {
+    const job = { ...deliveredJob() };
+    const { market } = await openHire(marketplace(), job);
+    await market.go("jobs");
+    Object.assign(job, { status: "paid", canApprove: false, canRefund: false });
+    await market.emit({ type: "job", jobId: job.id });
+    await market.advance(MINUTE);
+    market.reset();
+    // As in the app, without the tests' own flushing: the answer is there at once, and the list's timer fires before
+    // React has drawn it.
+    const tests = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+    tests.IS_REACT_ACT_ENVIRONMENT = false;
+    market.dom.document.querySelectorAll("button").find((node) => node.getAttribute("role") === "tab" && node.textContent.startsWith("Hire"))!
+      .dispatchEvent(new MiniEvent("click"));
+    for (let i = 0; i < 200; i += 1) await Promise.resolve();
+    expect(market.calls()["market.find"]).toBe(1);
+    vi.advanceTimersByTime(1);
+    for (let i = 0; i < 200; i += 1) await Promise.resolve();
+    tests.IS_REACT_ACT_ENVIRONMENT = true;
+    expect(market.calls()["market.find"]).toBe(1);
+    // The next one comes at its own time.
+    await market.advance(EVERY + 1_000);
+    expect(market.calls()["market.find"]).toBe(2);
   }, 60_000);
 
   it("reads nothing about Hire while another place is on screen, or while the window is away", async () => {

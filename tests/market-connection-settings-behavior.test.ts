@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { build } from "esbuild";
 import { expect, it } from "vitest";
+import { PICK_PAID_AGENT } from "./helpers/pick-paid-agent.js";
 
 const repo = resolve(import.meta.dirname, "..");
 const electron = createRequire(import.meta.url)("electron") as string;
@@ -284,10 +285,9 @@ it("says in one plain line, in place of Market's subtitle, that AgenC's connecti
 }, 120_000);
 
 it("clears a paid login when the seller changes provider or agent", async () => {
-  const page = `
+  const page = `${PICK_PAID_AGENT}
     import React from "react";
     import {createRoot} from "react-dom/client";
-    import {flushSync} from "react-dom";
     import {PaidAgentRow} from "./src/renderer/src/components/market/PaidAgentRow";
     const root = createRoot(document.querySelector("#root"));
     const saves = [];
@@ -301,11 +301,7 @@ it("clears a paid login when the seller changes provider or agent", async () => 
     render("core");
     window.fixture = {
       render,
-      select(value) {
-        const node = document.querySelector("select");
-        node.value = value;
-        node.dispatchEvent(new Event("change",{bubbles:true}));
-      },
+      select: pickPaidAgent,
       type(value) { document.querySelector("input").value = value; },
       save() { document.querySelector("form").requestSubmit(); },
       snap() { return {empty:document.querySelector("input")?.value === "", saves:[...saves]}; }
@@ -326,10 +322,9 @@ it("clears a paid login when the seller changes provider or agent", async () => 
 }, 90_000);
 
 it("keeps the paid agent until Use saves the checked Claude login", async () => {
-  const result = await runFixture("paid-login-refused", `
+  const result = await runFixture("paid-login-refused", `${PICK_PAID_AGENT}
     import React from "react";
     import {createRoot} from "react-dom/client";
-    import {flushSync} from "react-dom";
     import {PaidAgentRow} from "./src/renderer/src/components/market/PaidAgentRow";
     const calls = [];
     let signedIn = false, paidChoice = "claude-code", checks = 0;
@@ -355,13 +350,9 @@ it("keeps the paid agent until Use saves the checked Claude login", async () => 
       signIn: () => { signedIn = true; },
       focus: () => window.dispatchEvent(new Event("focus")),
       press: label => [...document.querySelectorAll("button")].find(button => button.textContent.trim() === label).click(),
-      choose(choice) {
-        const select = document.querySelector("select");
-        select.value = choice;
-        select.dispatchEvent(new Event("change", {bubbles:true}));
-      },
-      snap: () => ({paidChoice, choice:document.querySelector("select").value,
-        buttons:[...document.querySelectorAll("button")].map(button => button.textContent.trim()), text:document.body.textContent, calls}),
+      choose: pickPaidAgent,
+      snap: () => ({paidChoice, choice:document.querySelector(".market-paid-agent .select-label").textContent,
+        buttons:[...document.querySelectorAll("button:not(.select-trigger)")].map(button => button.textContent.trim()), text:document.body.textContent, calls}),
     };
   `, `
     await call("focus"); result.refused = await snap();
@@ -376,12 +367,12 @@ it("keeps the paid agent until Use saves the checked Claude login", async () => 
   const check = ["check", "claude-code"];
   expect(result.refused).toMatchObject({paidChoice:"claude-code", buttons:[], calls:[]});
   expect(result.refused.text).toContain("Paid jobs could not use your saved Claude Code login. Open Claude Code and sign in. If Claude Code is not installed, install it first. Then pick another agent here, then Claude Code again.");
-  expect(result.unsaved).toMatchObject({paidChoice:"core", choice:"claude-code", buttons:["Check again", "Cancel"], calls:[core, check]});
+  expect(result.unsaved).toMatchObject({paidChoice:"core", choice:"Claude Code", buttons:["Check again", "Cancel"], calls:[core, check]});
   expect(result.unsaved.text).toContain("Sign in to Claude Code again.");
-  expect(result.checked).toMatchObject({paidChoice:"core", choice:"claude-code", buttons:["Check again", "Use", "Cancel"], calls:[core, check, check]});
-  expect(result.cancelled).toMatchObject({paidChoice:"core", choice:"core", calls:[core, check, check]});
-  expect(result.rechecked).toMatchObject({paidChoice:"core", choice:"claude-code", calls:[core, check, check, check, check]});
-  expect(result.saved).toMatchObject({paidChoice:"claude-code", choice:"claude-code", buttons:[],
+  expect(result.checked).toMatchObject({paidChoice:"core", choice:"Claude Code", buttons:["Check again", "Use", "Cancel"], calls:[core, check, check]});
+  expect(result.cancelled).toMatchObject({paidChoice:"core", choice:"AgenC Core (API key)", calls:[core, check, check]});
+  expect(result.rechecked).toMatchObject({paidChoice:"core", choice:"Claude Code", calls:[core, check, check, check, check]});
+  expect(result.saved).toMatchObject({paidChoice:"claude-code", choice:"Claude Code", buttons:[],
     calls:[core, check, check, check, check, ["set", "claude-code", null, "fixture-check-3"]]});
   expect(result.saved.text).toContain("Uses your Claude Code login on this computer.");
   expect(result.business.paidChoice).toBe("claude-code");
@@ -391,7 +382,7 @@ it("keeps the paid agent until Use saves the checked Claude login", async () => 
 }, 90_000);
 
 it("clears the credential when the seller switches room agents", async () => {
-  const page = `
+  const page = `${PICK_PAID_AGENT}
     import React from 'react';
     import {createRoot} from 'react-dom/client';
     import {PaidAgentRow} from './src/renderer/src/components/market/PaidAgentRow.tsx';
@@ -400,7 +391,7 @@ it("clears the credential when the seller switches room agents", async () => {
     window.agenc={marketSetPaidAgent:async(choice,token)=>{saved.push(choice);return {ok:false,message:"Test"};}};
     createRoot(document.getElementById('root')).render(<PaidAgentRow state={{choice:'core',available:true,profiles}} onSaved={()=>{}}/>);
     window.fixture={
-      choose(id){const select=document.querySelector('select');select.value=id;select.dispatchEvent(new Event('change',{bubbles:true}));},
+      choose: pickPaidAgent,
       enter(){document.querySelector('input').value='fake-switch-test-only';},
       snap(){const input=document.querySelector('input');return {empty:input.value==='',canSave:input.checkValidity(),saved};}
     };

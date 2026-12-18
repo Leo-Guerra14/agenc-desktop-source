@@ -94,7 +94,8 @@ function market(options: { takeJobs?: boolean; room?: boolean } = {}) {
       keepRoomCheckResult(rooms, { started, scope: SCOPE }, result);
       return started;
     },
-    runs: (): unknown[] => (existsSync(join(rooms, "runs")) ? readFileSync(join(rooms, "runs"), "utf8").trim().split("\n").map((line) => JSON.parse(line) as unknown) : []),
+    /** What the program said so far: whole lines only, since it may be writing the next one. */
+    runs: (): unknown[] => (existsSync(join(rooms, "runs")) ? readFileSync(join(rooms, "runs"), "utf8").split("\n").slice(0, -1).map((line) => JSON.parse(line) as unknown) : []),
     /** Let the check under way end. */
     end: async (): Promise<void> => {
       writeFileSync(join(rooms, "end"), "");

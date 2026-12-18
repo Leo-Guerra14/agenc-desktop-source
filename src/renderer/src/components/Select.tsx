@@ -52,6 +52,8 @@ function layerStyle(place: SelectMenuPlacement & { readonly originLeft: number; 
 export interface SelectOption {
   readonly value: string;
   readonly label: string;
+  /** Listed, but it cannot be picked. */
+  readonly disabled?: boolean;
 }
 
 const ORIGIN_STYLE: CSSProperties = { position: "fixed", top: 0, left: 0, width: 0, height: 0, visibility: "hidden", pointerEvents: "none" };
@@ -89,6 +91,9 @@ export function Select({
   const current = options.find((option) => option.value === value);
   const [active, setActive] = useState<string | null>(null);
   const tabStop = active ?? current?.value ?? options[0]?.value;
+  /** The entries that can be picked, in the order of `options`. */
+  const pickable = (): HTMLButtonElement[] => Array.from(rootRef.current?.querySelectorAll<HTMLButtonElement>('[role="option"]') ?? [])
+    .filter((_, index) => options[index]?.disabled !== true);
   // Placed before the first paint, and again whenever the window resizes or a box around the trigger scrolls.
   useLayoutEffect(() => {
     if (!open) {
@@ -136,8 +141,8 @@ export function Select({
   }, [open]);
   useEffect(() => {
     if (open) {
-      const root = rootRef.current;
-      (root?.querySelector<HTMLButtonElement>('[role="option"][aria-selected="true"]') ?? root?.querySelector<HTMLButtonElement>('[role="option"]'))?.focus();
+      const entries = pickable();
+      (entries.find(entry => entry.getAttribute("aria-selected") === "true") ?? entries[0])?.focus();
     } else setActive(null);
   }, [open]);
 
@@ -157,7 +162,7 @@ export function Select({
   }, [open]);
 
   const choose = (option: SelectOption): void => {
-    if (disabled) return;
+    if (disabled || option.disabled === true) return;
     onChange(option.value);
     setOpen(false);
     triggerRef.current?.focus();
@@ -172,11 +177,11 @@ export function Select({
     event.preventDefault();
     if (disabled) return;
     if (!open) { setOpen(true); return; }
-    const buttons = Array.from(rootRef.current?.querySelectorAll<HTMLButtonElement>('[role="option"]') ?? []);
+    const buttons = pickable();
     const currentIndex = buttons.findIndex(button => button === document.activeElement);
     const next = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1
       : (currentIndex + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length;
-    const option = options[next];
+    const option = options.filter((each) => each.disabled !== true)[next];
     if (option) setActive(option.value);
     buttons[next]?.focus();
   };
@@ -214,6 +219,7 @@ export function Select({
               type="button"
               key={option.value}
               role="option"
+              disabled={option.disabled}
               aria-label={option.label}
               tabIndex={look ? (tabStop === option.value ? 0 : -1) : undefined}
               onFocus={() => setActive(option.value)}

@@ -634,7 +634,7 @@ app.whenReady().then(async () => {
     const facts = await js('return document.querySelector(".market-hire-form .market-provider").innerText;');
     assert.match(facts, /^Who offers it/);
     assert.match(facts, /On the marketplace since\s+\S+ 2026/);
-    assert.match(facts, /Paid jobs\s+45 jobs, \$13\.20 from 27 buyers/);
+    assert.match(facts, /Paid jobs, all services\s+45 jobs, \$13\.20 from 27 buyers/);
     assert.match(facts, /Turned down\s+once/);
     assert.match(facts, /Disputes lost\s+none/);
     assert.match(facts, /Deposit for taking jobs\s+\$1\.00/);

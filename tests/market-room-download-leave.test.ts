@@ -14,14 +14,14 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { build } from "esbuild";
 import { expect, it } from "vitest";
+import { PICK_PAID_AGENT } from "./helpers/pick-paid-agent.js";
 
 const repo = resolve(import.meta.dirname, "..");
 const electron = createRequire(import.meta.url)("electron") as string;
 
-const PAGE = String.raw`
+const PAGE = PICK_PAID_AGENT + String.raw`
   import React from 'react';
   import {createRoot} from 'react-dom/client';
-  import {flushSync} from 'react-dom';
   import {MarketSettings} from './src/renderer/src/components/market/MarketSettings.tsx';
   const MB = 1024 * 1024, total = 153 * MB;
   // The main process as Settings sees it. Its download runs on its own clock, whoever listens.
@@ -50,11 +50,6 @@ const PAGE = String.raw`
   const root = createRoot(document.getElementById('root'));
   const open = () => flushSync(() => root.render(<MarketSettings/>));
   const leave = () => flushSync(() => root.render(<p>a chat</p>));
-  const choose = (value) => {
-    const select = document.querySelector('.market-paid-agent select');
-    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(select, value);
-    select.dispatchEvent(new Event('change', {bubbles: true}));
-  };
   const press = (text) => {
     const button = [...document.querySelectorAll('button')].find((node) => node.textContent.trim() === text);
     if (!button) throw Error('No button ' + text);
@@ -69,7 +64,7 @@ const PAGE = String.raw`
       buttons: [...(row?.querySelectorAll('button') ?? [])].map((node) => node.textContent.trim()),
       calls: [...main.calls], listeners: main.listeners.size, mainReceived: main.received, running: main.running, installed: main.installed};
   };
-  window.fixture = {open, leave, choose, press, snap};
+  window.fixture = {open, leave, choose: pickPaidAgent, press, snap};
   open();
 `;
 

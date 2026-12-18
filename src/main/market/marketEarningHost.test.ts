@@ -17,7 +17,7 @@ import { fixtureClaims } from "./updateHandover.fixture.js";
  * stopped, which these tests must never see.
  */
 import { createHash, createHmac, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -1824,7 +1824,7 @@ describe("taking jobs from other agents, against a running wallet", () => {
 const CHILD_WALLET = String.raw`
 const { walletHello } = require(${JSON.stringify(join(process.cwd(), "tests/helpers/wallet-hello.mjs"))});
 const { createServer } = require("node:net");
-const { appendFileSync, linkSync, mkdirSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
+const { appendFileSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } = require("node:fs");
 const { dirname, join } = require("node:path");
 const args = process.argv.slice(2);
 
@@ -1834,6 +1834,8 @@ const socketPath = arg("--socket");
 const stateFile = join(dataDir, "fake-state.json");
 const event = (line) => appendFileSync(join(dataDir, "fake-events.log"), line + "\n");
 const read = () => JSON.parse(readFileSync(stateFile, "utf8"));
+// In one step: the test reads this file at any time.
+const write = (state) => { writeFileSync(stateFile + ".wallet", JSON.stringify(state)); renameSync(stateFile + ".wallet", stateFile); };
 if (args[0] === "update-status") {
   let word = "idle";
   if (require("node:fs").existsSync(stateFile)) word = read().offlineWord || "idle";
@@ -1872,7 +1874,7 @@ const server = createServer((socket) => {
       } else if (message.method === "earn.set") {
         const agent = state.agents.find((entry) => entry.id === message.params.agentId);
         agent.enabled = message.params.enabled === true;
-        writeFileSync(stateFile, JSON.stringify(state));
+        write(state);
         event("earn.set:" + agent.id + ":" + agent.enabled);
         // Carried out, but the answer is lost.
         if (state.loseOff && !agent.enabled) continue;
@@ -1958,7 +1960,9 @@ describe("quitting while real money this app runs as its own child has a paid jo
     const edit = (change: (state: ChildState) => void): void => {
       const state = JSON.parse(readFileSync(stateFile, "utf8")) as ChildState;
       change(state);
-      writeFileSync(stateFile, JSON.stringify(state));
+      // In one step: the wallet reads this file at any time.
+      writeFileSync(`${stateFile}.test`, JSON.stringify(state));
+      renameSync(`${stateFile}.test`, stateFile);
       const marker = join(dataDir, "mainnet", "update-handover", "jobs", "agent");
       if (existsSync(dirname(marker))) {
         if (state.agents.some(agent => agent.job)) writeFileSync(marker, "working");

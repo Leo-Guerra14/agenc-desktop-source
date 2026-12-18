@@ -91,7 +91,7 @@ function expectRecord(market: Counter): void {
   const form = market.textOf(FORM);
   expect(form).not.toContain(READING);
   expect(form).toContain("Who offers it");
-  expect(form).toMatch(/Paid jobs\d+ jobs/);
+  expect(form).toMatch(/Paid jobs, all services\d+ jobs/);
   expect(form).toContain("Turned down");
   expect(form).toContain("Disputes lost");
 }

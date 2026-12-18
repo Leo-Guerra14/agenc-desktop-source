@@ -6,6 +6,7 @@
  */
 
 import type { MethodResult } from "../../../../vendor/agenc-wallet/protocol.js";
+import type { JobView } from "../../../../vendor/agenc-wallet/types.js";
 import type { FollowedTake, MarketNotice } from "./takeWords.js";
 
 export type KeptWorkPage = MethodResult<"work.list">;
@@ -28,6 +29,25 @@ export function keptOpenJobs(agent: { readonly id: string; readonly address: str
 
 export function keepOpenJobs(agent: { readonly id: string; readonly address: string }, view: KeptOpenJobs): void {
   kept.set(`${agent.id}\n${agent.address}`, view);
+}
+
+/** A job in one of these states is over without a claim: given back, never taken, or not paid. It can be open again. */
+const NOT_HELD: ReadonlySet<JobView["status"]> = new Set(["declined", "refunded", "failed"]);
+
+/**
+ * The jobs of a list as it was read, without the ones taken since: the list stayed as it was, so a job offered
+ * "Review claim" long after this agent had done it and was paid. A contest goes on for the person's other agents.
+ */
+export function stillOpen(page: KeptWorkPage, agentId: string, working: readonly JobView[]): KeptWorkPage["jobs"] {
+  const taken = new Map<string, Set<string>>();
+  for (const job of working) {
+    if (job.role !== "working" || job.task === null || NOT_HELD.has(job.status)) continue;
+    taken.set(job.task, (taken.get(job.task) ?? new Set()).add(job.agentId));
+  }
+  return page.jobs.filter((job) => {
+    const by = taken.get(job.task);
+    return by === undefined || (job.contest && !by.has(agentId));
+  });
 }
 
 /** Where Market was (its place and which jobs), kept the same way. */

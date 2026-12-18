@@ -15,7 +15,7 @@ import type { MarketEarningState } from "../../../../shared/market.js";
 import { CODEX_PLAN_PAID_JOBS, CODEX_PLAN_UNAVAILABLE } from "../../../../shared/paidAgent.js";
 import { AgentKeyLine, noKeyLine, paidJobLine } from "./MarketHome.js";
 import { saidByAgentRow, TakeJobsRow } from "./MarketSettings.js";
-import { PaidAgentRow } from "./PaidAgentRow.js";
+import { PaidAgentRow, paidAgentOptions } from "./PaidAgentRow.js";
 
 type Paid = NonNullable<MarketEarningState["paidAgent"]>;
 
@@ -24,6 +24,11 @@ const markup = (text: string) => text.replaceAll("&", "&amp;").replaceAll("'", "
 const LINE = markup(CODEX_PLAN_UNAVAILABLE);
 const count = (html: string, text: string) => html.split(text).length - 1;
 const codexRoom = { id: "codex" as const, name: "Codex", group: "codex" as const, bytes: 113774592, have: 0, installed: false };
+/** The agent list as the menu holds it, and the agent the closed menu shows. */
+const choices = (paid: Paid) => paidAgentOptions(paid, (id) => paid.images?.some((image) => image.id === id));
+const chosen = (html: string) => html.match(/class="select-label"[^>]*>([^<]*)</)?.[1];
+/** The row with its agent menu taken out: its button is the menu, not an action. */
+const withoutMenu = (html: string) => html.replace(/<div class="select">.*?<\/button><\/div>/s, "");
 const row = (paid: Paid) => renderToStaticMarkup(createElement(PaidAgentRow, { state: paid, onSaved: () => {} }));
 const takeJobs = (state: MarketEarningState) => renderToStaticMarkup(createElement(TakeJobsRow, {
   state, unreadable: false, busy: false, error: null, onChange: () => {}, onRetry: () => {},
@@ -34,21 +39,21 @@ describe.runIf(CODEX_PLAN_PAID_JOBS)("the ChatGPT plan in Settings > Market whil
 
   it("can be picked from the list, and says nothing of the off build's line", () => {
     const html = row({ choice: "core", available: true, codexAvailable: true, chatgptConfigured: true });
-    expect(html).toContain('value="codex-plan"');
-    expect(html).toContain("ChatGPT plan (Codex login)");
-    expect(html).not.toMatch(/value="codex-plan" disabled/);
+    const plan = choices({ choice: "core", available: true, codexAvailable: true, chatgptConfigured: true }).find((each) => each.value === "codex-plan");
+    expect(plan?.label).toBe("ChatGPT plan (Codex login)");
+    expect(plan?.disabled).toBe(false);
     expect(html).not.toContain(LINE);
   });
 
   it("chosen, its row says the login it uses, or how to fix it when that login was refused, and never the off line", () => {
     const saved = row({ choice: "codex-plan", available: true, codexAvailable: true, chatgptConfigured: true });
-    expect(saved).toMatch(/<option value="codex-plan" selected=""/);
+    expect(chosen(saved)).toBe("ChatGPT plan (Codex login)");
     expect(saved).toContain("Uses your Codex login on this computer (ChatGPT plan).");
     expect(saved).not.toContain("Check again");
     expect(saved).not.toContain(LINE);
     const refused = row({ choice: "codex-plan", available: true, codexAvailable: true, chatgptConfigured: true, refused: true });
     expect(refused).toContain("Paid jobs could not use your saved Codex login. Open Codex and sign in. If Codex is not installed, install it first. Then pick another agent here, then the ChatGPT plan again.");
-    expect(refused).not.toContain("<button");
+    expect(withoutMenu(refused)).not.toContain("<button");
     expect(refused).not.toContain(LINE);
     for (const html of [saved, refused]) expect(html).not.toMatch(/[–—]/);
   });
@@ -71,9 +76,9 @@ describe.runIf(CODEX_PLAN_PAID_JOBS)("the ChatGPT plan in Settings > Market whil
 describe.skipIf(CODEX_PLAN_PAID_JOBS)("the ChatGPT plan in Settings > Market while it takes no paid jobs (a throwaway test build, AGENC_CODEX_PLAN_PAID_JOBS=0)", () => {
   it("stays in the list beside the agents that can be picked", () => {
     const html = row({ choice: "core", available: true, codexAvailable: true, chatgptConfigured: true });
-    expect(html).toContain('value="codex-plan"');
-    expect(html).toContain("ChatGPT plan (Codex login)");
-    expect(html).not.toMatch(/value="codex-plan" disabled/);
+    const plan = choices({ choice: "core", available: true, codexAvailable: true, chatgptConfigured: true }).find((each) => each.value === "codex-plan");
+    expect(plan?.label).toBe("ChatGPT plan (Codex login)");
+    expect(plan?.disabled).toBe(false);
     expect(html).not.toContain(LINE);
   });
 
@@ -85,12 +90,13 @@ describe.skipIf(CODEX_PLAN_PAID_JOBS)("the ChatGPT plan in Settings > Market whi
       });
       expect(count(html, LINE)).toBe(1);
       expect(html).not.toContain("Check again");
-      expect(html).toMatch(/<option value="codex-plan" selected=""/);
+      expect(chosen(html)).toBe("ChatGPT plan (Codex login)");
       expect(html).not.toMatch(/Uses your Codex login|Sign in to Codex|not signed in|OS keyring|of model allowance|Download Codex|Replace login|<input/);
       // Nothing was picked here, so there is nothing to cancel: another agent is picked from the list.
       expect(html).not.toContain(">Cancel<");
-      expect(html).not.toMatch(/<option value="claude-code" disabled/);
-      expect(html).toContain('<option value="core">');
+      const list = choices({ choice: "codex-plan", available: true, codexAvailable: false, chatgptConfigured: true, images: [codexRoom], refused });
+      expect(list.find((each) => each.value === "claude-code")?.disabled).toBe(false);
+      expect(list.find((each) => each.value === "core")?.label).toBe("AgenC Core (API key)");
       expect(html).not.toContain("—");
     }
   });

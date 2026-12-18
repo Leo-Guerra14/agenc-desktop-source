@@ -238,9 +238,11 @@ export function useServices(enabled: boolean, reader?: Parameters<typeof readSer
     if (formOpen || !follow || offline || now - attention >= HIRE_FOLLOW_MS) return;
     // Opened again: read once the last read is 10 s old. Otherwise every 20 s, later while reads fail.
     const gap = opened.current > lastRead.current ? READ_GAP_MS : rereadMs(HIRE_READ_MS, failures.current);
+    const last = lastRead.current;
     const timer = setTimeout(() => {
-      if (!refreshing.current && Date.now() - attention < HIRE_FOLLOW_MS) void read(count, "follow");
-    }, Math.max(0, lastRead.current + gap - now));
+      // A read that began since took this one's place, even one already answered: the next is timed from its end.
+      if (lastRead.current === last && !refreshing.current && Date.now() - attention < HIRE_FOLLOW_MS) void read(count, "follow");
+    }, Math.max(0, last + gap - now));
     return () => clearTimeout(timer);
   }, [onScreen, formOpen, loadingMore, error, result, waiting, follow, offline, attention, ended, count, read, refreshShown]);
 

@@ -4,26 +4,34 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { CODEX_PLAN_PAID_JOBS } from "../../../../shared/paidAgent.js";
-import { PaidAgentRow } from "./PaidAgentRow.js";
+import { PaidAgentRow, paidAgentOptions } from "./PaidAgentRow.js";
+
+type Paid = Parameters<typeof paidAgentOptions>[0];
+/** The agent list as the menu holds it: the closed menu draws only the chosen agent. */
+const options = (state: Paid) => paidAgentOptions(state, (id) => state.images?.some((image) => image.id === id));
+const option = (state: Paid, value: string) => options(state).find((each) => each.value === value);
+/** The row with its agent menu taken out: its button is the menu, not an action. */
+const withoutMenu = (html: string) => html.replace(/<div class="select">.*?<\/button><\/div>/s, "");
+const trigger = (html: string) => html.match(/class="select-label"[^>]*>([^<]*)</)?.[1];
 
 it("shows the default, the installed image and the saved login without returning a secret", () => {
   const row = (choice: "core" | "claude-code", available: boolean) =>
     renderToStaticMarkup(createElement(PaidAgentRow, { state: { choice, available }, onSaved: () => {} }));
-  expect(row("core", true)).toMatch(/<option value="core" selected=""/);
-  expect(row("core", false)).toMatch(/<option value="claude-code" disabled=""/);
+  expect(trigger(row("core", true))).toBe("AgenC Core (API key)");
+  expect(option({ choice: "core", available: false }, "claude-code")?.disabled).toBe(true);
+  expect(option({ choice: "core", available: true }, "claude-code")?.disabled).toBe(false);
   const saved = row("claude-code", true);
-  expect(saved).toMatch(/<option value="claude-code" selected=""/);
+  expect(trigger(saved)).toBe("Claude Code");
   expect(saved).toContain("Uses your Claude Code login on this computer.");
   expect(saved).not.toContain('type="password"');
 });
 
 it("offers Codex on a key with its image and gates ChatGPT on registration", () => {
-  const row = (codexAvailable: boolean, chatgptConfigured: boolean) => renderToStaticMarkup(createElement(PaidAgentRow,
-    { state:{choice:"core", available:true, codexAvailable, chatgptConfigured}, onSaved:() => {} }));
-  expect(row(true,false)).toContain('value="codex-api"');
-  expect(row(false,false)).toMatch(/value="codex-api" disabled/);
-  expect(row(true,false)).toMatch(/value="codex-plan" disabled/);
-  expect(row(true,true)).not.toMatch(/value="codex-plan" disabled/);
+  const state = (codexAvailable: boolean, chatgptConfigured: boolean): Paid => ({ choice: "core", available: true, codexAvailable, chatgptConfigured });
+  expect(option(state(true, false), "codex-api")?.disabled).toBe(false);
+  expect(option(state(false, false), "codex-api")?.disabled).toBe(true);
+  expect(option(state(true, false), "codex-plan")?.disabled).toBe(true);
+  expect(option(state(true, true), "codex-plan")?.disabled).toBe(false);
 });
 
 it("lists installed paid profiles and keeps a missing selection visible", () => {
@@ -36,13 +44,14 @@ it("lists installed paid profiles and keeps a missing selection visible", () => 
       { id: "antigravity" as const, saved: true },
     ],
   };
-  const html = renderToStaticMarkup(createElement(PaidAgentRow, { state, onSaved: () => {} }));
-  expect(html).toContain("OpenCode (API key)");
-  expect(html).toContain("Hermes Agent");
-  expect(html).toContain("Gemini API key");
-  expect(html).toMatch(/<option[^>]*value="grok"[^>]*disabled/);
-  expect(html).not.toContain("Google Cloud business");
-  expect(html).not.toContain("Pi (");
+  const labels = options(state).map((each) => each.label);
+  expect(labels).toContain("OpenCode (API key)");
+  expect(labels).toContain("Hermes Agent");
+  expect(labels.join("|")).toContain("Gemini API key");
+  expect(option(state, "grok")?.disabled).toBe(true);
+  expect(labels.join("|")).not.toContain("Google Cloud business");
+  expect(labels.join("|")).not.toContain("Pi (");
+  expect(trigger(renderToStaticMarkup(createElement(PaidAgentRow, { state, onSaved: () => {} })))).toBe("Grok Build");
 });
 
 it("offers the selected missing image before asking for its login", () => {
@@ -126,7 +135,7 @@ it("says in plain words how to fix a refused own login, with no sign-in of its o
   const html = (refused: boolean) => renderToStaticMarkup(createElement(PaidAgentRow,
     { state:{choice:"claude-code", available:true, refused}, onSaved:() => {} }));
   expect(html(true)).toContain("Paid jobs could not use your saved Claude Code login. Open Claude Code and sign in. If Claude Code is not installed, install it first. Then pick another agent here, then Claude Code again.");
-  expect(html(true)).not.toContain("<button");
+  expect(withoutMenu(html(true))).not.toContain("<button");
   expect(html(false)).not.toContain("could not use your saved Claude Code login");
   expect(html(false)).not.toContain("Check again");
   expect(html(false)).toContain("Uses your Claude Code login on this computer.");
@@ -212,7 +221,7 @@ describe("a refused own login in Settings > Market (0.1.25: the sign-in from her
     const html = renderToStaticMarkup(createElement(PaidAgentRow,
       { state: { choice: "codex-plan", available: true, codexAvailable: true, chatgptConfigured: true, refused: true }, onSaved: () => {} }));
     expect(html).toContain("Paid jobs could not use your saved Codex login. Open Codex and sign in. If Codex is not installed, install it first. Then pick another agent here, then the ChatGPT plan again.");
-    expect(html).not.toContain("<button");
+    expect(withoutMenu(html)).not.toContain("<button");
   });
 
   it("opens no sign-in and listens for none: the row has no code for it", () => {

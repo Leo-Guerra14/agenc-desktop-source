@@ -326,7 +326,7 @@ async function prove() {
   }
   await js('window.dispatchEvent(new Event("agenc:market-earning-settings"));return true;');
   await cdp.waitFor(
-    'if(document.querySelector(".market-paid-agent select"))return true;window.dispatchEvent(new Event("agenc:market-earning-settings"));return false;',
+    'if(document.querySelector(".market-paid-agent .select-trigger"))return true;window.dispatchEvent(new Event("agenc:market-earning-settings"));return false;',
     "agent choice",
   );
   const initial = await js("return await window.agenc.marketEarning();");
@@ -353,18 +353,22 @@ async function prove() {
     return r.result;
   };
   const readOverview = () => call("overview");
+  // "Agent for paid jobs" is the app's own menu: open it, then press the agent's entry. Its entries stand in this order.
+  const pickAgent = (id) => js('const row=document.querySelector(".market-paid-agent"),profiles=(await window.agenc.marketEarning()).paidAgent.profiles??[];' +
+    'const at=["core","claude-code","codex-api","codex-plan",...profiles.map(p=>p.id)].indexOf(' + named(id) + ');' +
+    'row.querySelector(".select-trigger").click();await new Promise(done=>setTimeout(done));' +
+    'const entry=row.querySelectorAll("[role=option]")[at];if(!entry||entry.disabled)throw Error("Agent not offered");entry.click();await new Promise(done=>setTimeout(done));return true;');
   await js('await window.agenc.setProviderKey("ANTHROPIC_API_KEY", "fake-core-key-for-practice-only");return true;');
   const originalWallet = await readOverview();
   assert.equal(originalWallet.earning, "off");
   if (lateInstall) assert.equal(originalWallet.main.address,startupAddress);
   if (!chatCard) {
-  await js(
-    'let s=document.querySelector(".market-paid-agent select");s.value=' + named(choice) + ';s.dispatchEvent(new Event("change",{bubbles:true}));return true;',
-  );
+  // Without its room the plan is listed but greyed, so the late run cannot pick it yet.
+  if (!planLate) await pickAgent(choice);
   if (planLate) {
     // Chosen first, room not installed: this build's catalog lists Claude Code's room (not Codex's, which this run replaces),
     // so choose Claude Code before its room exists. The row shows the room's download, no failure, no paste field, nothing saved.
-    await js('let s=document.querySelector(".market-paid-agent select");s.value="claude-code";s.dispatchEvent(new Event("change",{bubbles:true}));return true;');
+    await pickAgent("claude-code");
     try {
       await cdp.waitFor('return /Download .*room/.test(document.querySelector(".market-paid-agent")?.parentElement?.innerText ?? "");', "the room's download in the row");
     } catch (e) { console.log("paidAgent state:", JSON.stringify((await js("return await window.agenc.marketEarning();")).paidAgent)); throw e; }
@@ -373,7 +377,7 @@ async function prove() {
     assert.equal(await js('return !!document.querySelector(".market-paid-agent input");'), false);
     assert.equal((await js("return await window.agenc.marketEarning();")).paidAgent.choice, "core");
     console.log("Chosen before its room: the row offers the room's download and saved nothing.");
-    await js('let s=document.querySelector(".market-paid-agent select");s.value="core";s.dispatchEvent(new Event("change",{bubbles:true}));return true;');
+    await pickAgent("core");
   }
   if (images) {
     await cdp.waitFor('const b=[...document.querySelectorAll("button")].find(b=>b.textContent.trim()==="Open anyway");if(!b)return false;b.click();return true;', "open practice Desktop");
@@ -386,9 +390,10 @@ async function prove() {
   } else {
     await cdp.waitFor('return !!document.querySelector(".market-paid-agent input");', "login input");
     if (acp) {
-      await js('document.querySelector(".market-paid-agent input").value="fake-switch-test-value";const s=document.querySelector(".market-paid-agent select");s.value="'+(native.startsWith("pi-") ? "pi-openai" : native === "hermes" ? "grok" : "hermes")+'";s.dispatchEvent(new Event("change",{bubbles:true}));return true;');
+      await js('document.querySelector(".market-paid-agent input").value="fake-switch-test-value";return true;');
+      await pickAgent(native.startsWith("pi-") ? "pi-openai" : native === "hermes" ? "grok" : "hermes");
       assert.equal(await js('return document.querySelector(".market-paid-agent input")?.value;'), "");
-      await js('const s=document.querySelector(".market-paid-agent select");s.value='+named(choice)+';s.dispatchEvent(new Event("change",{bubbles:true}));return true;');
+      await pickAgent(choice);
       assert.equal(await js('return document.querySelector(".market-paid-agent input")?.value;'), "");
     }
     await js(

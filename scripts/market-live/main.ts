@@ -471,7 +471,7 @@ void app.whenReady().then(async () => {
     await untilText("Who offers it");
     const facts = await js<string>(`return ${haikuRow}.querySelector(".market-provider").innerText;`);
     assert.match(facts, /On the marketplace since\s+\S+ \d{4}/);
-    assert.match(facts, /Paid jobs\s+1 job, \$0\.20 from 1 buyer/);
+    assert.match(facts, /Paid jobs, all services\s+1 job, \$0\.20 from 1 buyer/);
     // Since revision 9 a provider's first claim starts its record of
     // turn-downs, so this one is counted, and clean so far.
     assert.match(facts, /Turned down\s+none/);

@@ -266,6 +266,15 @@ function SupplierShare({ job, grant }: { job: JobView; grant: RecipientGrantPrev
   );
 }
 
+/**
+ * Whether this job's delivery is private: the job's own public terms say its brief held private inputs, so the
+ * delivery is read with Collect, never from the delivery store. The wallet gives no sign that one was collected
+ * already, so a private delivery keeps its button.
+ */
+export function hasPrivateDelivery(job: Pick<JobView, "task" | "terms">, features: readonly string[]): boolean {
+  return features.includes("private-job-inputs") && !!job.task && !!job.terms?.admission?.privateInputs;
+}
+
 /** The buyer collects the private delivery the wallet verified, before and after payment. */
 export function CollectedDelivery({ job, refresh }: { job: JobView; refresh: () => void }) {
   const [result, setResult] = useState<{ text: string; files: DeliveryFile[]; hash: string }>();

@@ -27,10 +27,11 @@ type Job = "busy" | "idle" | "unreadable" | "silent";
 const PIN_031 = "05084d786762f042edbafb260b2b5e546393b7d1de18a752d0e5ed0df81f8c1e";
 const PIN_025 = "9bc296b9314117c3d9d35359fbe36bd7f6db1eab6d8d6ad123966ffa5fcfd361";
 /** The wallet programs released since, newest first (marketHost.ts). */
+const PIN_035 = "f47af632e5d6b4e73677577e21f35ba458bcfa6c4839b84ed3e7c01d5353a7fb";
 const PIN_034 = "c94358e7503c9ecf1d08ed4eaf61b049495e87d74bfc11878d2d904b9029dce0";
 const PIN_033 = "b608bcd894587bc13842fcdab99595ebe755f0e27f881641f5800e0223b365fa";
 const PIN_032 = "8e6a4f0cf7f9b82059828dd37f4dcbd0ae642568e4e3161ac90983a50648cfcb";
-const RELEASED = [PIN_034, PIN_033, PIN_032, PIN_031];
+const RELEASED = [PIN_035, PIN_034, PIN_033, PIN_032, PIN_031];
 const ROTATED = "-12345678-1234-1234-1234-123456789abc";
 type Fault = "locked" | "bad hello" | "bad proof" | "wrong socket" | "wrong owner";
 
@@ -444,6 +445,8 @@ wallets("a change of wallet pin", () => {
     { release: "0.1.33", digest: PIN_033, name: "rotated", suffix: ROTATED, table: "A".repeat(43) },
     { release: "0.1.34", digest: PIN_034, name: "original", suffix: "", table: "A".repeat(43) },
     { release: "0.1.34", digest: PIN_034, name: "rotated", suffix: ROTATED, table: "A".repeat(43) },
+    { release: "0.1.35", digest: PIN_035, name: "original", suffix: "", table: "A".repeat(43) },
+    { release: "0.1.35", digest: PIN_035, name: "rotated", suffix: ROTATED, table: "A".repeat(43) },
   ])("drains an open $release wallet on its $name registration", async ({ digest, suffix, table }) => {
     let job: Job = "busy";
     const test = await profile(() => job, { resident: { digest }, suffix, mainnetUsdcTable: table });

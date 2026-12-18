@@ -2,9 +2,9 @@ import { jobTitle } from "../../../../shared/jobTitle.js";
 import { usdcDepositNote, usdcWork, workAmount } from "../../../../shared/usdcWork.js";
 import { beginDecisionWatch } from "../../readGate.js";
 import { useEffect, useRef, useState } from "react";
-import { keepOpenJobs, keptOpenJobs, rereadForMoney, type KeptWorkPage } from "./openJobsMemory.js";
+import { keepOpenJobs, keptOpenJobs, rereadForMoney, stillOpen, type KeptWorkPage } from "./openJobsMemory.js";
 import { formatUsd } from "../../../../vendor/agenc-wallet/format.js";
-import type { AgentView, Money, WorkerJobView, WorkerQuote, WorkAction } from "../../../../vendor/agenc-wallet/types.js";
+import type { AgentView, JobView, Money, WorkerJobView, WorkerQuote, WorkAction } from "../../../../vendor/agenc-wallet/types.js";
 import { HeldResult } from "./HeldResult.js";
 import { emptyOpenJobsLine, nextWorkPage } from "./workPages.js";
 import { businessCall, marketCall, marketDollars, MarketError, scheduleMarketRead, whenMarketShown } from "../../market.js";
@@ -211,7 +211,9 @@ export function ShortOfMoneyNote({ agent, short, refresh }: { agent: AgentView; 
   </div>;
 }
 
-function AgentJobs({ agent, initialTask, refresh }: { initialTask?:string; agent: AgentView; refresh: () => void }) {
+const NONE_WORKING: readonly JobView[] = [];
+
+function AgentJobs({ agent, initialTask, working, refresh }: { initialTask?:string; agent: AgentView; working: readonly JobView[]; refresh: () => void }) {
   const action = useAction(refresh);
   const choosing = useAction(refresh);
   const listing = useAction(refresh);
@@ -280,6 +282,7 @@ function AgentJobs({ agent, initialTask, refresh }: { initialTask?:string; agent
       void browse(0, listedTask.current);
     });
   });
+  const open = page ? stillOpen(page, agent.id, working) : [];
   const roomFailure = (page as (KeptWorkPage & { roomFailure?: string }) | null)?.roomFailure ??
     (page?.eligibility?.code === "room" ? eligibility : null);
   const quote = (job: WorkerJobView, operation: WorkAction, checkRoom = false) => action.run(async () => {
@@ -308,13 +311,13 @@ function AgentJobs({ agent, initialTask, refresh }: { initialTask?:string; agent
         <input type="search" aria-label="Task address" placeholder="Task address" value={address} onChange={event => setAddress(event.currentTarget.value)} />
         <button className="market-button" disabled={listing.busy || !address.trim()}>Find job</button>
       </form>}
-      {!page.held && !page.jobs.length && (roomFailure ? <div className="market-actions">
+      {!page.held && !open.length && (roomFailure ? <div className="market-actions">
         <p role="alert">{roomFailure}</p>
         <button className="market-button" disabled={listing.busy} onClick={() => void browse(0, page.eligibility?.task ?? listedTask.current, true)}>Check again</button>
       </div> : (eligibility || (!shortShown && !page.shortOfUsdc)) && <p>{emptyOpenJobsLine(eligibility, agent)}</p>)}
       {!page.held && !eligibility && page.shortOfUsdc && <p role="status">{usdcDepositNote(page.shortOfUsdc)}</p>}
       {!page.held && !eligibility && <ShortOfMoneyNote agent={agent} short={short} refresh={() => { refresh(); }} />}
-      {(page.held ? [page.held] : page.jobs).map(job => <article className="market-need" key={job.task}>
+      {(page.held ? [page.held] : open).map(job => <article className="market-need" key={job.task}>
         <div className="market-need-main"><strong>{jobTitle(job.title)}</strong>
           <JobTerms job={job} />
           {page.held && job.resultHash && <HeldResult key={job.resultHash} agentId={agent.id} task={job.task} hash={job.resultHash} correctionEndsAt={job.correctionEndsAt} refresh={() => { void browse(0, job.task); refresh(); }}/> }
@@ -333,12 +336,17 @@ function AgentJobs({ agent, initialTask, refresh }: { initialTask?:string; agent
       </article>)}
       {page.next !== null && <button className="market-button" disabled={listing.busy} onClick={() => void browse(page.next!)}>Show more jobs</button>}
     </>}
-    {(!action.errorScope || !page?.jobs.some(job => job.task === action.errorScope)) &&
+    {(!action.errorScope || !open.some(job => job.task === action.errorScope)) &&
       <ActionError error={action.error} detail={action.detail} />}
   </>;
 }
 
-export function MarketWorkerJobs({ initialTask, agents, refresh, supported }: { initialTask?:string; supported: boolean; agents: AgentView[]; refresh: () => void }) {
+export function MarketWorkerJobs({ initialTask, agents, working = NONE_WORKING, refresh, supported }: {
+  initialTask?:string; supported: boolean; agents: AgentView[];
+  /** The jobs these agents work on or did: a list read before they were taken leaves them out. */
+  working?: readonly JobView[];
+  refresh: () => void;
+}) {
   const [picked, setPicked] = useState("");
   const setup = useAction(refresh);
   const eligible = agents.filter(agent => !agent.earn.retired);
@@ -353,6 +361,6 @@ export function MarketWorkerJobs({ initialTask, agents, refresh, supported }: { 
       <button className="market-button" disabled={setup.busy} onClick={() => void setup.run(() => businessCall("work.setupRequest", {agentId:agent.id}))}>Set up to take work</button>
       <ActionError error={setup.error} detail={setup.detail}/>
     </div>}
-    <AgentJobs initialTask={initialTask} key={agent.id} agent={agent} refresh={refresh} />
+    <AgentJobs initialTask={initialTask} key={agent.id} agent={agent} working={working} refresh={refresh} />
   </section>;
 }

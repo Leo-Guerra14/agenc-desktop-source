@@ -95,6 +95,7 @@ import {
 import {
   backgroundName,
   backgroundUnitState,
+  forgetEarlierFiles,
   plainSettings,
   unlockSocketPath,
   type BackgroundServiceManager,
@@ -195,6 +196,7 @@ const LEGACY_WALLET_SOCKET_DIGEST = "9bc296b9314117c3d9d35359fbe36bd7f6db1eab6d8
  * released one here.
  */
 const RELEASED_WALLET_DIGESTS = [
+  "f47af632e5d6b4e73677577e21f35ba458bcfa6c4839b84ed3e7c01d5353a7fb", // 0.1.35
   "c94358e7503c9ecf1d08ed4eaf61b049495e87d74bfc11878d2d904b9029dce0", // 0.1.34
   "b608bcd894587bc13842fcdab99595ebe755f0e27f881641f5800e0223b365fa", // 0.1.33
   "8e6a4f0cf7f9b82059828dd37f4dcbd0ae642568e4e3161ac90983a50648cfcb", // 0.1.32
@@ -2516,6 +2518,8 @@ export class MarketHost {
     } catch (error) {
       this.#deps.log(`market: could not note which Solana connection the background wallet has (${String(error)})`);
     }
+    const gone = forgetEarlierFiles(spec).length;
+    if (gone > 0) this.#deps.log(`market: removed ${gone} old files of earlier background wallets`);
   }
 
   /** Reach the background wallet's unlock socket, which takes a moment to appear. */

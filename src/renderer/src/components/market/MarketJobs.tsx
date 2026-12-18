@@ -6,7 +6,7 @@ import { JobMargin } from "./JobMargin.js";
 import { JobReceipt } from "./MoneyHistory.js";
 import { workingEmptyWords } from "./workingEmpty.js";
 import { jobStartedAt } from "./jobWords.js";
-import { BuyerEvidence, CollectedDelivery, ExchangeThread } from "./JobExchangePanels.js";
+import { BuyerEvidence, CollectedDelivery, ExchangeThread, hasPrivateDelivery } from "./JobExchangePanels.js";
 import { SellerStars, sellerRowStars } from "./SellerStars.js";
 import { BundledRating, PaidJobControls, ratingCall, shownRating, SupplierTimeline } from "./ConnectedJobPanels.js";
 import { TermsSummary, whenWords } from "./JobTerms.js";
@@ -750,7 +750,7 @@ function JobRow({ job, stale, features, agentName, focused, onFocused, refresh, 
   const ready = decisionReady({ decision, short, terms, currentQuoteId: record?.quote?.id, note, complete,
     shownHash: whole.result?.hash ?? null, unread });
   // A private delivery is read with its own buttons on the job, never from the delivery store.
-  const privateDelivery = features.includes("private-job-inputs") && !!whole.task && !!whole.terms?.admission?.privateInputs;
+  const privateDelivery = hasPrivateDelivery(whole, features);
   // A delivery still read first (not fetched yet, or not reachable just now): looked for again at once.
   const waitsForDelivery = buying && (asking || turningDown) && whole.status === "delivered" && whole.result === null && !unread && !privateDelivery;
   const lookAgain = (): void => { void action.run(() => marketCall("jobs.get", { jobId: job.id })); };
@@ -811,7 +811,7 @@ function JobRow({ job, stale, features, agentName, focused, onFocused, refresh, 
           {features.includes("private-job-inputs") && whole.task && <>
             <ExchangeThread job={whole} features={features} refresh={refresh}/>
             {whole.role === "buying" && whole.status === "delivered" && <BuyerEvidence key={whole.result?.hash} job={whole} refresh={refresh}/>}
-            {whole.role === "buying" && (whole.status === "delivered" || whole.status === "paid") &&
+            {whole.role === "buying" && privateDelivery && (whole.status === "delivered" || whole.status === "paid") &&
               <CollectedDelivery key={"collect-" + (whole.result?.hash ?? whole.status)} job={whole} refresh={refresh}/>}
           </>}
           <JobAcceptance job={whole} />
@@ -1050,7 +1050,7 @@ export function MarketJobs({ selectedTask, data, role, onRole, focusJobId, onFoc
           </button>
         </div>
       </div>
-      {role === "working" && <MarketWorkerJobs initialTask={selectedTask} supported={data.overview.capabilities?.includes("chosen-work") === true} agents={data.overview.agents} refresh={refresh} />}
+      {role === "working" && <MarketWorkerJobs initialTask={selectedTask} supported={data.overview.capabilities?.includes("chosen-work") === true} agents={data.overview.agents} working={data.working} refresh={refresh} />}
       {look ? <div id="jobs-list" role="tabpanel" aria-labelledby={`jobs-${role}`}>{list}</div> : list}
     </section>
   );

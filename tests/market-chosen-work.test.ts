@@ -2,7 +2,9 @@ import { act, createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 import { installMiniDom, MiniEvent } from "./helpers/mini-dom.js";
-import type { AgentView, WorkerQuote } from "../src/vendor/agenc-wallet/types.js";
+import type { AgentView, JobView, WorkerQuote } from "../src/vendor/agenc-wallet/types.js";
+import { keepOpenJobs, resetOpenJobsMemoryForTest, type KeptWorkPage } from "../src/renderer/src/components/market/openJobsMemory.js";
+import { emptyOpenJobsLine } from "../src/renderer/src/components/market/workPages.js";
 import { marketWaitingCount } from "../src/renderer/src/market.js";
 import { MarketApprovalToast } from "../src/renderer/src/components/market/MarketApprovalToast.js";
 import { MarketWorkerJobs, WorkApproval } from "../src/renderer/src/components/market/MarketWorkerJobs.js";
@@ -100,6 +102,45 @@ it("names the open jobs list and options and lets the keyboard change agents or 
     expect(document.querySelector('[role="listbox"]')).toBeNull();
   } finally {
     await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("leaves a job out of the kept list once this person's agent has taken it, until it is given back", async () => {
+  const { window, document } = installMiniDom();
+  window.agenc = { timeline: true, platform: "darwin" };
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(document.body.appendChild(document.createElement("div")) as unknown as Element);
+  const agent = (id: string) => ({ id, name: id, address: `${id}-address`, balance: small, balanceKnown: true,
+    earn: { enabled: true, retired: false, chooseOpenJobs: true } } as unknown as AgentView);
+  const row = (task: string, contest: boolean) => ({ ...quote.job, task, title: `Job ${task}`, contest });
+  const page = { jobs: [row("single", false), row("contest", true), row("other", false)], next: null, held: null };
+  const taken = (task: string, status: string, agentId = "writer") => ({ id: `earn_${agentId}_${task}`, role: "working", agentId, task, status } as JobView);
+  resetOpenJobsMemoryForTest();
+  for (const id of ["writer", "editor"])
+    keepOpenJobs(agent(id), { page: page as unknown as KeptWorkPage, eligibility: "", short: undefined, address: "", balanceRead: null });
+  const shown = async (id: string, working: JobView[]) => {
+    await act(async () => root.render(createElement(MarketWorkerJobs, { key: id, supported: true, agents: [agent(id)], working, refresh() {} })));
+    return document.querySelectorAll("article").map((job) => job.querySelector("strong")!.textContent);
+  };
+  try {
+    expect(await shown("writer", [])).toEqual(["Job single", "Job contest", "Job other"]);
+    // Every state in which the claim is this agent's, from the take to the payment.
+    for (const status of ["starting", "working", "delivered", "changes_requested", "in_review", "paid", "problem"]) {
+      expect(await shown("writer", [taken("single", status), taken("contest", status)]), status).toEqual(["Job other"]);
+    }
+    // Given back, or never taken: it can be open again, and the list as it was read decides.
+    for (const status of ["refunded", "failed", "declined"])
+      expect(await shown("writer", [taken("single", status)]), status).toEqual(["Job single", "Job contest", "Job other"]);
+    // A job for one worker is gone for the person's other agents too. A contest goes on for them.
+    expect(await shown("editor", [taken("single", "working"), taken("contest", "working")])).toEqual(["Job contest", "Job other"]);
+    // With nothing left the list says so instead of showing an empty space.
+    expect(await shown("writer", ["single", "contest", "other"].map((task) => taken(task, "paid")))).toEqual([]);
+    expect(document.querySelectorAll("button").map((button) => button.textContent)).not.toContain("Review claim");
+    expect(document.body.textContent).toContain(emptyOpenJobsLine("", agent("writer")));
+  } finally {
+    await act(async () => root.unmount());
+    resetOpenJobsMemoryForTest();
     vi.unstubAllGlobals();
   }
 });

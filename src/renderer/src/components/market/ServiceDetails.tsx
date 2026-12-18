@@ -183,7 +183,7 @@ export function ProviderFacts({ service, onListing }: { readonly service: Servic
   const facts: [string, string][] = [];
   if (provider.since !== null) facts.push(["On the marketplace since", monthYear(provider.since)]);
   facts.push([
-    "Paid jobs",
+    "Paid jobs, all services",
     provider.jobsDone === 0
       ? "none yet"
       : paid === null

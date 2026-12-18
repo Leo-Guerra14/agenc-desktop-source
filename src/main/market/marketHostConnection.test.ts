@@ -10,7 +10,7 @@
  * this repo (or at AGENC_PROTOCOL_DIR).
  */
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -588,13 +588,19 @@ describe("the background wallet's startup settings", () => {
 
   it.each([null, proxy])("keeps the unlock mark only after the timed-out owner hello succeeds on reconnect (case %#)", async rpc => {
     const test = background(false, true, rpc);
+    // A wallet that ran before this one left its log behind. It goes once the new one is authenticated.
+    const earlier = test.mark().replace(/\.connection$/, "-01234567-89ab-cdef-0123-456789abcdef.log");
+    writeFileSync(earlier, "x");
+    utimesSync(earlier, new Date(0), new Date(0));
     await test.host.ensureStarted();
     expect(test.host.state.status).toBe("error");
     expect(existsSync(test.mark())).toBe(false);
+    expect(existsSync(earlier)).toBe(true);
     await test.host.ensureStarted();
     expect(await waitFor(test.settled)).toBe(true);
     expect(test.opening).toHaveBeenCalledTimes(2);
     expect(readFileSync(test.mark(), "utf8").trim()).toBe(connectionMark(test.secret, rpc, table));
+    expect(existsSync(earlier)).toBe(false);
     expect(test.host.onAgencConnection()).toBe(true);
     expect(test.lines.join("\n")).not.toContain("older Solana settings");
     expect(test.stop).not.toHaveBeenCalled();

@@ -4176,8 +4176,7 @@ html:root .settings-app .settings-group.xp-group > .xp-head {
   }
 }
 
-.setting-control input[type="text"],
-.setting-control select {
+.setting-control input[type="text"] {
   width: 240px;
   min-width: 0;
   background: var(--bg);
@@ -4191,13 +4190,7 @@ html:root .settings-app .settings-group.xp-group > .xp-head {
   transition: border-color 140ms var(--ease), box-shadow 140ms var(--ease);
 }
 
-/* A native choice in a row is one control tall, like the row's dropdowns and buttons. */
-.setting-row > .setting-control > select {
-  height: var(--setting-control-h);
-}
-
-.setting-control input[type="text"]:focus,
-.setting-control select:focus {
+.setting-control input[type="text"]:focus {
   outline: none;
   border-color: var(--text);
   box-shadow: 0 0 0 3px rgba(0, 0, 0, 0.06);
@@ -4289,8 +4282,7 @@ html.theme-glass .setting-row {
   border-color: rgba(15, 20, 40, 0.06);
 }
 
-html.theme-glass .setting-control input[type="text"],
-html.theme-glass .setting-control select {
+html.theme-glass .setting-control input[type="text"] {
   background: rgba(255, 255, 255, 0.72);
   border-color: var(--hairline);
 }
@@ -4621,6 +4613,15 @@ html.theme-dark .select-menu {
 
 .select-option.selected {
   font-weight: 500;
+}
+
+.select-option:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.select-option:disabled:hover {
+  background: transparent;
 }
 
 .select-option-label {

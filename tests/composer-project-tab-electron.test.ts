@@ -169,7 +169,7 @@ describe("the welcome composer's project tab with the chat look", () => {
       const closed = r.closed as Box;
       const open = r.open as Box;
       const menu = r.menu as Box;
-      const where = `${name} ${JSON.stringify({ closed, open, menu })}`;
+      const where = `${name} ${JSON.stringify({ closed, open, menu, closedAgain: r.closedAgain })}`;
       // Right above the tab, left edges in line, one width with the open tab, never narrower than the tab was.
       expect(near(menu.l, open.l) && near(open.l, closed.l), where).toBe(true);
       expect(near(menu.w, open.w), where).toBe(true);
@@ -177,9 +177,10 @@ describe("the welcome composer's project tab with the chat look", () => {
       expect(near(menu.b + 10, open.t, 1), where).toBe(true);
       // Never past the composer's right edge.
       expect(menu.r, where).toBeLessThanOrEqual(r.composer.r + 0.6);
-      // Closed again: the menu is gone and the tab is back to its own width.
+      // Closed again: the menu is gone and the tab is back to its own width. The app keeps that width in whole pixels,
+      // and measures it a pixel small while the composer still comes in, so it can be up to one pixel wider than before.
       expect(r.closedAgain.menu, where).toBeNull();
-      expect(near(r.closedAgain.tab.w, closed.w), where).toBe(true);
+      expect(near(r.closedAgain.tab.w, closed.w, 1), where).toBe(true);
     }
     // A tab wide enough for its rows: the menu opens at exactly the tab's own width, and the tab does not move.
     expect(near(result.wideTab.menu.w, result.wideTab.closed.w), "wide tab").toBe(true);
