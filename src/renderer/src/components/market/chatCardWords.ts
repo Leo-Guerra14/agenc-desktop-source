@@ -10,7 +10,7 @@
 import type { ApprovalView, EarnFundingQuote, Money } from "../../../../vendor/agenc-wallet/types.js";
 import { formatUsd } from "../../../../vendor/agenc-wallet/format.js";
 import { outputAgreementFromSpec } from "../../../../vendor/agenc-wallet/job-exchange.js";
-import { approvalPayerName, type MarketOfferAsk } from "../../../../shared/market.js";
+import { approvalPayerName, usdcSellerFigures, type MarketOfferAsk } from "../../../../shared/market.js";
 import { durationWords, whenWords } from "./plainWords.js";
 import { centsAddingUp, evenedTexts } from "./centsAddUp.js";
 import { approvalSplit, contestRegistration, type SplitLine } from "./approvalSplit.js";
@@ -116,9 +116,12 @@ export function quoteDetailRows(quote: EarnFundingQuote): DetailRow[] {
     ["Stake already held", seller.alreadyStaked],
     ["Stake held until you retire it", seller.lockedStake],
     ["Claim deposits at risk while working", seller.claimDeposits],
+    ["USDC needed for claim deposits", seller.usdcDeposits],
+    ["USDC with the agent", seller.usdcAvailable],
     ["Claim and submission rent, returned", seller.refundableClaimRent],
     ["Registration rent, returned on retirement", seller.registrationRent],
     ["Listing rent, not returned", seller.listingRent],
+    ["Rent held in the agent's USDC account", seller.usdcAccountRent],
     ["Safety check rent, not returned", seller.moderationRent],
     ["First claim record rent", seller.firstClaimRecordRent],
     ["Setup network fees", seller.setupFees],
@@ -159,6 +162,7 @@ export function sellerLines(quote: EarnFundingQuote): ShortLine[] {
   const parts: [string, Money | undefined][] = [
     ["Stake held until you retire it", stake],
     ["Kept as rent and fees", kept],
+    ["USDC account rent", seller.usdcAccountRent],
     ["Reserved for running jobs", reserved],
   ];
   const shown = parts.filter(([, money]) => nonZero(money));
@@ -184,10 +188,11 @@ export function shortOfferCard(ask: MarketOfferAsk): ShortCard {
   const delivery = typeof deliverySecs === "number" && deliverySecs > 0 ? durationWords(deliverySecs) : null;
   const totalMoney = quote?.totalFromMain;
   const totalCents = totalMoney !== undefined ? centsOf(totalMoney) : ask.funding?.fromMainCents ?? null;
-  const total = totalCents === null ? (ask.charged && ask.cost !== null ? `Costs ${centsText(ask.cost)}, not returned` : null)
+  const tokenSetup = quote && usdcSellerFigures(quote);
+  const total = tokenSetup ? `Moves ${tokenSetup.moves} from your main balance` : totalCents === null ? (ask.charged && ask.cost !== null ? `Costs ${centsText(ask.cost)}, not returned` : null)
     : totalCents > 0 ? `Moves ${centsText(totalCents)} from your main balance` : "Moves nothing from your main balance";
   const seller = quote?.sellerFunding;
-  const lines: ShortLine[] = seller && quote ? sellerLines(quote) : quote ? [
+  const lines: ShortLine[] = tokenSetup ? tokenSetup.lines : seller && quote ? sellerLines(quote) : quote ? [
     line("Fees, not returned", sum([quote.listings, quote.checks, quote.transferFee])),
     line("Kept for taking jobs", sum([quote.registration, quote.workingReserve, quote.networkReserve])),
   ].filter(present) : ask.funding ? [
@@ -262,14 +267,14 @@ export function shortApprovalCard(given: ApprovalView): ShortCard {
   const split = approvalSplit(approval);
   if (split !== null) return splitApprovalCard(approval, split, { request, price, delivery, total, payment, ifNeeded, review });
   const lines: ShortLine[] = [
-    line("Comes back when the job ends", returned),
+    line("Returns after cleanup", returned),
     line("Fees, not returned", approval.fees),
     approval.marketFee ? line(`Of the ${request ? "reward" : "price"}, up to ${approval.marketFee.bps / 100}% to the marketplace`, approval.marketFee.amount) : null,
     line(IF_NEEDED_LABEL, ifNeeded),
   ].filter(present);
   // The price and the lines under it add up to the total (real test 4 read 0.10 + 1.19 + 0.45 under $1.73).
   // The fee keeps its own rounding, as Market and the wallet history show it; what comes back takes the cent left over.
-  const shownLines = [...lines.filter((entry) => entry.label === "Fees, not returned"), ...lines.filter((entry) => entry.label === "Comes back when the job ends")];
+  const shownLines = [...lines.filter((entry) => entry.label === "Fees, not returned"), ...lines.filter((entry) => entry.label === "Returns after cleanup")];
   const even = !approval.price.mint && shownLines.length > 0 ? evenedTexts(fromMain ? approval.fromMain : totalMoney,
     [approval.price, ...shownLines.map((entry) => entry.label === "Fees, not returned" ? approval.fees : returned)], centsOf, centsText) : null;
   // Details say the same cents as the lines above them (rt5 A 4: "Fees, not returned $0.44" over "$0.45").
@@ -278,7 +283,7 @@ export function shortApprovalCard(given: ApprovalView): ShortCard {
     return even !== null && at >= 0 ? `${even[at + 1]!} (${exactSol(money)})` : detailMoneyText(money);
   };
   const depositsText = (() => {
-    const back = shownLines.findIndex((entry) => entry.label === "Comes back when the job ends");
+    const back = shownLines.findIndex((entry) => entry.label === "Returns after cleanup");
     const fee = shownLines.findIndex((entry) => entry.label === "Fees, not returned");
     if (even === null || back < 0 || fee < 0) return detailMoneyText(approval.deposits);
     const cents = Math.round(Number(even[back + 1]!.replace(/[^0-9.]/g, "")) * 100) + Math.round(Number(even[fee + 1]!.replace(/[^0-9.]/g, "")) * 100);

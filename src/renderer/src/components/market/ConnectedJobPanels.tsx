@@ -323,7 +323,7 @@ export function PaidJobControls({
       {job.role === "buying" && job.status === "paid" && job.canRate && job.rating === null && (
         // Real tests 8 and 9: a paid hire stays open an hour so it can be rated, and its deposits come back
         // when it closes, which read as missing money right after the payment.
-        <p className="market-muted" data-market-deposits-wait="">The job's deposits come back when it closes: as soon as you rate it, or within an hour.</p>
+        <p className="market-muted" data-market-deposits-wait="">Deposits return after cleanup. Any outstanding credits must be collected first.</p>
       )}
       {job.role === "buying" && job.terms?.contest && (
         <button

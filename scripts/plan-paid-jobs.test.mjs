@@ -317,7 +317,7 @@ test("before packing, an app built with the plan off is refused even when packag
   await withEnv({ AGENC_CODEX_PLAN_PAID_JOBS: undefined, AGENC_ALLOW_NON_MAIN_BUILD: undefined }, async () => {
     await assert.rejects(checkPlanSwitch(off), /the app was built with AGENC_CODEX_PLAN_PAID_JOBS=0/);
     await checkPlanSwitch(on);
-    // Nothing of the app's own to pack: nothing to check, as the edition check does.
+    // With no app to pack, there is no switch to check.
     await checkPlanSwitch(project(t));
     // An app with no record of its switch is not packed.
     await assert.rejects(checkPlanSwitch(project(t, null, true)), /build-switches\.json is missing/);

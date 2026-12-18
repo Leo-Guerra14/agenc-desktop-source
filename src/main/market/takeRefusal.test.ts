@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { MarketCallResult } from "../../shared/market.js";
 import { CODEX_PLAN_PAID_JOBS, CODEX_PLAN_UNAVAILABLE } from "../../shared/paidAgent.js";
 import type { PaidAgentChoice } from "../../shared/paidRoomAgents.js";
@@ -27,6 +27,8 @@ import { roomTakeRefusal, WALLET_ROOM_REFUSED, WALLET_TAKE_UNVERIFIED, withTakeW
 const ROOM_CHECK_DID_NOT_PASS = "The job room did not pass its check, so no paid job was taken. Open Settings > Market and try again, or restart AgenC.";
 const LOGIN = "The selected agent needs its job room login.";
 const GAVE_BACK = "This agent gave this job back, so it cannot take the same job again.";
+
+vi.mock("electron", () => ({ app: {}, net: {}, Notification: class {}, safeStorage: {} }));
 
 /** Market's host with Settings' state as a stand-in: no wallet runs, no login or key is read. */
 function host(options: { choice?: PaidAgentChoice; kept?: { line: string; at: number } | null; paired?: string } = {}) {
@@ -42,6 +44,7 @@ function host(options: { choice?: PaidAgentChoice; kept?: { line: string; at: nu
     earningChoice: { takeJobs: () => true, setTakeJobs: () => {}, environment: () => null, room: () => ({ available: true }) },
     // The room's check keeps its sentence when it refuses; a take asked later than that sees none of it.
     roomCheckFailure: (since?: number) => options.kept && (since === undefined || options.kept.at >= since) ? options.kept.line : null,
+    roomCheck: () => options.kept ? { ok: false, said: options.kept.line } : null,
     ...(options.paired && { pairedExecutor: () => ({ agentId: options.paired!, executor: { argv: ["node", "/x", "peer-job"], mode: "sandboxed", envAllowlist: [], timeoutMs: 1 } }) }),
     onState: () => {},
     onEvent: () => {},
@@ -128,6 +131,20 @@ describe("the words a take the room refused gets", () => {
 });
 
 describe("where the room's words are said", () => {
+  it("explains an empty browse from this check and a service still blocking it from launch", () => {
+    const hostNow = host({ kept: { line: LOGIN, at: 100 } });
+    const list = (message: string, asked: number) => withTakeWords("work.list", { agentId: "seller" },
+      { ok: true, result: { jobs: [], next: null, held: null, roomFailure: message } },
+      (said, code) => hostNow.takeRefusal("seller", said, asked, code));
+    expect(list(WALLET_ROOM_REFUSED, 99)).toMatchObject({ result: { roomFailure: LOGIN } });
+    expect(list(WALLET_ROOM_REFUSED, 101)).not.toMatchObject({ result: { roomFailure: LOGIN } });
+    const blocked = "The service failed its job room check.";
+    expect(list(blocked, 101)).toMatchObject({ result: { roomFailure: LOGIN } });
+    expect(hostNow.takeRefusal("seller", blocked, 101)).toBe(LOGIN);
+    expect(host({ paired: "peer", kept: { line: LOGIN, at: 100 } }).takeRefusal("peer", blocked, 101)).toBeNull();
+    expect(host({ kept: { line: "private details", at: 100 } }).takeRefusal("seller", blocked, 101)).not.toBe("private details");
+  });
+
   const line = (said: string, code?: string) => roomTakeRefusal(said, code) === null ? null : CODEX_PLAN_UNAVAILABLE;
   const refused = (message: string): MarketCallResult => ({ ok: false, error: { code: "NOT_ALLOWED", message, retryable: true } });
 

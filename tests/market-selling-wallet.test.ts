@@ -311,6 +311,15 @@ describe("paid job receipts", () => {
 });
 
 describe("a job a list shortened", () => {
+  it.each(["starting", "waiting", "failed"] as const)("checks an open %s purchase even if the list has every field", async status => {
+    const row = job({ role: "buying", status, task: "posted-task", canRefund: true, previewTruncated: false });
+    const whole = { ...row, canRefund: false };
+    const calls = stubMarket({ "jobs.get": () => ({ job: whole }) });
+    expect(wholeJobOf(row, null, null).state).toBe("reading");
+    await expect(readWholeJob(row)).resolves.toBe(whole);
+    expect(calls).toEqual([["jobs.get", { jobId: row.id }]]);
+  });
+
   it("is read whole when it is opened, and a whole row is left as it is", async () => {
     const whole = job({ request: "A long request ".repeat(400), acceptance: ["One", "Two", "Three"], result: result({ uri: "https://files.example/a-long-link" }) });
     const row = { ...whole, request: "A long request A long…", acceptance: ["One"], result: result({ uri: null, textTruncated: true }), previewTruncated: true };

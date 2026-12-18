@@ -608,7 +608,7 @@ wallets("a change of wallet pin", () => {
     for (const [method, params] of [
       ["work.startManual", {}], ["work.quoteManual", {}], ["work.choose", { manual: true }], ["work.quote", { action: "claim" }],
       ["work.decide", { id: "claim", approve: true }], ["business.resume", {}], ["child.request", {}], ["child.decide", { approve: true }],
-      ["wallet.transferQuote", {}], ["wallet.confirmTransfer", {}], ["wallet.withdraw", {}], ["wallet.quotePost", {}], ["wallet.quoteHire", {}],
+      ["wallet.transferQuote", {}], ["wallet.creditQuote", {}], ["wallet.confirmTransfer", {}], ["wallet.withdraw", {}], ["wallet.quotePost", {}], ["wallet.quoteHire", {}],
       ["agents.setBudget", {}], ["agents.setPolicy", {}], ["agents.fund", {}], ["agents.reclaim", {}], ["agents.retire", {}],
       ["jobs.rate", {}], ["jobs.retireRegistration", {}],
     ] as const) {

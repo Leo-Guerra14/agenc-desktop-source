@@ -1,5 +1,5 @@
 import type { PublicSelection } from "./PublicMarketEntry.js";
-import { followMarketJob } from "../../market.js";
+import { followMarketJob, whenMarketShown } from "../../market.js";
 import { HireWaitingLink, WaitingForYou } from "./WaitingForYou.js";
 import type { JobLink } from "../../../../vendor/agenc-wallet/business.js";
 /**
@@ -92,7 +92,7 @@ function Ready({ selection, data, offline, practice, practiceAvailable, chatAgen
   const selectQuery = search.setQuery;
   useEffect(()=>{if (selection?.kind === "service") selectQuery(selection.id);},[selection,selectQuery]);
   useEffect(() => {
-    if (place === "hire") setWantServices(true);
+    if (place === "hire") return whenMarketShown(() => setWantServices(true));
   }, [place]);
   // A service's line says what buyers paid it, how they rated it and what was turned down. One of the person's own
   // jobs that ends or is rated changes that record, so the rows on screen are read again where they stand.
@@ -106,8 +106,10 @@ function Ready({ selection, data, offline, practice, practiceAvailable, chatAgen
   const hireShown = place === "hire";
   useEffect(() => {
     if (recordsSeen.current === ownRecords || !hireShown) return;
-    recordsSeen.current = ownRecords;
-    refreshShown();
+    return whenMarketShown(() => {
+      recordsSeen.current = ownRecords;
+      refreshShown();
+    });
   }, [ownRecords, refreshShown, hireShown]);
 
   const decide = useCallback(

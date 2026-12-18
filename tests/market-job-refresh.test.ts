@@ -36,22 +36,26 @@ const waiting = (): JobView => ({
   canApprove: false, result: null, autoApproveAt: null,
 });
 
-/** Mount the panel without the shell. Its badge has a separate copy of the lists. */
+/** Mount just the panel so each change can be checked against the list reads. */
 async function show(job: JobView, host: Partial<MarketHostState> = {}, others: JobView[] = []) {
   const { useMarketPanel } = await import("../src/renderer/src/market.js");
   const { MarketJobs } = await import("../src/renderer/src/components/market/MarketJobs.js");
   const { createMockMarket } = await import("../src/renderer/src/devMockMarket.js");
   const mock = createMockMarket();
   let event: ((event: WalletEvent) => void) | undefined;
+  let push: ((state: MarketHostState) => void) | undefined;
   const reads = { buying: 0, working: 0, overview: 0 };
+  const fresh: boolean[] = [];
   const state = { job, delay: 0, workingDelay: 0, fail: false as boolean | JobView["role"], offline: false };
   dom.window.agenc = {
     ...mock,
     marketState: async () => ({ ...await mock.marketState(true), refreshSeconds: { marketPanel: 900, settingsOverview: 800 }, ...host }),
+    onMarketState: (listener: typeof push) => { push = listener; return () => { push = undefined; }; },
     onMarketEvent: (listener: typeof event) => { event = listener; return () => { event = undefined; }; },
     marketCall: async (method: string, params: { role: JobView["role"]; jobId: string }) => {
       if (method === "overview") {
         reads.overview++;
+        fresh.push("fresh" in params && params.fresh === true);
         if (state.offline) return { ok: true, result: { network: "sandbox", agents: [], offline: true } };
       }
       if (method === "jobs.list") {
@@ -80,7 +84,8 @@ async function show(job: JobView, host: Partial<MarketHostState> = {}, others: J
   }
   await act(async () => root.render(createElement(Panel)));
   const emit = (change: WalletEvent = { type: "job", jobId: job.id }) => act(async () => { event?.(change); });
-  return { reads, state, emit };
+  const answer = (job: JobView) => act(async () => { push?.({ ...await mock.marketState(true), panelJob: job }); });
+  return { reads, state, emit, fresh, answer };
 }
 
 it("updates a waiting buyer card on a burst of job events without refreshing balances", async () => {
@@ -204,37 +209,84 @@ it("keeps all cards held on wake until the new full read, then only jobs changed
   expect(held()).toEqual([true, false]);
 });
 
-it("catches up without an event only while the Market window is visible", async () => {
-  const { state, reads, emit } = await show(waiting());
+it("uses the timer only while visible, applies a covered event once and catches up on return", async () => {
+  const { state, reads, emit, fresh } = await show(waiting());
   state.job = deliveredJob();
   await advance(60_000);
   expect(row()).toContain("Delivered");
   expect(reads).toEqual({ buying: 2, working: 2, overview: 1 });
   Object.assign(dom.document, { hidden: true });
-  await emit();
+  state.job = { ...state.job, status: "paid", statusText: "Paid to the provider.", canApprove: false };
+  for (let i = 0; i < 10; i++) await emit();
+  await advance(2_000);
+  expect(row()).toContain("Paid to the provider.");
   await advance(120_000);
-  expect(reads.buying).toBe(2);
+  expect(reads).toEqual({ buying: 3, working: 3, overview: 1 });
+  expect(fresh).toEqual([true]);
   Object.assign(dom.document, { hidden: false });
   await act(async () => { dom.document.dispatchEvent(new MiniEvent("visibilitychange")); });
-  expect(reads.buying).toBe(3);
+  expect(reads.buying).toBe(4);
+  expect(fresh).toEqual([true, true]);
   await emit();
   await act(async () => root.render(null));
   await advance(1_000_000);
-  expect(reads.buying).toBe(3);
+  expect(reads.buying).toBe(4);
 });
 
-it("waits for focus on a hidden mount when background polling is off", async () => {
+it("opens while covered and handles unfocused events with background polling off", async () => {
   let focused = false;
   Object.assign(dom.document, { hidden: true, hasFocus: () => focused });
-  const { reads, emit } = await show(waiting(), { backgroundPolling: false });
+  const { reads, emit, state, fresh } = await show(waiting(), { backgroundPolling: false });
+  expect(row()).toContain("Waiting for the provider");
+  expect(fresh).not.toContain(true);
   Object.assign(dom.document, { hidden: false });
   await act(async () => { dom.document.dispatchEvent(new MiniEvent("visibilitychange")); });
+  state.job = deliveredJob();
   await emit();
+  await advance(2_000);
+  expect(row()).toContain("Delivered");
+  const afterChange = { ...reads };
   await advance(120_000);
-  expect(reads.buying).toBe(0);
+  expect(reads).toEqual(afterChange);
+  expect(fresh).not.toContain(true);
   focused = true;
   await act(async () => { dom.window.dispatchEvent(new MiniEvent("focus")); });
-  expect(reads.buying).toBe(1);
+  expect(fresh.at(-1)).toBe(true);
+});
+
+it("reads immediately even after a short native occlusion without a wallet event", async () => {
+  const { state, reads } = await show(waiting());
+  let visible = false;
+  Object.assign(dom.window.agenc, { windowVisible: () => visible });
+  await act(async () => { dom.document.dispatchEvent(new MiniEvent("visibilitychange")); });
+  state.job = deliveredJob();
+  await advance(1_000);
+  visible = true;
+  await act(async () => {
+    dom.document.dispatchEvent(new MiniEvent("visibilitychange"));
+    dom.window.dispatchEvent(new MiniEvent("focus"));
+  });
+  expect(row()).toContain("Delivered");
+  expect(reads.buying).toBe(2);
+});
+
+it("shows a paid answer under cover and never lets an outstanding delivered list undo it", async () => {
+  const { state, emit, answer, reads } = await show(deliveredJob());
+  state.delay = 8_000;
+  await advance(60_000);
+  Object.assign(dom.document, { hidden: true });
+  await emit();
+  state.job = { ...state.job, status: "paid", statusText: "Paid to the provider.", canApprove: false, updatedAt: Date.now() };
+  await answer(state.job);
+  expect(row()).toContain("Paid to the provider.");
+  await advance(8_000);
+  expect(row()).toContain("Paid to the provider.");
+  expect(reads.buying).toBe(2);
+  expect(held()).toEqual([true]);
+  state.delay = 0;
+  await advance(2_000);
+  expect(held()).toEqual([false]);
+  expect(row()).toContain("Paid to the provider.");
 });
 
 it("keeps an older payable snapshot disabled from the change until the paid row arrives", async () => {
@@ -257,7 +309,7 @@ it("keeps an older payable snapshot disabled from the change until the paid row 
   expect(actions().hasAttribute("disabled")).toBe(false);
 });
 
-it("keeps a skipped reply stale until a visible read replaces it", async () => {
+it("applies a paid reply even when the window was covered during the read", async () => {
   const { state, emit, reads } = await show(deliveredJob());
   const disabled = () => dom.document.querySelector(".market-job-panel")!.hasAttribute("disabled");
   state.delay = 1_000;
@@ -267,7 +319,8 @@ it("keeps a skipped reply stale until a visible read replaces it", async () => {
   Object.assign(dom.document, { hidden: true });
   await advance(60_000);
   expect(reads.buying).toBe(2);
-  expect(disabled()).toBe(true);
+  expect(row()).toContain("Paid to the provider.");
+  expect(disabled()).toBe(false);
   state.delay = 0;
   Object.assign(dom.document, { hidden: false });
   await act(async () => { dom.document.dispatchEvent(new MiniEvent("visibilitychange")); });
@@ -301,11 +354,121 @@ it("keeps the previous receipt and backs off when the list fails", async () => {
   expect(reads).toEqual({ buying: 2, working: 2, overview: 1 });
 });
 
+it("backs off a failed covered read, then accepts the next event without a wake", async () => {
+  const { reads, state, emit } = await show(waiting(), { refreshSeconds: { marketPanel: 20, settingsOverview: 20 } });
+  Object.assign(dom.document, { hidden: true });
+  state.fail = true;
+  await emit();
+  await advance(2_000);
+  expect(reads.buying).toBe(2);
+  state.fail = false;
+  state.job = deliveredJob();
+  await emit();
+  await advance(19_999);
+  expect(reads.buying).toBe(2);
+  await advance(1);
+  expect(row()).toContain("Delivered");
+  expect(held()).toEqual([false]);
+  await advance(120_000);
+  expect(reads).toEqual({ buying: 3, working: 3, overview: 1 });
+});
+
 it.each(["refreshesSlower", "agencLimitReached"])("does no early corrections under %s", async flag => {
   const { reads, emit } = await show(waiting(), { [flag]: true });
   await emit();
   await advance(120_000);
   expect(reads).toEqual({ buying: 1, working: 1, overview: 1 });
+});
+
+it("clears the old wallet immediately on a network switch and ignores its late queue and lists", async () => {
+  const { useMarketPanel } = await import("../src/renderer/src/market.js");
+  const { createMockMarket } = await import("../src/renderer/src/devMockMarket.js");
+  const mock = createMockMarket();
+  const original = await mock.marketState(true);
+  let move!: () => void;
+  let change!: () => Promise<void>;
+  let refresh!: () => void;
+  let late = false;
+  dom.window.agenc = {
+    ...mock,
+    marketSetNetwork: () => new Promise(resolve => {
+      move = () => resolve({ ...original, status: "starting", network: "mainnet" });
+    }),
+    marketCall: async (method: string, params: { role: string }) => {
+      if (late && ["jobs.list", "work.pending"].includes(method)) await new Promise(resolve => setTimeout(resolve, 2_000));
+      if (method === "jobs.list") return { ok: true, result: { jobs: params.role === "buying" ? [deliveredJob()] : [] } };
+      if (method === "work.pending") return { ok: true, result: [{ id: "work_old" }] };
+      return mock.marketCall(method, params);
+    },
+  };
+  function Panel() {
+    const panel = useMarketPanel();
+    change = () => panel.setNetwork("mainnet");
+    refresh = panel.refresh;
+    return panel.data ? [panel.data.overview.network, panel.data.buying.length, panel.data.workAsks?.length].join(" ") : "closed";
+  }
+  await act(async () => root.render(createElement(Panel)));
+  expect(dom.document.body.textContent).toBe("sandbox 1 1");
+  late = true;
+  await act(async () => { refresh(); });
+  await act(async () => { void change(); });
+  expect(dom.document.body.textContent).toBe("closed");
+  await act(async () => { move(); });
+  await advance(2_000);
+  expect(dom.document.body.textContent).toBe("closed");
+});
+
+it("shares the wallet's queues, inbox and job lists between a covered panel and chat during a slow refresh", async () => {
+  const { useMarketPanel, useMarketApprovals } = await import("../src/renderer/src/market.js");
+  const { createMockMarket } = await import("../src/renderer/src/devMockMarket.js");
+  const mock = createMockMarket();
+  const events = new Set<(event: WalletEvent) => void>();
+  let changed = false;
+  let slow = false;
+  const calls: string[] = [];
+  const delivered = deliveredJob();
+  const seller = { ...delivered, role: "working", id: "seller", status: "working" };
+  dom.window.agenc = {
+    ...mock,
+    windowVisible: () => !changed,
+    onMarketEvent: (listener: (event: WalletEvent) => void) => { events.add(listener); return () => events.delete(listener); },
+    marketCall: async (method: string, params: { role: string }) => {
+      calls.push(method);
+      if (method === "overview" && slow) return new Promise(() => {});
+      if (method === "jobs.list") return { ok: true, result: { jobs: changed ? [params.role === "buying" ? delivered : seller] : [] } };
+      if (method === "approvals.page") return { ok: true, result: { entries: changed ? [{ id: "ask" }] : [] } };
+      if (method === "approvals.get") return { ok: true, result: { status: "pending", approval: { id: "ask" } } };
+      if (method === "jobs.inbox") return { ok: true, result: { actions: changed ? [{ id: "reminder" }] : [] } };
+      if (method === "work.setupPending") return { ok: true, result: changed ? [{ agentId: "setup" }] : [] };
+      return mock.marketCall(method, params);
+    },
+  };
+  let refresh!: () => void;
+  function Screens() {
+    const panel = useMarketPanel();
+    const shell = useMarketApprovals(true);
+    refresh = panel.refresh;
+    return [panel.data, shell].map(data => [data?.buying.length, data?.working.length, data?.approvals[0]?.id,
+      data?.inbox?.length, data?.workerSetup?.length].join(" ")).join(" / ");
+  }
+  await act(async () => root.render(createElement(Screens)));
+  expect(calls.filter(method => method === "jobs.list")).toHaveLength(2);
+  slow = true;
+  await act(async () => { refresh(); });
+  changed = true;
+  calls.length = 0;
+  await act(async () => {
+    for (const listener of events) {
+      listener({ type: "approval", approvalId: "ask" });
+      listener({ type: "job", jobId: delivered.id });
+    }
+  });
+  await advance(2_500);
+  expect(dom.document.body.textContent).toBe("1 1 ask 1 1 / 1 1 ask 1 1");
+  expect(calls).not.toContain("overview");
+  expect(calls).not.toContain("activity.list");
+  expect(calls).not.toContain("business.status");
+  expect(calls.filter(method => method === "jobs.list")).toHaveLength(2);
 });
 
 async function inspect(problem?: "manifest" | "hash") {

@@ -2,7 +2,8 @@
  * rt14-c bug 4: a Claude Code chat's hire card came while Home was open and was approved in Market's Waiting for
  * you. The chat then had no card and no "Approved in Market. $1.86 moved." line, only an empty card slot after the
  * answer: a chat learned of its cards only while it was on screen. A card answered in Market keeps its place in the
- * chat, above the turn's answer, with that line.
+ * chat, above the turn's answer, with a line saying it was approved there. Since 0.1.34 that line names no amount:
+ * an answer in Market does not prove a payment, so the card shows the job's checked state once the wallet lists it.
  */
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -60,8 +61,9 @@ describe("a card answered in Market while its chat was not on screen", () => {
     noteMarketAnswer("ap_h1", true);
     keepChatCards(cardsValue({}));
     const html = draw({});
-    const line = html.indexOf("Sea haiku: Approved in Market. $1.86 moved.");
+    const line = html.indexOf("Sea haiku: Approved in Market.");
     expect(line).toBeGreaterThan(-1);
+    expect(html).not.toContain("moved.");
     expect(line).toBeGreaterThan(html.indexOf("Hire the Sea haiku service"));
     expect(line).toBeLessThan(html.indexOf("The hire card is waiting for your yes"));
     expect(html.split("data-chat-market-card=\"ap_h1\"").length).toBe(2);

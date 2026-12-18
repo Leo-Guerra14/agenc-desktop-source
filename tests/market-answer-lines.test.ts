@@ -132,7 +132,7 @@ describe("a hire's and a request's figures are the card's open lines (rt14-b bug
     const ask = await chat(SECOND_POST);
     const answer = await ask("market_post", { request: "One short slogan for a bakery.", reward_usd: 0.1 });
     expect(answer.card_figures!.lines).toEqual(cardOpenLines(SECOND_POST));
-    expect(answer.message).toContain("Its card says: Moves $1.41 from your main balance. Its lines: Reward $0.10; Deposit, returned when the job ends $1.19; Rent kept by the marketplace $0.13; Of the reward, up to 5% to the marketplace less than $0.01.");
+    expect(answer.message).toContain("Its card says: Moves $1.41 from your main balance. Its lines: Reward $0.10; Deposit returned after cleanup $1.19; Rent kept by the marketplace $0.13; Of the reward, up to 5% to the marketplace less than $0.01.");
     expect(answer.message).toContain("Tell the user every one of these lines");
     expect(answer.message).not.toMatch(/network fee/i);
   });

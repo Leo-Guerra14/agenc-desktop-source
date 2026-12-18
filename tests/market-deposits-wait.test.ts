@@ -11,7 +11,7 @@ import { PaidJobControls } from "../src/renderer/src/components/market/Connected
 
 const job = (over: Partial<JobView>) => ({ id: "j1", role: "buying", kind: "hire", status: "paid", canRate: true, rating: null,
   title: "Sea haiku", ...over } as unknown as JobView);
-const LINE = "The job's deposits come back when it closes: as soon as you rate it, or within an hour.";
+const LINE = "Deposits return after cleanup. Any outstanding credits must be collected first.";
 
 it("says when a paid hire's deposits come back while it can still be rated", () => {
   expect(renderToStaticMarkup(createElement(PaidJobControls, { job: job({}), refresh() {} }))).toContain(LINE.replace("'", "&#x27;"));

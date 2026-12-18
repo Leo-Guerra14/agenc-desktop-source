@@ -66,7 +66,7 @@ const EXPECTED: readonly WalletMethod[] = [
   "jobs.quoteContest",
   "jobs.decideContest",
   "wallet.withdraw",
-  "wallet.transferQuote", "wallet.confirmTransfer", "wallet.operationOutcome", "wallet.moneyHistory",
+  "wallet.usdcCredits", "wallet.creditQuote", "wallet.transferQuote", "wallet.confirmTransfer", "wallet.operationOutcome", "wallet.moneyHistory",
   "jobs.ratingQuote", "jobs.publishReview", "jobs.contestStake", "jobs.retireRegistration", "earn.operation",
   "jobs.inbox", "jobs.dismiss", "jobs.unreadableSetting", "work.inspect", "work.correct", "work.quoteManual",
   "business.status", "listings.inquiries", "listings.message", "jobs.stageInputs", "jobs.readDeliveryChunk", "jobs.exchange",
@@ -221,6 +221,20 @@ describe("the Market panel's requests", () => {
       expect(await call(event, "jobs.delivery", { jobId: "job_1", entryId })).toMatchObject({ ok: true, result: { result: { text } } });
     }
     expect(await call(event, "jobs.delivery", { jobId: "job_1", entryId: "invalid" })).toMatchObject({ ok: false });
+  });
+
+  it("passes only a USDC credit lookup and exact credit terms from the owner panel", async () => {
+    const { calls, ask } = panel();
+    const request = { task: "A".repeat(43), recipient: "B".repeat(43), units: "300000" };
+    for (const method of ["wallet.usdcCredits", "wallet.creditQuote"] as const) {
+      expect(AGENT_METHODS).not.toContain(method);
+      expect(await ask(method, { ...request, to: request.task })).toMatchObject({ ok: false });
+    }
+    for (const patch of [{ units: 1 }, { task: "" }, { recipient: "bad" }, { units: "0" }, { units: "18446744073709551616" }])
+      expect(await ask("wallet.creditQuote", { ...request, ...patch })).toMatchObject({ ok: false });
+    expect(await ask("wallet.usdcCredits", {})).toMatchObject({ ok: true });
+    expect(await ask("wallet.creditQuote", request)).toMatchObject({ ok: true });
+    expect(calls).toEqual([["wallet.usdcCredits", {}], ["wallet.creditQuote", request]]);
   });
 
   it("passes only explicit asset and destination pairs to the wallet", async () => {

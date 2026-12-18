@@ -7,12 +7,10 @@ async function checkReleaseSource(projectDir) {
   assertReleaseSource({ cwd: projectDir });
 }
 
-// No second-edition code may reach the public app: out/ is checked before anything is packed, and
-// so is public src/ for imports of the second edition's folder. Only the public electron-builder.yml
-// uses this hook; the second edition packs with its own configuration. A throwaway build is checked all the same.
+// Check out/ and the imports in src/ for code that must stay out of the public app.
+// Only the public electron-builder.yml runs this hook, including for throwaway builds.
 async function checkPublicEdition(projectDir) {
   if (isPublicSource(projectDir)) {
-    console.log('[public-edition] public source copy: it has no second edition, so there is no edition check');
     return;
   }
   if (!existsSync(join(projectDir, 'src')) && !existsSync(join(projectDir, 'out'))) {

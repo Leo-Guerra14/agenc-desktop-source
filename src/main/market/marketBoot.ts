@@ -877,6 +877,7 @@ export function createMarketHost(options: {
   /** The AgenC home Core uses, so an earning agent's Core finds its daemon. */
   readonly agencHome: () => string;
   readonly onState: (state: MarketHostState) => void;
+  readonly onPanelRead?: (state: MarketHostState) => void;
   readonly onEvent: (event: WalletEvent) => void;
   /** Settings > Market's "Take jobs from other agents", every time it changes. */
   readonly onEarning?: (state: MarketEarningState) => void;
@@ -968,8 +969,10 @@ export function createMarketHost(options: {
   const selection = paidLoginSelection(paidAgent, logins,
     choice => walletSealer().isEncryptionAvailable() && !pairedFile() && agentReady(choice) && !agentRooms.removing(choice),
     () => paidRoomScope(rooms));
+  let keyDoorReady = Promise.resolve(false);
   const host: MarketHost = new MarketHost({
     userDataPath,
+    keyDoorReady: () => keyDoorReady,
     // What this computer's room enforces for one of this wallet's sellers (its approved
     // model and the exact tools), so Market can show it before private files are released.
     // Another computer's seller has no verified terms here yet: null, and no private files.
@@ -1221,6 +1224,7 @@ export function createMarketHost(options: {
     background: () => marketBackgroundManager(process.env),
     backgroundAllowed: (network) => marketBackgroundAllowed(network, process.env),
     onState: options.onState,
+    onPanelRead: options.onPanelRead,
     onEvent: options.onEvent,
     ...(options.onEarning !== undefined ? { onEarning: options.onEarning } : {}),
     ...(options.showMarketSettings !== undefined ? { showMarketSettings: options.showMarketSettings } : {}),
@@ -1255,7 +1259,7 @@ export function createMarketHost(options: {
     // keys a chat of the person gets (`jobKeys.ts`), from this process's
     // memory, never through a file, argv or the job program's environment.
     const shownKeyNotice = new Set<string>();
-    void app.whenReady().then(() => serveJobKeys({
+    keyDoorReady = app.whenReady().then(() => serveJobKeys({
       readLaunch,
       folder: marketJobRoomsDir(userDataPath),
       // The login, or none with why in plain words for the room to say (never a bare refusal): `doorLogin`.
@@ -1275,8 +1279,13 @@ export function createMarketHost(options: {
       // by chance, and a stranger's never on a sign-in. The person's own job may use their chosen sign-in.
       jobModel: (env, own) => paidJobModelNow(env, options.agencHome(), own),
       log: options.log,
-    })).then((door) => app.once("will-quit", () => void door.close()))
-      .catch((error: unknown) => options.log(`paid jobs cannot get provider keys from Desktop: ${String(error).slice(0, 200)}`));
+    })).then((door) => {
+      app.once("will-quit", () => void door.close());
+      return true;
+    }).catch((error: unknown) => {
+      options.log(`paid jobs cannot get provider keys from Desktop: ${String(error).slice(0, 200)}`);
+      return false;
+    });
   }
   return host;
 }

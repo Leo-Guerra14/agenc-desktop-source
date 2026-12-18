@@ -8,21 +8,28 @@
  */
 
 import { jobTitle } from "../../../../shared/jobTitle.js";
+import { creditAmount } from "../../../../shared/usdcCredits.js";
+import { USDC_MINT } from "../../../../vendor/agenc-wallet/format.js";
 import type { JobView } from "../../../../vendor/agenc-wallet/types.js";
 import { marketDollars } from "../../market.js";
 
-/** What became of the job; null while the card's own end still says it (not taken yet, or not known). */
-export function buyerLaterWords(job: Pick<JobView, "kind" | "title" | "status" | "price" | "result" | "turnDown" | "requiredFileNotice"> | undefined): string | null {
+/** Only the wallet's verified state can turn a buyer's yes into a posted job. */
+export function buyerLaterWords(job: (Pick<JobView, "kind" | "title" | "status" | "price" | "result" | "turnDown" | "requiredFileNotice"> &
+  { publicationVerified?: boolean; statusText?: string }) | undefined): string | null {
   if (job === undefined) return null;
   if (job.requiredFileNotice) return job.requiredFileNotice;
+  if (job.publicationVerified === false) return job.statusText || "Check Market for the job status.";
   const request = job.kind === "request";
   const start = request ? "Posted." : "Hired.";
   const who = request ? "Whoever took it" : jobTitle(job.title);
-  const amount = marketDollars(job.price);
+  const amount = job.price.mint === USDC_MINT ? creditAmount(job.price) : marketDollars(job.price);
   const thing = request ? "reward" : "price";
   switch (job.status) {
+    case "starting":
+      return job.statusText || "Publication is not confirmed yet. Check Market.";
     case "waiting":
-      return request ? null : `${start} Waiting for ${jobTitle(job.title)} to start.`;
+      if (job.publicationVerified !== true) return "Publication is not confirmed yet. Check Market.";
+      return request ? "Posted. Waiting for someone to take it." : `${start} Waiting for ${jobTitle(job.title)} to start.`;
     case "working":
       return request ? `${start} Someone took it and is working on it.` : `${start} ${jobTitle(job.title)} is working on it.`;
     case "delivered":
@@ -36,12 +43,13 @@ export function buyerLaterWords(job: Pick<JobView, "kind" | "title" | "status" |
     case "paid":
       return `${start} ${request ? "It was taken and delivered" : `${jobTitle(job.title)} delivered it`}, and you paid ${amount ?? `the ${thing}`}.`;
     case "refunded":
+      if (job.price.mint === USDC_MINT) return `Refund recorded for ${amount}. Check USDC credits on Home.`;
       return job.result !== null
         ? `${start} You turned it down, and the ${thing} came back to you.`
-        : `${start} ${request ? "Nobody did it" : `${jobTitle(job.title)} did not do it`}, and the ${thing} came back to you.`;
+        : `Cancelled. The ${thing} was refunded.`;
     case "problem":
     case "failed":
-      return `${start} It ran into a problem. See it in Market.`;
+      return job.statusText || "There was a problem. Check Market.";
     default:
       return null;
   }

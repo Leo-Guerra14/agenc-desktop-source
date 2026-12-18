@@ -71,7 +71,7 @@ describe("the chat post card sets the first time's record in under the rent (w11
     expect(first).toBeGreaterThan(rent);
     expect(rowClass(chat, "First time only: your marketplace record")).toBe("part");
     expect(rowClass(chat, "Rent kept by the marketplace")).toBe("");
-    expect(rowClass(chat, "Deposit, returned when the job ends")).toBe("");
+    expect(rowClass(chat, "Deposit returned after cleanup")).toBe("");
   });
 });
 

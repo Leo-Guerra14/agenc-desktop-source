@@ -192,7 +192,7 @@ const sendToMainWindow = (channel: string, payload: unknown): void => {
 // The wallet announces a quote before its chat is known. A reused quote can
 // also move to another chat without a new wallet event. Refresh the UI only.
 chatCards.onNoted = approvalId => {
-  if (approvalId.startsWith("work_")) sendToMainWindow(MARKET_EVENT_CHANNEL, { type: "approval", approvalId });
+  sendToMainWindow(MARKET_EVENT_CHANNEL, { type: "approval", approvalId });
 };
 // A held job's room result that is ready asks for its Submit card by itself (roomResultReady.ts).
 const roomResults = createRoomResultWatch({
@@ -210,6 +210,7 @@ const marketHost = createMarketHost({
     sendToMainWindow(MARKET_STATE_CHANNEL, state);
     if (state.status==="ready") void notifyMarket?.catchUp();
   },
+  onPanelRead: state => sendToMainWindow(MARKET_STATE_CHANNEL, state),
   onEarning: state => sendToMainWindow(MARKET_EARNING_CHANNEL, state),
   // A chat's setup card runs its steps in Settings > Market, in the rows the person uses by hand.
   showMarketSettings: () => sendToMainWindow("agenc:openSettings", "market"),

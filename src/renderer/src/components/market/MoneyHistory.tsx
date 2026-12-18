@@ -1,12 +1,13 @@
-import { useState } from "react";
-import { usdcUnits } from "../../../../shared/market.js";
+import { useState, type ReactNode } from "react";
+import { receiptAmount, usdcUnits } from "../../../../shared/market.js";
 import { exactAmount } from "../../../../vendor/agenc-wallet/format.js";
 import type { HistoryRow, MoneyMethods } from "../../../../vendor/agenc-wallet/money-operations.js";
-import type { Money } from "../../../../vendor/agenc-wallet/types.js";
+import type { JobView, Money } from "../../../../vendor/agenc-wallet/types.js";
 import { Dollars } from "./DollarsFirst.js";
 
 /** A history row's kind in plain words. */
-const KIND_WORDS: Record<HistoryRow["kind"], string> = {
+const KIND_WORDS: Record<HistoryRow["kind"] | "credit" | "collection", string> = {
+  credit: "USDC credit", collection: "USDC collection",
   deposit: "Deposit", fee: "Network fee", refund: "Refund", rent: "Deposits collected", transfer: "Transfer",
   settlement: "Job paid", "job funding": "Job funded", "job check": "Job check", "job update": "Job update",
   rating: "Rating", "stake return": "Stake returned", "service setup": "Service setup", other: "Other change",
@@ -45,11 +46,72 @@ export function joinTransfers(rows: readonly HistoryRow[]): (HistoryRow | { pair
   return out;
 }
 
-/** A token receipt's SOL balance change already includes the network fee. */
+/** Optional on receipts from older wallet versions. */
+type Leg = { task: string; signature: string; kind: string; amount: Money; recipient: string; deferred: boolean };
+type ReceiptRow = HistoryRow & { usdcMovements?: Leg[]; usdcTransfer?: boolean };
+
+/** Credits and itemized legs describe the same event. Keep unmatched credit
+ * receipts, including a confirmed collection whose logs were unavailable. */
+function Movements({ legs = [], row }: { legs?: Leg[]; row?: ReceiptRow }) {
+  const account = row?.account;
+  const credits = [...(row?.usdcCredits ?? [])];
+  for (const leg of legs) {
+    if (leg.recipient !== account || leg.signature !== row?.signature || (!leg.deferred && leg.kind !== "credit collected")) continue;
+    const units = usdcUnits(leg.amount);
+    const match = credits.findIndex(c => c.task === leg.task && c.kind === (leg.deferred ? "credited" : "collected") &&
+      units !== null && usdcUnits(c.amount) === units);
+    if (match >= 0) credits.splice(match, 1);
+  }
+  return <>{legs.map((leg, index) => <div key={index}>
+    {leg.kind === "credit collected" ? "Collected " : leg.kind.charAt(0).toUpperCase() + leg.kind.slice(1) + " · "}{receiptAmount(leg.amount)}
+    {leg.recipient === account ? " to this account"
+      : leg.kind === "bond award" || leg.kind === "deposit award" ? " to the buyer"
+      : leg.kind === "bond return" || leg.kind === "deposit return" ? " to the worker" : ""}
+    {leg.deferred && " · Held as a credit"}
+    <details className="market-details"><summary>Recipient</summary>
+      <p>{leg.recipient}</p><p>Task {leg.task}</p>
+    </details>
+  </div>)}
+  {credits.map((event, index) => <div key={index}>
+    {event.kind === "credited" ? "Credited" : "Collected"} {receiptAmount(event.amount)}
+    <details className="market-details"><summary>Job</summary>{event.task}</details>
+  </div>)}</>;
+}
+
+/** Split out the exact fee once. Other changes can include several kinds of rent. */
 function SolChange({ row }: { row: HistoryRow }) {
   const fee = row.payerFee === "0" ? null : exactAmount({ lamports: row.payerFee, usdCents: null });
-  if (row.delta === "0" || row.delta === `-${row.payerFee}`) return fee && <> · Fee {fee}</>;
-  return <> · SOL change {exactAmount({ lamports: row.delta, usdCents: null })}{fee && ` (includes ${fee} fee)`}</>;
+  const other = BigInt(row.delta) + BigInt(row.payerFee);
+  if (other === 0n && !fee) return null;
+  return <>
+    {other !== 0n && <span style={{ display: "block" }}> · Rent and other SOL changes {exactAmount({ lamports: String(other), usdCents: null })}</span>}
+    {fee && <span style={{ display: "block" }}> · Fee {fee}</span>}
+  </>;
+}
+
+export function JobReceipt({ job, children }: {
+  job: JobView & { usdcReceipts?: ReceiptRow[]; usdcPayout?: Leg[] };
+  children?: ReactNode;
+}) {
+  const rows: ReceiptRow[] = job.usdcReceipts ?? [];
+  const indexed = rows.some(row => row.usdcMovements?.some(leg => leg.kind === "reward"));
+  const payout = indexed ? undefined : job.usdcPayout;
+  if (!rows.length && !payout?.length) return <>{children}</>;
+  return <section aria-label="USDC receipts" style={{ overflowWrap: "anywhere" }}>
+    <h4>USDC receipts</h4>
+    {rows.map(row => <div key={row.signature}>
+      {row.failed ? "Transaction failed." : row.usdcMovements?.length || row.usdcCredits?.length
+        ? <Movements legs={row.usdcMovements} row={row} />
+        : <>{KIND_WORDS[row.kind]}{row.tokenDelta && <> · Change {receiptAmount(row.tokenDelta)}</>}</>}
+      <SolChange row={row}/>
+      <details className="market-details"><summary>Receipt</summary>
+        <p>Account {row.account}</p><p>{row.signature}</p>
+      </details>
+    </div>)}
+    {!!payout?.length && <><Movements legs={payout} />
+      <details className="market-details"><summary>Receipt</summary><p>{payout[0]!.signature}</p></details></>}
+    {!indexed && !payout?.length && children}
+  </section>;
 }
 
 /** The two sides of a transfer between the person's own balances, as one row. */
@@ -57,40 +119,56 @@ function TransferEntry({ pair: [from, to], amount, onReceipt }: { pair: [History
   const moved = to.tokenDelta ?? amount(to.delta);
   const fee = !to.tokenDelta && from.payerFee !== "0" ? amount(from.payerFee) : null;
   return <li>
-    Transfer between your balances · Moved <Dollars amount={moved}/>
+    Transfer between your balances · Moved {to.tokenDelta ? receiptAmount(moved) : <Dollars amount={moved}/>}
     {to.tokenDelta && <><SolChange row={from}/><SolChange row={to}/></>}
     {fee && <> · Fee <Dollars amount={fee}/></>}
     {from.at !== null && <> · {new Date(from.at).toLocaleString()}</>}
     <details className="market-details"><summary>Details</summary>
-      <p>Moved {exactAmount(moved)}{fee && <>, fee {exactAmount(fee)}</>}</p>
-      <p>From account {from.account}{from.tokenDelta && <SolChange row={from}/>}</p>
-      <p>To account {to.account}{to.tokenDelta && <SolChange row={to}/>}</p>
+      <p>Moved {receiptAmount(moved)}{fee && <>, fee {exactAmount(fee)}</>}</p>
+      <p>From account {from.account}</p>
+      <p>To account {to.account}</p>
       {from.jobId && <p>Job {from.jobId}</p>}
       <button onClick={() => onReceipt(from.signature)}>Receipt {from.signature}</button>
     </details></li>;
 }
 
 /** Keep token amounts out of the SOL exchange-rate conversion. */
-function HistoryEntry({ row, amount, onReceipt }: { row: HistoryRow; amount: Props["amount"]; onReceipt: Props["onReceipt"] }) {
+function HistoryEntry({ row, amount, onReceipt }: { row: ReceiptRow; amount: Props["amount"]; onReceipt: Props["onReceipt"] }) {
+  const details = <>
+    <p>Account {row.account}</p>
+    {row.externalSender && <p>From {row.externalSender}</p>}
+    {row.jobId && <p>Job {row.jobId}</p>}
+    <button onClick={() => onReceipt(row.signature)}>Receipt {row.signature}</button>
+  </>;
+  const collection = (row.kind as keyof typeof KIND_WORDS) === "collection";
+  if (row.failed || collection || row.usdcCredits?.length || row.usdcMovements?.length) return <li>
+    {row.failed ? (row.usdcTransfer || row.tokenDelta ? "Failed. No USDC moved." : "Transaction failed.")
+      : collection && !row.usdcCredits?.length && !row.usdcMovements?.length ? "USDC collection"
+      : <Movements legs={row.usdcMovements} row={row}/>}
+    <SolChange row={row}/>
+    {row.at !== null && <> · {new Date(row.at).toLocaleString()}</>}
+    <details className="market-details"><summary>Details</summary>
+      {!row.failed && row.tokenDelta && !row.usdcCredits?.some(event =>
+        event.kind === "collected" && usdcUnits(event.amount) === usdcUnits(row.tokenDelta)) &&
+        <p>Token balance change {receiptAmount(row.tokenDelta)}</p>}
+      {details}
+    </details>
+  </li>;
   const change = movement(row);
   const out = change.startsWith("-");
   const units = change.replace(/^-/, "");
   const moved = row.tokenDelta ? { ...row.tokenDelta, units, lamports: units } : amount(units);
   const fee = !row.tokenDelta && row.payerFee !== "0" ? amount(row.payerFee) : null;
   return <li>
-    {KIND_WORDS[row.kind] ?? "Other change"} · {out ? "Money out" : "Money in"} <Dollars amount={moved}/>
+    {KIND_WORDS[row.kind] ?? "Other change"} · {out ? "Money out" : "Money in"} {row.tokenDelta ? receiptAmount(moved) : <Dollars amount={moved}/>}
     {row.tokenDelta && <SolChange row={row}/>}
     {fee && <> · Fee <Dollars amount={fee}/></>}
-    {row.failed && <> · Failed, nothing moved</>}
     {row.at !== null && <> · {new Date(row.at).toLocaleString()}</>}
     <details className="market-details"><summary>Details</summary>
       {row.tokenDelta
-        ? <p>Change {exactAmount(row.tokenDelta)}<SolChange row={row}/></p>
+        ? <p>Change {receiptAmount(row.tokenDelta)}</p>
         : <p>{out ? "Out" : "In"} {exactAmount(moved)}{fee && <>, fee {exactAmount(fee)}</>}</p>}
-      <p>Account {row.account}</p>
-      {row.externalSender && <p>From {row.externalSender}</p>}
-      {row.jobId && <p>Job {row.jobId}</p>}
-      <button onClick={() => onReceipt(row.signature)}>Receipt {row.signature}</button>
+      {details}
     </details></li>;
 }
 
@@ -126,7 +204,7 @@ function HistoryPage(first: Props) {
   return <section aria-label="Wallet history"><h3>Wallet history</h3>
     {/* rt13-a bug 4: never a history that disagrees with Home without saying so. */}
     {first.catchingUp && !older && <p role="status">Still catching up. The newest moves of money can take a few seconds to show here.</p>}
-    {gaps.map(g => <div key={g.account}><p>{g.message}</p><details className="market-details"><summary>Details</summary>Account {g.account}</details></div>)}
+    {gaps.map(g => <div key={g.account + g.message}><p>{g.message}</p><details className="market-details"><summary>Details</summary>Account {g.account}</details></div>)}
     <ul>{joinTransfers(rows).map((r) => "pair" in r
       ? <TransferEntry key={r.pair[0].account + r.pair[0].signature} pair={r.pair} amount={first.amount} onReceipt={first.onReceipt}/>
       : <HistoryEntry key={r.account + r.signature} row={r} amount={first.amount} onReceipt={first.onReceipt}/>)}</ul>

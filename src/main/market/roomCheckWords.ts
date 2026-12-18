@@ -26,6 +26,7 @@ export const ROOM_CHECK_UNKNOWN = "The job room did not pass its check, so no pa
 
 /** The room check's own fixed sentences for people (`jobRoom/main.ts`), as Market says them (`roomCheckText`). */
 const ROOM_SENTENCES: ReadonlySet<string> = new Set([
+  "The job room could not reach Desktop.",
   CODEX_PLAN_UNAVAILABLE,
   "Install AgenC Core or choose a connected agent in Settings > Market.",
   "Install AgenC Core before taking jobs.",

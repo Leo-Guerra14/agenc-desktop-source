@@ -8,7 +8,7 @@
  * Words only, from the wallet's own figures in cents: nothing here decides,
  * sends or checks anything, and no SOL is named.
  */
-import { approvalPayerName } from "../../shared/market.js";
+import { approvalPayerName, receiptAmount, usdcSellerFigures } from "../../shared/market.js";
 import type { ApprovalView, EarnFundingQuote, Money } from "../../vendor/agenc-wallet/types.js";
 import { formatUsd, exactAmount } from "../../vendor/agenc-wallet/format.js";
 import type { WalletClient } from "../../vendor/agenc-wallet/socket-client.js";
@@ -65,7 +65,7 @@ export const WHILE_A_CARD_WAITS =
  * ids; an agent's own fee split disagreed with the card's lines.
  */
 export const PERSON_WORDS =
-  "To the user, say \"your main balance\", names and dollars, never \"the user's main balance\"; ids are for your own tool calls, never in your words to the user. Every figure you tell the user is one of the card's own lines or totals from a tool result; never split or add up fees of your own.";
+  'To the user, say "your main balance". Use names and keep the currency on each card. Job ids are for your own tool calls. Every figure you tell the user is one of the card\'s own lines or totals from a tool result. Never split or add up fees of your own.';
 
 
 export function centsOf(money: Money | null | undefined): number | null {
@@ -157,6 +157,7 @@ function sellerFundingLines(quote: EarnFundingQuote): FigureLine[] {
   const parts: [string, Money | undefined][] = [
     ["Stake held until you retire it", seller.lockedStake],
     ["Kept as rent and fees", sum([seller.registrationRent, seller.listingRent, seller.moderationRent, seller.firstClaimRecordRent, seller.setupFees, quote.transferFee])],
+    ["USDC account rent", seller.usdcAccountRent],
     ["Reserved for running jobs", sum([seller.claimDeposits, seller.refundableClaimRent, seller.feeReserve, quote.networkReserve])],
   ];
   const shown = parts.filter((part): part is [string, Money] => nonZero(part[1]));
@@ -195,6 +196,16 @@ export function setupFigures(quote: EarnFundingQuote): CardFigures | null {
  * `shortOfferCard`): the price per hire, then the funding's open lines.
  */
 export function offerFigures(quote: EarnFundingQuote): CardFigures | null {
+  const tokenSetup = usdcSellerFigures(quote);
+  if (tokenSetup) {
+    const { moves, accountRent } = tokenSetup;
+    const price = quote.sellerFunding?.price ?? quote.offerPrice;
+    const lines = [...(price ? [{ label: "Price per hire", amount: price.mint || price.usdCents == null ? receiptAmount(price) : formatUsd(price.usdCents) }] : []),
+      ...tokenSetup.lines];
+    const words = [`Moves ${moves} from your main balance`, ...lines.map(line => `${line.label} ${line.amount}`),
+      ...(accountRent ? [`${accountRent.label} ${accountRent.amount}`] : [])].join(". ") + ".";
+    return { moves, from: "your main balance", lines, words };
+  }
   const figures = setupFigures(quote);
   if (figures === null) return null;
   const price = lineOf("Price per hire", quote.sellerFunding?.price ?? quote.offerPrice ?? undefined);
@@ -242,11 +253,11 @@ export function approvalFigures(given: ApprovalView, main?: boolean): CardFigure
   if (approval.price.mint) {
     const from = approvalPayerName(given, main);
     if (from === null || !totalMoney || totalMoney.mint != null) return null;
-    const price = exactAmount(approval.price);
+    const price = receiptAmount(approval.price);
     const moves = price + " + " + exactAmount(totalMoney);
     const lines = [{label:priceLabel,amount:price},
       {label:"SOL costs and deposits",amount:exactAmount(totalMoney)},
-      ...(approval.marketFee ? [{label:"Marketplace share of the price",amount:exactAmount(approval.marketFee.amount)}] : [])];
+      ...(approval.marketFee ? [{label:"Marketplace share of the price",amount:receiptAmount(approval.marketFee.amount)}] : [])];
     return { moves, from, lines, words: cardWords(`Moves ${moves} from ${from}`, lines) };
   }
   const fromMain = nonZero(approval.fromMain);
@@ -267,7 +278,7 @@ export function approvalFigures(given: ApprovalView, main?: boolean): CardFigure
     // (QA 0.1.21: "Moves $3.98" over lines that came to $2.50).
     const registration = contestRegistrationLines(approval).map(([label, money]) => lineOf(label, money)).filter(present);
     lines = [
-      lineOf("Deposit, returned when the job ends", deposit),
+      lineOf("Deposit returned after cleanup", deposit),
       lineOf("Rent kept by the marketplace", approval.retainedRent),
       first ? { ...first, part: true as const } : null,
       ...registration,
@@ -284,7 +295,7 @@ export function approvalFigures(given: ApprovalView, main?: boolean): CardFigure
   } else {
     // An older wallet's quote, as the card shows it: the fee keeps its own rounding, what comes back takes the cent left over.
     const returned = approval.refundableDeposit ?? minus(approval.deposits, approval.fees);
-    const back = lineOf("Comes back when the job ends", returned);
+    const back = lineOf("Returns after cleanup", returned);
     const fees = lineOf("Fees, not returned", approval.fees);
     lines = [back, fees, share, lineOf(IF_NEEDED_LABEL, ifNeeded)].filter(present);
     const evened: [FigureLine, Money][] = [...(fees ? [[fees, approval.fees] as [FigureLine, Money]] : []), ...(back ? [[back, returned] as [FigureLine, Money]] : [])];

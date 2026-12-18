@@ -95,6 +95,10 @@ describe("a Core chat's Desktop instructions", () => {
     const listed = new Map((await client.listTools()).tools.map(tool => [tool.name, tool.description]));
     for (const spec of MARKET_TOOLS) {
       if (spec.name === "market_find" || spec.name === "market_status") expect(listed.get(spec.name)).toContain("market_open_tasks for public open tasks");
+      else if (spec.name === "market_hire") {
+        expect(listed.get(spec.name)).toContain(inChatCardWords(spec.description));
+        expect(listed.get(spec.name)).toContain("price_mint, price_units and price_decimals");
+      }
       // Desktop names the approval list in Market.
       else expect(listed.get(spec.name)).toBe(inChatCardWords(spec.description));
     }

@@ -82,6 +82,34 @@ describe("the pace of a repeated read", () => {
 });
 
 describe("Market's wallet requests a minute (0.1.20 D4)", () => {
+  it("coalesces a covered job stream across chat and Market without starting background polls", async () => {
+    const job = deliveredJob();
+    const market = await mountCountedMarket("answers", { job });
+    try {
+      await market.setVisible(false);
+      market.reset();
+      job.status = "paid";
+      job.statusText = "Paid to the provider.";
+      job.canApprove = false;
+      for (let i = 0; i < 60; i++) {
+        await market.emit({ type: "job", jobId: job.id });
+        await market.advance(1_000);
+        if (i === 2) expect(market.text()).toContain("Paid to the provider.");
+      }
+      await market.advance(30_000);
+      const calls = market.calls();
+      expect(calls["jobs.list"]).toBeLessThanOrEqual(8); // One pair per 20 s plus one trailing pair.
+      expect(calls["jobs.list"]).toBeGreaterThanOrEqual(2);
+      for (const method of ["overview", "activity.list", "jobs.get", "jobs.reviewRecord", "work.list", "business.status"]) {
+        expect(calls[method] ?? 0, method).toBe(0);
+      }
+      expect(market.maxInFlight()).toBe(1);
+      market.reset();
+      await market.advance(5 * MINUTE);
+      expect(market.total()).toBe(0);
+    } finally { await market.unmount(); }
+  });
+
   it("uses only one round of three retries for unread terms and still allows Try again", async () => {
     const market = await mountCountedMarket("slow");
     await market.go("jobs");

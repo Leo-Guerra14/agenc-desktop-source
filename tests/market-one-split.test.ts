@@ -39,12 +39,12 @@ describe("one split of the same money on the chat card and Market's card", () =>
     const card = shortApprovalCard(view);
     const line = (label: string) => card.lines.find((entry) => entry.label === label)?.amount;
     expect(card.total).toBe("Moves $1.86 from your main balance");
-    expect(line("Deposit, returned when the job ends")).toBe("$1.40");
+    expect(line("Deposit returned after cleanup")).toBe("$1.40");
     expect(line("Rent kept by the marketplace")).toBe("$0.26");
-    expect(card.lines.map((entry) => entry.label)).not.toContain("Comes back when the job ends");
+    expect(card.lines.map((entry) => entry.label)).not.toContain("Returns after cleanup");
     expect(card.lines.map((entry) => entry.label)).not.toContain("Fees, not returned");
     const market = marketText(view);
-    expect(market).toContain("Deposit, returned when the job ends | $1.40");
+    expect(market).toContain("Deposit returned after cleanup | $1.40");
     expect(market).toContain("Rent kept by the marketplace | $0.26");
     expect(market).toContain("Together | $1.86");
   });

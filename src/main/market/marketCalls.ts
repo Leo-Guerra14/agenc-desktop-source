@@ -29,6 +29,7 @@
  * out.
  */
 
+import { storedUsdc } from "./sellerToolTerms.js";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
@@ -125,9 +126,10 @@ const SPEND_STATES: ReadonlySet<string> = new Set<CallState>(["sending", "unknow
 
 const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
 
-/** A price as a service change keeps it: dollars in cents, or SOL in lamports. */
+/** A service price in dollars, SOL lamports or USDC base units. */
 function isPrice(value: unknown): boolean {
   if (!isObject(value)) return false;
+  if ("mint" in value || "units" in value || "decimals" in value) return storedUsdc(value);
   return (typeof value.usdCents === "number" && Number.isFinite(value.usdCents) && value.lamports === undefined) ||
     (typeof value.lamports === "string" && /^[0-9]+$/.test(value.lamports) && value.usdCents === undefined);
 }

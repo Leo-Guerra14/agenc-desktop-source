@@ -90,6 +90,7 @@ function start(options: {
   const userDataPath = options.userDataPath ?? mkdtempSync(join(tmpdir(), "agenc-market-host-"));
   const states: MarketHostState[] = [];
   const events: WalletEvent[] = [];
+  const panels: MarketHostState[] = [];
   const created = new MarketHost({
     userDataPath,
     resolveService: () => (options.entry === undefined ? { file: checkout, kind: "checkout" } : options.entry),
@@ -108,11 +109,12 @@ function start(options: {
     ...(options.background !== undefined ? { background: () => options.background! } : {}),
     ...(options.backgroundAllowed !== undefined ? { backgroundAllowed: options.backgroundAllowed } : {}),
     onState: (state) => states.push(state),
+    onPanelRead: state => panels.push(state),
     onEvent: (event) => events.push(event),
     log: options.log ?? (() => {}),
   });
   host = created;
-  return { host: created, userDataPath, states, events };
+  return { host: created, userDataPath, states, events, panels };
 }
 
 /**
@@ -173,6 +175,44 @@ async function switchTakeJobs(userDataPath: string, on: boolean): Promise<void> 
 }
 
 describe("wallet host", () => {
+  it("publishes existing Earns and job answers and drops an older watch overview", async () => {
+    const userDataPath = mkdtempSync(join(tmpdir(), "panel-snapshot-"));
+    const file = join(userDataPath, "stand-in.mjs");
+    writeFileSync(file, `
+      import { writeSync, createReadStream } from "node:fs";
+      writeSync(1, JSON.stringify({ ready: true }) + "\\n");
+      createReadStream(null, { fd: 0 }).resume();
+    `);
+    const agent = { id: "agent", scope: null, earn: { enabled: true } };
+    const overview = { network: "sandbox", capabilities: WALLET_CAPABILITIES, agents: [agent] };
+    const job = { role: "buying", id: "job", status: "paid" };
+    let release!: () => void;
+    const call = vi.fn(async (method: string, params: { workWatch?: boolean }) => {
+      if (method === "overview" && params.workWatch) await new Promise<void>(resolve => { release = resolve; });
+      if (method === "overview") return params.workWatch ? overview : { ...overview, agents: [] };
+      if (method === "agents.create") return agent;
+      if (method === "earn.set") return { ...agent, earn: { enabled: false } };
+      if (method === "jobs.approve") return { job };
+      throw Error(method);
+    });
+    vi.spyOn(socketClient, "connectWallet").mockResolvedValue({ role: "owner", agentId: null, close() {}, call } as unknown as socketClient.WalletClient);
+    const { host: market, panels } = start({ userDataPath, entry: { file, kind: "checkout" } });
+    await market.setNetwork("sandbox");
+    expect(market.state.panelOverview?.agents[0]?.earn.enabled).toBe(true);
+    const before = panels.length;
+    const old = market.call("overview", { workWatch: true });
+    await vi.waitFor(() => expect(release).toBeDefined());
+    await market.call("earn.set", { agentId: "agent", enabled: false });
+    release();
+    await old;
+    expect(market.state.panelOverview?.agents[0]?.earn.enabled).toBe(false);
+    expect(panels).toHaveLength(before + 1);
+    await market.call("jobs.approve", { jobId: "job" });
+    expect(panels.at(-1)?.panelJob).toEqual(job);
+    expect(market.state.panelJob).toBeUndefined();
+    expect(call.mock.calls.filter(([method]) => method === "jobs.approve")).toHaveLength(1);
+  });
+
   it.each(["between checks", "after an unconfirmed send"])("restores a failed panel Submit %s before the claim ends", async when => {
     const userDataPath = mkdtempSync(join(tmpdir(), "panel-submit-"));
     const file = join(userDataPath, "stand-in.mjs");
@@ -211,6 +251,7 @@ describe("wallet host", () => {
     } });
     await market.setNetwork("sandbox");
     expect(market.state.status, lines.join("\n") || market.state.message || "").toBe("ready");
+    expect(market.state.panelOverview).toMatchObject({ network: "sandbox", agents: [{ id: agentId }] });
     vi.useFakeTimers();
     const watch = createRoomResultWatch({
       call: (method, params) => market.call(method as Parameters<MarketHost["call"]>[0], params),

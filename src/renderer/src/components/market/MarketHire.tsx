@@ -19,7 +19,7 @@ import type {ChildHirePolicy} from "../../../../vendor/agenc-wallet/child-hire.j
  * text and never as anything else.
  */
 
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { PurchaseRecovery } from "./PurchaseRecovery.js";
 import { usePurchaseJournal } from "./purchaseJournal.js";
 import { usePanelQuote } from "./panelQuote.js";
@@ -42,8 +42,9 @@ export { categoryLabel } from "./ServiceDetails.js";
 export { SERVICES_PAGE } from "./discoveryPages.js";
 export { useServices, type ServiceSearch } from "./useServices.js";
 
-export function HireForm({ confirm, service, maxPriceCents, listingAgreement, onListing, onProvider, payers, chatAgentId, onHired, onCancel, refresh }: {
+export function HireForm({ confirm, service, inquiries, maxPriceCents, listingAgreement, onListing, onProvider, payers, chatAgentId, onHired, onCancel, refresh }: {
   readonly service: ServiceView;
+  readonly inquiries?: ReactNode;
   readonly listingAgreement?: ListingAgreement;
   readonly maxPriceCents?: number;
   readonly onListing: (id: string) => void;
@@ -92,7 +93,7 @@ export function HireForm({ confirm, service, maxPriceCents, listingAgreement, on
   if (payers.length === 0) {
     return (
       <div className="market-hire-form">
-        <ServiceDetails service={service} />
+        <ServiceDetails service={service} inquiries={inquiries} />
         <ServiceIdentity service={service} onProvider={onProvider} />
         <ProviderFacts service={service} onListing={onListing} />
         <p className="market-muted">This is your own agent's service, and an agent cannot hire itself. Add another agent on Home to try it.</p>
@@ -106,7 +107,7 @@ export function HireForm({ confirm, service, maxPriceCents, listingAgreement, on
   const asksFor = displayed.inputs.join(", ");
   return (
     <div className="market-hire-form">
-      <ServiceDetails service={displayed} />
+      <ServiceDetails service={displayed} inquiries={inquiries} />
       {service.price.mint && <p>Keep a little SOL for fees and rent when you hire with USDC.</p>}
       <ServiceIdentity service={displayed} onProvider={onProvider} />
       <ProviderFacts service={displayed} onListing={onListing} />

@@ -4,6 +4,8 @@ import { SellerRoomNote, sellerStuck } from "./SellerRoomNote.js";
 import { AccountHistory, ContestRegistrations, TransferDecision } from "./ConnectedJobPanels.js";
 import { ServiceNeedsMoney } from "./ServiceNeedsMoney.js";
 import { PendingTransfers } from "./TransferQuote.js";
+import { UsdcCredits } from "./UsdcCredits.js";
+import { creditAmount } from "../../../../shared/usdcCredits.js";
 import { sendingWords } from "./takeWords.js";
 /**
  * Market, Home: the person's balance, a backup of it, their agents, and what
@@ -23,10 +25,10 @@ import type {
   WalletOverview,
 } from "../../../../vendor/agenc-wallet/types.js";
 import type { MarketBackupInfo, MarketEarningState, MarketJobDoors, MarketJobDoorsState, MarketJobWorker, MarketJobWorkerState, MarketPlaceUse } from "../../../../shared/market.js";
-import { isOutsideAgentScope, usdcUnits, validListingPeriod } from "../../../../shared/market.js";
+import { isOutsideAgentScope, receiptAmount, usdcUnits, validListingPeriod } from "../../../../shared/market.js";
 import { UNREAD_BALANCE, balanceUnread, dayText, dollarsText, marketBalanceTotal, marketCall, marketDollars, marketMessage, openTakeJobsSettings, parseDollars, serviceWords, timeAgo, type MarketData } from "../../market.js";
 import { CurrencyChoice, UsdcInput } from "./CurrencyChoice.js";
-import { exactAmount, formatUsd, parseUsdc, USDC_MINT } from "../../../../vendor/agenc-wallet/format.js";
+import { exactAmount, formatUsd, parseUsdc, trimTrailingZeros, USDC_MINT } from "../../../../vendor/agenc-wallet/format.js";
 import { ActionError, CopyButton, DollarInput, MarketSelect, Sheet, isZero, plainDollars, useAction } from "./parts.js";
 import { useOfferEditQuote } from "./offerEditQuote.js";
 import { QrCode } from "./QrCode.js";
@@ -50,6 +52,10 @@ function showsUsdc(overview: WalletOverview, account: Pick<AgentView, "usdcBalan
   return overview.usdcEnabled || account.usdcBalance != null;
 }
 
+function frozen(account: { usdcBalance?: Money | null; usdcFrozen?: boolean }): boolean {
+  return account.usdcFrozen === true;
+}
+
 /** Count each reading once for both the dollar total and its exact USDC line. */
 function usdcTotal(rows: readonly (Money | null | undefined)[]): { usdcBalance?: Money; usdcText?: string } {
   // An older wallet omits the field entirely. A null balance was not read.
@@ -65,7 +71,7 @@ function usdcTotal(rows: readonly (Money | null | undefined)[]): { usdcBalance?:
   if (sum === 0n && !unread) return {};
   const units = String(sum);
   const usdcBalance = { mint: USDC_MINT, decimals: 6, units, lamports: units, usdCents: null };
-  const known = exactAmount(usdcBalance);
+  const known = receiptAmount(usdcBalance);
   return { usdcBalance, usdcText: unread ? `${known} · ${unread} not read` : known };
 }
 
@@ -74,7 +80,7 @@ function shortAddress(address: string): string {
 }
 
 function BalanceAmount({ amount }: { readonly amount: Money }) {
-  const text = exactAmount(amount);
+  const text = receiptAmount(amount);
   const [value, unit] = text.split(" ");
   return (
     <span data-market-exact-amount="">
@@ -96,6 +102,13 @@ export function transferAmount(usdc: boolean, text: string) {
 type Withdrawal = { kind: "withdraw"; to: string } &
   (NonNullable<ReturnType<typeof transferAmount>> | { asset: "SOL"; amount: "all" });
 
+/** Leave room for typing in the input. The review still shows all six places. */
+function editableUsdc(amount: Money): string {
+  const [whole, fraction] = receiptAmount(amount).split(" ")[0]!.split(".");
+  const digits = trimTrailingZeros(fraction ?? "");
+  return digits ? `${whole}.${digits}` : whole!;
+}
+
 /** Read once on "all". A previous balance must never become the amount of a new quote. */
 export async function freshUsdcAmount(
   network: WalletOverview["network"], address: string, agentId?: string, applyOverview?: MarketData["applyOverview"],
@@ -107,8 +120,9 @@ export async function freshUsdcAmount(
   const units = usdcUnits(source.usdcBalance);
   if (units === null || units < 0n) throw new Error(UNREAD_USDC);
   applyOverview?.(overview);
+  if (frozen(source)) throw new Error("This USDC account is frozen.");
   if (units === 0n) throw new Error("No USDC to transfer.");
-  const text = exactAmount(source.usdcBalance).split(" ")[0]!;
+  const text = editableUsdc(source.usdcBalance);
   const token = parseUsdc(text);
   if (!token) throw new Error(UNREAD_USDC);
   return { text, units: token.units };
@@ -180,6 +194,7 @@ function BalanceCard({ data, practice, fee, onWantFee, refresh }: {
   // Offline, a balance that was never read reads "Unavailable", not 0; one that was read is its dollars, 0 included.
   const unread = balanceUnread(overview.main.balanceKnown);
   const showUsdc = showsUsdc(overview);
+  const acceptsUsdc = showUsdc || overview.capabilities?.includes("usdc-transfers");
   const balance = marketBalanceTotal(overview.main);
   const solBalance = !unread && confirming?.amount === "all" ? marketDollars(overview.main.balance) : null;
   // The full-size line fits through $9,999,999.99. Keep the cents on longer figures, too.
@@ -195,10 +210,11 @@ function BalanceCard({ data, practice, fee, onWantFee, refresh }: {
           {!unread && <BalanceAmount amount={overview.main.balance} />}
           {!unread && showUsdc && " "}
           {overview.main.usdcBalance
-            ? <BalanceAmount amount={overview.main.usdcBalance} />
+            ? <><BalanceAmount amount={overview.main.usdcBalance} />{frozen(overview.main) && " frozen"}</>
             : showUsdc && <span className="market-currency-unavailable">{UNREAD_USDC}</span>}
         </small>
       )}
+      {!unread && frozen(overview.main) && <small>Available {exactAmount(overview.main.balance)}</small>}
     </div>
   );
   const feeText = marketDollars(fee);
@@ -295,7 +311,7 @@ function BalanceCard({ data, practice, fee, onWantFee, refresh }: {
               <QrCode text={address} label="Your balance's address as a code to scan" />
               <div className="market-add-steps">
                 <ol>
-                  <li>In your exchange or wallet app, choose Send or Withdraw, and pick {overview.usdcEnabled ? "SOL or USDC" : "SOL"}.</li>
+                  <li>In your exchange or wallet app, choose Send or Withdraw, and pick {acceptsUsdc && !frozen(overview.main) ? "SOL or USDC" : "SOL"}.</li>
                   <li>Scan this code with your phone, or copy the address below.</li>
                   <li>The money shows up here about a minute after it arrives.</li>
                 </ol>
@@ -308,7 +324,10 @@ function BalanceCard({ data, practice, fee, onWantFee, refresh }: {
                     ? `Job costs start at about ${feeText} on top of the price. Market shows the full quote before you pay.`
                     : "A few dollars is plenty to start."}
                 </p>
-                <p className="market-muted">{overview.usdcEnabled ? "Use the Solana network for SOL and USDC. Keep a little SOL for fees and rent." : "Only send SOL on the Solana network. Anything else sent here is lost."}</p>
+                <p className="market-muted">Use the Solana network. Keep a little SOL for fees and rent.</p>
+                {frozen(overview.main) && <p>The USDC account is frozen. It cannot receive USDC.</p>}
+                {acceptsUsdc && !overview.main.usdcBalance && <p>The USDC balance is unavailable. Check again before sending USDC.</p>}
+                {acceptsUsdc && !overview.usdcEnabled && <p>USDC jobs are unavailable.</p>}
               </div>
             </div>
           )}
@@ -344,7 +363,7 @@ function BalanceCard({ data, practice, fee, onWantFee, refresh }: {
             <>
               <p>
                 Send <strong>{confirming.asset === "USDC"
-                  ? exactAmount({ ...confirming.amount, mint: USDC_MINT, decimals: 6, lamports: confirming.amount.units, usdCents: null })
+                  ? receiptAmount({ ...confirming.amount, mint: USDC_MINT, decimals: 6, lamports: confirming.amount.units, usdCents: null })
                   : confirming.amount === "all" ? <>all SOL{solBalance !== null && ` (${solBalance})`}</>
                   : formatUsd(confirming.amount.usdCents)}</strong> to this address?
               </p>
@@ -929,7 +948,7 @@ function OfferSetting({ agentId, offer, wordsCost, fundingTotal, disabled, run, 
   const [summary, setSummary] = useState(offer.summary);
   const [editedPrice, setPrice] = useState<string | null>(null);
   const usdc = !!offer.price.mint;
-  const originalPrice = usdc ? exactAmount(offer.price).split(" ")[0]! : offer.price.usdCents === null ? "" : dollarsText(offer.price.usdCents);
+  const originalPrice = usdc ? editableUsdc(offer.price) : offer.price.usdCents === null ? "" : dollarsText(offer.price.usdCents);
   const price = editedPrice ?? originalPrice;
   const editor = useSellerTerms(offer);
   const priceCents = usdc ? null : parseDollars(price);
@@ -961,7 +980,7 @@ function OfferSetting({ agentId, offer, wordsCost, fundingTotal, disabled, run, 
           value={summary} disabled={disabled} onChange={(event) => setSummary(event.target.value)} />
         {usdc ? <UsdcInput price label={`Price of ${offer.name} in USDC`} value={price} onChange={setPrice} disabled={disabled} />
           : <DollarInput label={`Price of ${offer.name}`} value={price} onChange={setPrice} disabled={disabled || !!editor.native} />}
-        <SupplierSettings editor={editor} seller={agentId} disabled={disabled}/>
+        <SupplierSettings usdc={usdc} editor={editor} seller={agentId} disabled={disabled}/>
         <SellerTermsEditor usdc={usdc} {...roomRehearsal(agentId)} editor={editor} listed={offer.listed} disabled={disabled} offer={offer} />
         {offer.wanted ? (
           <>
@@ -1005,7 +1024,7 @@ function NewOfferSetting({ usdcEnabled, agentId, first, earning, offerCost, disa
   const [summary, setSummary] = useState("");
   const [price, setPrice] = useState(dollarsText(50));
   const [usdc,setUsdc] = useState(false);
-  const editor = useSellerTerms();
+  const editor = useSellerTerms(undefined, usdc);
   const priceCents = usdc ? null : parseDollars(price);
   const amount = usdc ? parseUsdc(price) : editor.native ? { lamports: editor.native } : priceCents ? { usdCents: priceCents } : null;
   const offer = (): void => {
@@ -1036,7 +1055,7 @@ function NewOfferSetting({ usdcEnabled, agentId, first, earning, offerCost, disa
           onChange={next => {setUsdc(next); setPrice(""); editor.setSol("");}} />
         {usdc ? <UsdcInput price label="Price of the service in USDC" value={price} onChange={setPrice} disabled={disabled} />
           : <DollarInput label="Price of the service" value={price} onChange={setPrice} disabled={disabled || !!editor.native} />}
-        <SupplierSettings editor={editor} seller={agentId} disabled={disabled}/>
+        <SupplierSettings usdc={usdc} editor={editor} seller={agentId} disabled={disabled}/>
         <SellerTermsEditor usdc={usdc} {...roomRehearsal(agentId)} editor={editor} listed={false} disabled={disabled} />
         <button type="button" className="market-button market-button-primary"
           disabled={disabled || name.trim().length === 0 || summary.trim().length === 0 || !amount || !!editor.problem} onClick={offer}>
@@ -1187,15 +1206,15 @@ function AgentRow({ data, agent, usedInChats, projects, earning, earningState, k
   const showUsdc = showsUsdc(data.overview, agent);
   const units = usdcUnits(agent.usdcBalance);
   const usdcKnown = units !== null && units >= 0n;
-  const balance = unread || (showUsdc && !usdcKnown) ? null : marketBalanceTotal(agent);
+  const balance = unread || (showUsdc && !usdcKnown) ? null : marketBalanceTotal(frozen(agent) ? { balance: agent.balance } : agent);
   const spent = marketDollars(agent.spent);
   const earned = marketDollars(agent.earned);
   const amounts = [
     unread ? (showUsdc ? UNREAD_BALANCE : "balance unavailable") : balance ? `${balance} to spend` : exactAmount(agent.balance),
-    showUsdc && (agent.usdcBalance && usdcKnown ? exactAmount(agent.usdcBalance) : UNREAD_USDC),
-    agent.usdcHeld && !isZero(agent.usdcHeld) && `held ${exactAmount(agent.usdcHeld)}`,
-    agent.usdcSpent && !isZero(agent.usdcSpent) && `spent ${exactAmount(agent.usdcSpent)}`,
-    agent.usdcEarned && !isZero(agent.usdcEarned) && `earned ${exactAmount(agent.usdcEarned)}`,
+    showUsdc && (agent.usdcBalance && usdcKnown ? receiptAmount(agent.usdcBalance) + (frozen(agent) ? " frozen" : "") : UNREAD_USDC),
+    agent.usdcHeld && !isZero(agent.usdcHeld) && `held ${receiptAmount(agent.usdcHeld)} for jobs requested by this agent`,
+    agent.usdcSpent && !isZero(agent.usdcSpent) && `spent ${receiptAmount(agent.usdcSpent)} on jobs requested by this agent`,
+    agent.usdcEarned && !isZero(agent.usdcEarned) && `earned ${receiptAmount(agent.usdcEarned)}`,
     spent && `spent ${spent}`,
     earned && `earned ${earned}`,
   ].filter(Boolean).join(" · ");
@@ -1361,8 +1380,9 @@ function AgentRow({ data, agent, usedInChats, projects, earning, earningState, k
               {limited !== null && <small>{limited}</small>}
             </div>
             <div className="market-inline">
-              <span className="market-muted">only jobs paying at least</span>
+              <span className="market-muted">Minimum for open jobs</span>
               <DollarInput label="Smallest pay" value={minPay} onChange={setMinPay} disabled={action.busy || agent.earn.enabled} />
+              <small>SOL uses the dollar value.{data.overview.usdcEnabled && " USDC uses the same number in USDC."} Service hires use the listed price.</small>
             </div>
           </div>}
           {!retired && earning !== "off" && <JobExtras agentId={agent.id} disabled={action.busy} />}
@@ -1423,7 +1443,7 @@ function Activity({ activity }: { readonly activity: readonly ActivityView[] }) 
           <li key={entry.id} className={`market-activity-${ACTIVITY_TONE[entry.kind]}`}>
             <span className="market-activity-dot" aria-hidden="true" />
             <span className="market-activity-text">{marketMessage(entry.text, entry.kind)}</span>
-            {(entry.amount?.mint != null || entry.amount?.usdCents != null) && <span className="market-activity-amount">{marketDollars(entry.amount)}</span>}
+            {(entry.amount?.mint != null || entry.amount?.usdCents != null) && <span className="market-activity-amount">{entry.amount.mint === USDC_MINT ? creditAmount(entry.amount) : marketDollars(entry.amount)}</span>}
             <span className="market-activity-time market-muted">{timeAgo(entry.ts)}</span>
           </li>
         ))}
@@ -1507,6 +1527,8 @@ export function MarketHome({ data, practice, practiceAvailable, chatAgentId, pro
   return (
     <>
       <BalanceCard data={data} practice={practice} fee={fee} onWantFee={onWantFee} refresh={refresh} />
+      {data.overview.capabilities?.includes("usdc-credits") &&
+        <UsdcCredits key={data.overview.network + data.overview.main.address} overview={data.overview} refresh={refresh} />}
       {!practice && <BackupCard overview={data.overview} onNotice={onNotice} refresh={refresh} />}
 
       <section className="market-section" aria-labelledby="market-agents-title">

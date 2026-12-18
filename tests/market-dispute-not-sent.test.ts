@@ -16,6 +16,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buttonNamed, installMiniDom, MiniEvent, type MiniDom } from "./helpers/mini-dom.js";
 import type { JobView, Money } from "../src/vendor/agenc-wallet/types.js";
+import { USDC_MINT } from "../src/vendor/agenc-wallet/format.js";
 import type { ReviewPublication, ReviewQuote, ReviewRecord } from "../src/vendor/agenc-wallet/reviews.js";
 
 const NOW = Date.now();
@@ -87,6 +88,9 @@ describe("the words for a decision that was not sent", { timeout: 30_000 }, () =
     const pending = words({ action: "dispute", confirmed: false, hashes: [EVIDENCE], published: [EVIDENCE], signature: "Sig1111" }, true);
     expect(pending).toContain("Transaction awaiting confirmation");
     expect(pending).not.toMatch(/not sent|Try again/);
+    const filed = { action: "dispute" as const, confirmed: true, evidencePending: true, hashes: [], signature: "Sig2222" };
+    expect(words(filed, false)).toContain("The dispute was filed. The evidence upload is pending.");
+    expect(words(filed, false)).not.toMatch(/not sent|Try again|awaiting confirmation/);
     // A wallet before round 6 says nothing of what was sent: the old words.
     expect(words({ confirmed: false, hashes: [EVIDENCE], published: [EVIDENCE] }, true)).toContain("Evidence is public. The decision has not been confirmed.");
   });
@@ -110,12 +114,16 @@ describe("a dispute that was not sent can be sent again", { timeout: 30_000 }, (
   /** The pretend wallet: the review record as the owner's wallet has it, and every confirmation sent. */
   function wallet(options: { terms: boolean; publication?: ReviewPublication; job?: JobView; quote?: ReviewQuote }) {
     const job = options.job ?? turnedDown();
-    const state = { terms: options.terms, publication: options.publication, sends: [] as unknown[], fail: false, termsReads: 0,
+    const state = { terms: options.terms, publication: options.publication, sends: [] as unknown[], transfers: [] as unknown[], fail: false, termsReads: 0,
       /** While set, every read of the costs waits for it, as on AgenC's connection (up to 40 s). */
       gate: null as Promise<void> | null };
     dom.window.agenc = {
       timeline: true,
       marketCall: async (method: string, params: Record<string, unknown>) => {
+        if (method === "wallet.transferQuote") {
+          state.transfers.push(params);
+          return { ok: false, error: { code: "NETWORK", message: "Quote unavailable." } };
+        }
         if (method === "jobs.reviewRecord") {
           if (params.termsOnly) {
             state.termsReads += 1;
@@ -140,7 +148,7 @@ describe("a dispute that was not sent can be sent again", { timeout: 30_000 }, (
     return state;
   }
 
-  async function mount(job = turnedDown()) {
+  async function mount(job = turnedDown(), agents: unknown[] = []) {
     // The ticker's mark and the row's clock ask the window for intervals; the minimal window has none.
     Object.assign(dom.window, { setInterval: (callback: () => void, ms?: number) => setInterval(callback, ms),
       clearInterval: (handle: ReturnType<typeof setInterval>) => clearInterval(handle) });
@@ -151,7 +159,7 @@ describe("a dispute that was not sent can be sent again", { timeout: 30_000 }, (
     const root = createRoot(container as unknown as Element);
     await act(async () => {
       root.render(createElement(MarketJobs, {
-        data: { overview: { capabilities: [], agents: [] }, approvals: [], buying: job.role === "buying" ? [job] : [],
+        data: { overview: { capabilities: [], agents }, approvals: [], buying: job.role === "buying" ? [job] : [],
           working: job.role === "working" ? [job] : [], activity: [] } as never,
         role: job.role, onRole: () => {}, focusJobId: job.id, onFocused: () => {}, onFindSomeone: () => {}, refresh: () => {},
       }));
@@ -167,6 +175,45 @@ describe("a dispute that was not sent can be sent again", { timeout: 30_000 }, (
     await settle(200);
   };
   const disabled = (label: string) => buttonNamed(dom, label)?.hasAttribute("disabled");
+
+  it.each([false, true])("hides stale dispute offers while a signature exists (confirmed %s)", async confirmed => {
+    const publication = { action: "dispute" as const, confirmed, evidencePending: confirmed, hashes: [], signature: "Sig2222" };
+    const state = wallet({ terms: true, publication });
+    const view = await mount();
+    expect(view.text()).toContain(confirmed ? "The evidence upload is pending." : "Transaction awaiting confirmation");
+    expect(buttonNamed(dom, "Dispute this turn-down")).toBeUndefined();
+    expect(state.sends).toEqual([]);
+    await view.unmount();
+  });
+
+  it("keeps the exact wallet shortfall if the SOL balance drops after the quote", async () => {
+    const { marketCall } = await import("../src/renderer/src/market.js");
+    const message = "Add 0.000000001 SOL to the worker for dispute rent and fees.";
+    dom.window.agenc = { marketCall: async () => ({ ok: false, error: { code: "NOT_ENOUGH_MONEY", message } }) };
+    await expect(marketCall("jobs.confirmReview", { jobId: "job", review: {
+      quoteId: QUOTE.id, action: "dispute", note: NOTE, attachments: [],
+    } })).rejects.toMatchObject({ message, cut: false });
+  });
+
+  it("blocks an unfunded USDC bond and requests only the missing token amount for review", async () => {
+    const usdc = (units: string): Money => ({ mint: USDC_MINT, decimals: 6, units, lamports: units, usdCents: null });
+    const original = turnedDown();
+    const job = { ...original, price: usdc("1000000"), turnDown: { ...original.turnDown!, bond: usdc("600000") } };
+    const quote = { ...QUOTE, bond: job.turnDown!.bond, payer: "worker", disputeTotal: usd(12) };
+    const state = wallet({ terms: true, job, quote, publication: { ...UNSENT, hashes: [], published: [] } });
+    const view = await mount(job, [{ name: "Writer", id: job.agentId, address: "worker", balance: usd(100),
+      usdcBalance: usdc("599999"), balanceKnown: true, earn: {} }]);
+    await press("Dispute this turn-down");
+    expect(view.text()).toContain("0.600000 USDC");
+    expect(view.text()).toContain("after the dispute is confirmed");
+    expect(disabled("Yes, dispute it")).toBe(true);
+    await press("Add 0.000001 USDC to Writer");
+    expect(state.transfers).toEqual([]);
+    await press("Review exact transfer");
+    expect(state.transfers).toEqual([{ kind: "fund", asset: "USDC", agentId: job.agentId, amount: { units: "1" } }]);
+    expect(state.sends).toEqual([]);
+    await view.unmount();
+  });
 
   it("says so, keeps the button working while the costs cannot be read, and sends the same words once they are", async () => {
     // The owner's job after the restart: a dispute not sent, and the costs not readable on the busy network.

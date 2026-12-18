@@ -1,8 +1,8 @@
 /**
  * Where each Market card of a chat was asked, and how it ended, kept on this computer (real test 5 bug 4).
  * A card is anchored after the turn that asked for it: the chat's newest user message when the card first
- * shows. After a relaunch the wallet's queue is empty, so a chat draws its past cards from these records,
- * as plain lines (answered, declined, Live, lapsed), never as buttons.
+ * shows. A chat draws past cards from these records as plain lines. Only the live wallet queue
+ * supplies a card with buttons.
  */
 
 export type ChatCardOutcome = "waiting" | "answered" | "live" | "declined" | "lapsed" | "ended";
@@ -72,6 +72,37 @@ export function resetChatCardRecordsForTest(): void {
 
 export function chatCardRecords(sessionId: string): readonly ChatCardRecord[] {
   return book()[sessionId] ?? [];
+}
+
+/**
+ * A background wallet can outlive the chat map in the main process. Recover
+ * placement only for a live wallet quote that matches one chat unambiguously.
+ * A new mapping from a tool always wins, even when it reused the quote.
+ */
+export function chatsForLiveCards(
+  chats: Readonly<Record<string, string>>,
+  work: readonly import("../../../../vendor/agenc-wallet/types.js").WorkerQuote[],
+  approvals: readonly import("../../../../vendor/agenc-wallet/types.js").ApprovalView[],
+): Readonly<Record<string, string>> {
+  const missing = new Map<string, Pick<ChatCardRecord, "expiresAt" | "action" | "job">>();
+  for (const q of work) if (!chats[q.id]) missing.set(q.id, {
+    expiresAt: q.expiresAt, action: q.action, job: `earn_${q.agentId}_${q.job.task}`,
+  });
+  for (const a of approvals) if (!chats[a.id] && a.jobId && buyerCardJob(a.id) === a.jobId)
+    missing.set(a.id, { expiresAt: a.expiresAt });
+  if (!missing.size) return chats;
+  const found = new Map<string, string | null>();
+  for (const [session, rows] of Object.entries(book())) {
+    if (!Array.isArray(rows)) continue;
+    for (const row of rows) {
+      const card = missing.get(row?.id);
+      if (!card || row.outcome !== "waiting" || !row.expiresAt || row.expiresAt <= Date.now() ||
+          row.expiresAt !== card.expiresAt || row.action !== card.action || row.job !== card.job) continue;
+      found.set(row.id, found.has(row.id) ? null : session);
+    }
+  }
+  const recovered = [...found].filter((pair): pair is [string, string] => pair[1] !== null);
+  return recovered.length ? { ...chats, ...Object.fromEntries(recovered) } : chats;
 }
 
 /** The first sight of a card fixes its place; later sights only refresh its title. Returns its anchor. */

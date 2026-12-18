@@ -1,3 +1,5 @@
+import { usdcUnits } from "../../../../shared/market.js";
+import { exactAmount } from "../../../../vendor/agenc-wallet/format.js";
 import type { ReviewAction, ReviewQuote } from "../../../../vendor/agenc-wallet/reviews.js";
 import type { Money, WalletOverview } from "../../../../vendor/agenc-wallet/types.js";
 import { marketDollars } from "../../market.js";
@@ -15,6 +17,7 @@ export interface ReviewPayer {
   readonly agentId: string | null;
   readonly name: string;
   readonly balance: Money;
+  readonly usdcBalance?: Money | null;
   readonly balanceKnown: boolean;
   /** The overview's dollars per SOL, or null. */
   readonly solUsd?: number | null;
@@ -27,9 +30,9 @@ export function reviewPayers(overview: Pick<WalletOverview, "agents" | "main"> &
   const payers: ReviewPayer[] = [];
   // A partial overview (an older wallet, a test page) names fewer payers; the wallet then still decides.
   const main = overview.main as WalletOverview["main"] | undefined;
-  if (main?.address && main.balance) payers.push({ address: main.address, agentId: null, name: "Your main balance", balance: main.balance, balanceKnown: main.balanceKnown === true, solUsd: rate });
+  if (main?.address && main.balance) payers.push({ address: main.address, agentId: null, name: "Your main balance", balance: main.balance, usdcBalance: main.usdcBalance, balanceKnown: main.balanceKnown === true, solUsd: rate });
   for (const agent of overview.agents ?? []) {
-    if (agent?.address && agent.balance) payers.push({ address: agent.address, agentId: agent.id, name: agent.name, balance: agent.balance, balanceKnown: agent.balanceKnown === true, solUsd: rate });
+    if (agent?.address && agent.balance) payers.push({ address: agent.address, agentId: agent.id, name: agent.name, balance: agent.balance, usdcBalance: agent.usdcBalance, balanceKnown: agent.balanceKnown === true, solUsd: rate });
   }
   return payers;
 }
@@ -44,6 +47,8 @@ export interface ReviewShortfall {
   readonly cents: number | null;
   /** The exact lamports still missing: what the Add asks the transfer to move. */
   readonly lamports: string;
+  /** A separate token transfer. Never add this to the SOL cost. */
+  readonly usdcUnits?: string;
   readonly dollars: string | null;
 }
 
@@ -52,17 +57,40 @@ export function reviewTotal(action: ReviewAction, quote: Pick<ReviewQuote, "reje
   return action === "dispute" ? quote.disputeTotal : action === "reject" ? quote.rejectionTotal : quote.fee;
 }
 
-/**
- * The person's yes covers a turn-down or a dispute above the agent's daily
- * amount (rt12-a bug 1), so the one thing that can still stop it is money the
- * payer does not have. The form says so before the press, with the amount to
- * add, never as a refusal after it. Null when it can be paid, or when the
- * payer or its balance is unknown (the wallet then still decides).
- */
-export function reviewShortfall(action: ReviewAction, quote: Pick<ReviewQuote, "rejectionTotal" | "disputeTotal" | "fee" | "payer">,
-  payers: readonly ReviewPayer[]): ReviewShortfall | null {
+export function usdcText(units: bigint): string {
+  if (units < 0n) return "-" + usdcText(-units);
+  return `${units / 1_000_000n}.${String(units % 1_000_000n).padStart(6, "0")} USDC`;
+}
+
+export function reviewMoneyText(amount: Money | null): string | null {
+  const units = usdcUnits(amount);
+  return units === null ? marketDollars(amount) : usdcText(units);
+}
+
+type ReviewCosts = Pick<ReviewQuote, "rejectionTotal" | "disputeTotal" | "fee" | "payer"> & Partial<Pick<ReviewQuote, "bond">>;
+
+/** The overview can warn about a known shortfall. The wallet verifies both accounts again. */
+export function reviewShortfall(action: ReviewAction, quote: ReviewCosts, payers: readonly ReviewPayer[]): ReviewShortfall | null {
   const payer = payers.find(entry => entry.address === quote.payer);
-  if (!payer || !payer.balanceKnown) return null;
+  if (!payer) return null;
+  const sol = payer.balanceKnown ? solShortfall(action, quote, payer) : null;
+  const bond = action === "dispute" ? usdcUnits(quote.bond) : null;
+  const balance = usdcUnits(payer.usdcBalance);
+  if (bond === null) return sol;
+  const who = payer.agentId === null ? "your main balance" : payer.name;
+  if (balance === null || balance < 0n || balance >= bond) {
+    if (!sol) return null;
+    const amount = exactAmount({ lamports: sol.lamports, usdCents: null });
+    return { ...sol, text: `Add ${amount} to ${who} for dispute rent, fees and the minimum balance.` };
+  }
+  const missing = bond - balance;
+  const additional = sol ? ` and ${exactAmount({ lamports: sol.lamports, usdCents: null })}` : "";
+  return { agentId: payer.agentId, agentName: payer.agentId === null ? null : payer.name,
+    usdcUnits: String(missing), lamports: sol?.lamports ?? "0", cents: null, dollars: null,
+    text: `Add ${usdcText(missing)}${additional} to ${who}. The bond uses USDC. Rent and fees use SOL.` };
+}
+
+function solShortfall(action: ReviewAction, quote: ReviewCosts, payer: ReviewPayer): ReviewShortfall | null {
   const total = reviewTotal(action, quote);
   if (!/^\d+$/u.test(total.lamports) || !/^\d+$/u.test(payer.balance.lamports)) return null;
   const need = BigInt(total.lamports);

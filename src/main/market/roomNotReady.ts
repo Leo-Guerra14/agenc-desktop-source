@@ -63,7 +63,13 @@ export function withTakeWords(method: string, params: unknown, answer: MarketCal
   try {
     const asking = (params ?? {}) as { action?: unknown; approve?: unknown };
     if (method === "work.list" && answer.ok) {
-      const page = answer.result as { eligibility?: { code: string; message: string } } | null;
+      const page = answer.result as { roomFailure?: string; eligibility?: { code: string; message: string } } | null;
+      if (page?.roomFailure) {
+        const why = line(page.roomFailure, "room");
+        if (why === null) return answer;
+        return { ok: true, result: { ...page, roomFailure: why,
+          ...(page.eligibility?.code === "room" && { eligibility: { ...page.eligibility, message: why } }) } };
+      }
       const eligibility = page?.eligibility;
       const said = eligibility ? line(eligibility.message, eligibility.code) : null;
       return said === null || said === undefined ? answer : { ok: true, result: { ...page, eligibility: { ...eligibility!, message: said } } };

@@ -14,6 +14,7 @@ import { timingSafeEqual } from "node:crypto";
 import { lstat, open } from "node:fs/promises";
 import { connect } from "node:net";
 import { dirname, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { PROVIDER_ENV_GROUPS } from "../../providerEnvOverrides.js";
 import { PROVIDER_AUTH_ENV } from "../../../shared/providerAuth.js";
 import { roomLoginReason, roomLoginWords, type RoomLoginReason } from "../../../shared/paidAgent.js";
@@ -116,7 +117,7 @@ export interface JobKeysAnswer {
 }
 
 /** The token Desktop wrote for this start: only from a 0600 file of this user's, in a 0700 folder of this user's. */
-async function readToken(folder: string): Promise<string | null> {
+async function readToken(folder: string): Promise<string | null | undefined> {
   try {
     const dir = await lstat(folder);
     const uid = process.getuid?.();
@@ -130,20 +131,21 @@ async function readToken(folder: string): Promise<string | null> {
     } finally {
       await handle.close();
     }
-  } catch {
-    return null;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? undefined : null;
   }
 }
 
-/** One request on the door. Null when Desktop is not there or refused. */
-async function ask(folder: string, body: Record<string, unknown>, timeoutMs: number, signal?: AbortSignal): Promise<Record<string, unknown> | null> {
+/** Undefined means no listener or no answer. Null is a refusal or a bad credential or reply. */
+async function ask(folder: string, body: Record<string, unknown>, timeoutMs: number, signal?: AbortSignal): Promise<Record<string, unknown> | null | undefined> {
   const token = await readToken(folder);
-  if (token === null || signal?.aborted) return null;
+  if (token == null) return token;
+  if (signal?.aborted) return null;
   return new Promise((resolve) => {
     let settled = false;
     let buffered = "";
     const socket = connect(join(folder, JOB_KEYS_SOCKET));
-    const done = (value: Record<string, unknown> | null): void => {
+    const done = (value: Record<string, unknown> | null | undefined): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -152,7 +154,7 @@ async function ask(folder: string, body: Record<string, unknown>, timeoutMs: num
       resolve(value);
     };
     const cancel = () => done(null);
-    const timer = setTimeout(cancel, timeoutMs);
+    const timer = setTimeout(() => done(undefined), timeoutMs);
     signal?.addEventListener("abort", cancel, { once: true });
     socket.setEncoding("utf8");
     socket.once("connect", () => socket.write(JSON.stringify({ token, ...body }) + "\n"));
@@ -168,9 +170,16 @@ async function ask(folder: string, body: Record<string, unknown>, timeoutMs: num
         done(null);
       }
     });
-    socket.once("error", () => done(null));
-    socket.once("close", () => done(null));
+    socket.once("error", () => done(undefined));
+    socket.once("close", () => done(buffered.length === 0 ? undefined : null));
   });
+}
+
+/** EX_TEMPFAIL for the wallet's self-test only. Never repeat a paid job. */
+export class KeyDoorUnavailable extends Error {
+  override readonly name = "KeyDoorUnavailable";
+  readonly exitCode = 75;
+  constructor() { super("The job room could not reach Desktop."); }
 }
 
 /**
@@ -178,9 +187,22 @@ async function ask(folder: string, body: Record<string, unknown>, timeoutMs: num
  * Null when Desktop is not running or refused (no job then: Core's daemon
  * stops with Desktop).
  */
-export async function readJobKeys(roomDir: string, timeoutMs = 10_000, own = false, lifetimeMs?: number, check = false): Promise<JobKeysAnswer | null> {
-  const answer = await ask(dirname(roomDir), { method: "keys", ...(lifetimeMs !== undefined && {lifetimeMs}), ...(check && { check: true }) }, timeoutMs);
-  if (answer === null) return null;
+export async function readJobKeys(roomDir: string, timeoutMs = 10_000, own = false, lifetimeMs?: number, check = false, signal?: AbortSignal): Promise<JobKeysAnswer | null> {
+  const body = { method: "keys", ...(lifetimeMs !== undefined && {lifetimeMs}), ...(check && { check: true }) };
+  const end = performance.now() + timeoutMs;
+  let answer = await ask(dirname(roomDir), body, timeoutMs, signal);
+  signal?.throwIfAborted();
+  // A resident wallet can get here while Desktop is replacing the socket and token.
+  // Only retry the metadata request, once, within its original deadline.
+  if (check && answer === undefined) {
+    if (end - performance.now() > 200) {
+      await delay(200, undefined, { signal });
+      answer = await ask(dirname(roomDir), body, end - performance.now(), signal);
+      signal?.throwIfAborted();
+    }
+    if (answer === undefined) throw new KeyDoorUnavailable();
+  }
+  if (answer == null) return null;
   if ("roomAgent" in answer) {
     const agent = answer.roomAgent as { id?: unknown; ready?: unknown; token?: unknown; version?: unknown; expires?: unknown; reason?: unknown } | null;
     const token = !check && agent && isPaidRoomAgent(agent.id) && validLoginVersion(agent.version) && validRoomToken(agent.token) ? agent.token : null;
@@ -230,5 +252,5 @@ export async function leasePaidLogin(folder: string, version: string) {
 /** Tell Desktop a job's model call was refused for its key, so Market says which key the seller's jobs need. */
 export async function reportKeyFailure(roomDir: string, provider: string, timeoutMs = 5_000): Promise<boolean> {
   if (!/^[a-z0-9-]{1,40}$/.test(provider)) return false;
-  return (await ask(dirname(roomDir), { method: "keyFailed", provider }, timeoutMs)) !== null;
+  return (await ask(dirname(roomDir), { method: "keyFailed", provider }, timeoutMs)) != null;
 }

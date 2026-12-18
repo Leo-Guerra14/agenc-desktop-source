@@ -219,6 +219,19 @@ describe("public mainnet task discovery", () => {
   });
 });
 
+it("filters USDC at six decimals and binds the currency to the next page", async () => {
+  const { USDC_MINT } = await import("../../vendor/agenc-wallet/format.js");
+  const items = [task("A"), ...["B", "C", "D"].map((id, i) => ({ ...task(id), rewardMint: USDC_MINT, rewardLamports: String(1000000 + i) }))];
+  const options = { fetch: async () => Response.json({ page: 1, pageSize: 4, total: 4, items }) };
+  const first = await listOpenTasks("mainnet", null, { min_reward_usdc: "1.000001", page_size: 1 }, options);
+  expect(first).toMatchObject({ tasks: [{ pda: task("C").pda, reward_usdc: "1.000001 USDC" }] });
+  const cursor = first.next_cursor!;
+  expect(await listOpenTasks("mainnet", null, { cursor, min_reward_sol: 0.001000001 }, options)).toMatchObject({ ok: false });
+  expect(await listOpenTasks("mainnet", null, { cursor }, options)).toMatchObject({ tasks: [{ pda: task("D").pda }] });
+  for (const args of [{ min_reward_usdc: "1.0000001" }, { min_reward_usdc: "1", min_reward_sol: 1 }])
+    expect(await listOpenTasks("mainnet", null, args, options)).toMatchObject({ ok: false });
+});
+
 it("reports USDC exactly without requesting a SOL price or mixing the SOL floor", async () => {
   const { USDC_MINT } = await import("../../vendor/agenc-wallet/format.js");
   const amount = "9007199254740993";

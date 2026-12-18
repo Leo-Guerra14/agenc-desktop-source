@@ -8,28 +8,35 @@ import type { MethodParams } from "../../vendor/agenc-wallet/protocol.js";
 import { WalletClientError, type WalletClient } from "../../vendor/agenc-wallet/socket-client.js";
 import { runMarketTool } from "../../vendor/agenc-wallet/tools.js";
 import type { ServiceView } from "../../vendor/agenc-wallet/types.js";
+import { USDC_MINT } from "../../vendor/agenc-wallet/format.js";
 import { inDollars } from "./answerDollars.js";
 
 /**
- * A service as an agent needs it to choose and hire (rt11-b): dollars only,
- * no raw lamports and no operator address. Every id a later call takes stays
+ * A service as an agent needs it to choose and hire. Keep the token price
+ * binding, without raw SOL lamports or an operator address. Every id a later call takes stays
  * (the service id for a hire, provider_id for a search by provider, the
  * supplier digest).
  */
-export function serviceForAgent(service: Record<string, unknown>): Record<string, unknown> {
+export function serviceForAgent(service: Record<string, unknown>, price?: ServiceView["price"]): Record<string, unknown> {
   const { price_lamports: _lamports, operator, proceeds, ...rest } = service;
   return {
     ...rest,
+    ...(price?.mint === USDC_MINT && price.decimals === 6 && {
+      currency: "USDC", price_mint: price.mint, price_units: price.units ?? price.lamports, price_decimals: price.decimals,
+    }),
+    ...(price && price.mint == null && { currency: "SOL" }),
     ...(operator !== undefined ? { operator_paid: typeof operator === "string" && operator.length > 0 } : {}),
     ...(proceeds !== undefined ? { proceeds: inDollars(proceeds) } : {}),
   };
 }
 
 /** A market_find answer with each service as an agent needs it. */
-export function findForAgent<T>(answer: T): T {
+export function findForAgent<T>(answer: T, rows: readonly ServiceView[] = []): T {
   const services = (answer as { services?: unknown }).services;
   if (!Array.isArray(services)) return answer;
-  return { ...answer, services: services.map((row) => row !== null && typeof row === "object" ? serviceForAgent(row as Record<string, unknown>) : row) };
+  const prices = new Map(rows.map(row => [row.listing, row.price]));
+  return { ...answer, services: services.map(row => row !== null && typeof row === "object"
+    ? serviceForAgent(row as Record<string, unknown>, prices.get((row as { id: string }).id)) : row) };
 }
 
 /** Keep one ranking and its diagnostics when a chat asks for the whole list. */
@@ -65,14 +72,16 @@ async function readSnapshot(search: (query: DiscoveryQuery) => Promise<Discovery
 
 export async function findServices(client: WalletClient, agentId: string, args: Record<string, unknown>, signal: AbortSignal) {
   let legacyLimit = false;
+  let rows: readonly ServiceView[] = [];
   const read = async (_method: string, params: DiscoveryQuery) => {
     const page = await readSnapshot(q => client.call("market.find", q, { signal }), params, args.limit !== undefined, signal);
     legacyLimit = !page.discovery && page.total >= 300;
+    rows = page.services;
     return page;
   };
   const answer = await runMarketTool({ ...client, call: read as WalletClient["call"] }, agentId, "market_find", { ...args, limit: args.limit ?? 20 }, { signal });
-  if (legacyLimit && answer.ok) return findForAgent({ ...answer, message: answer.message + " The 0.1.15 wallet reads at most 300 listings. More services may exist." });
-  return findForAgent(answer);
+  if (legacyLimit && answer.ok) return findForAgent({ ...answer, message: answer.message + " The 0.1.15 wallet reads at most 300 listings. More services may exist." }, rows);
+  return findForAgent(answer, rows);
 }
 
 /**
@@ -117,11 +126,17 @@ export function createPublicCatalogClient(serviceFile: string, node: string) {
   } };
 }
 
-export function findPublicServices(catalog: { search: (query: DiscoveryQuery) => Promise<DiscoveryPage> },
+export async function findPublicServices(catalog: { search: (query: DiscoveryQuery) => Promise<DiscoveryPage> },
   args: Record<string, unknown>, signal: AbortSignal) {
-  return formatPublicSearch({
-    call: (_method, query) => readSnapshot(q => catalog.search(q), query, args.limit !== undefined, signal),
-  }, { ...args, limit: args.limit ?? 20 }, { signal }).then(findForAgent);
+  let rows: readonly ServiceView[] = [];
+  const answer = await formatPublicSearch({
+    call: async (_method, query) => {
+      const page = await readSnapshot(q => catalog.search(q), query, args.limit !== undefined, signal);
+      rows = page.services;
+      return page;
+    },
+  }, { ...args, limit: args.limit ?? 20 }, { signal });
+  return findForAgent(answer, rows);
 }
 
 /** Resolve the public listing authority before accepting any words or room reports from the relay. */

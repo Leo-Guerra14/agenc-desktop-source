@@ -1,4 +1,5 @@
-import { exactAmount, formatUsd } from "../vendor/agenc-wallet/format.js";
+import { receiptAmount } from "./market.js";
+import { formatUsd } from "../vendor/agenc-wallet/format.js";
 import type { MethodResult } from "../vendor/agenc-wallet/protocol.js";
 import type { Money, WorkerJobView, WorkerQuote } from "../vendor/agenc-wallet/types.js";
 
@@ -14,7 +15,7 @@ export function usdcDepositNote(short: UsdcShortfall): string {
 
 /** Never round away a priority fee or the last few digits of a rent refund. */
 export function workAmount(money: Money): string {
-  const exact = exactAmount(money);
+  const exact = receiptAmount(money);
   return money.mint || !money.usdCents ? exact : `${formatUsd(money.usdCents)} (${exact})`;
 }
 
@@ -86,7 +87,7 @@ export function usdcWork(quote: WorkerQuote, date = utc) {
     item("First worker record cost", paid("Worker record rent") ?? paid("First worker record cost"), job.recordRent);
     item("Token ledger rent", growth, job.ledgerGrowth);
     if (positive(principal)) {
-      notes.push("The deposit is due back on delivery or if you give the job back within the first hour. After that it can go to the buyer. A delayed payment becomes a credit.");
+      notes.push("The daily amount covers SOL costs only. The USDC deposit is separate. It is due back on delivery or if you give the job back within the first hour. After that it can go to the buyer. A delayed payment becomes a credit.");
     }
     if (positive(growth?.amount ?? job.ledgerGrowth)) {
       notes.push("Your agent gets the ledger rent back when the deposit clears or when its credit is collected.");
@@ -111,6 +112,6 @@ export function usdcWork(quote: WorkerQuote, date = utc) {
     rows.push({ label: "Estimated network fee", amount: job.networkFee });
   }
   line("SOL charged now", charge);
-  const moves = take && positive(principal) ? `${exactAmount(principal)} + ${exactAmount(charge)}` : exactAmount(charge);
+  const moves = take && positive(principal) ? `${receiptAmount(principal)} + ${receiptAmount(charge)}` : receiptAmount(charge);
   return { lines, rows, moves, note: notes.filter(Boolean).join(" "), deferred, recipient };
 }

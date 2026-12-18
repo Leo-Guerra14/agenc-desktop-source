@@ -1,8 +1,9 @@
 import { Availability } from "./ListingInquiry.js";
 import { SellerDetails } from "./SellerQuote.js";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { formatDuration } from "../../../../vendor/agenc-wallet/format.js";
-import type { ServiceView } from "../../../../vendor/agenc-wallet/types.js";
+import type { Money, ServiceView } from "../../../../vendor/agenc-wallet/types.js";
+import { receiptAmount } from "../../../../shared/market.js";
 import { marketDollars } from "../../market.js";
 import { plural } from "./parts.js";
 
@@ -54,7 +55,11 @@ const LONG_DESCRIPTION = 420;
 const LONG_DESCRIPTION_LINES = 6;
 
 /** Everything the provider published about a service, shown when the service is opened. */
-export function ServiceDetails({ service, showAvailability = true }: { readonly service: ServiceView; showAvailability?: boolean }) {
+export function ServiceDetails({ service, inquiries }: {
+  readonly service: ServiceView;
+  /** The verified exchange already shows availability. Do not repeat the search snapshot. */
+  readonly inquiries?: ReactNode;
+}) {
   const [all, setAll] = useState(false);
   const description = service.description;
   const long =
@@ -62,7 +67,7 @@ export function ServiceDetails({ service, showAvailability = true }: { readonly 
     (description.length > LONG_DESCRIPTION || description.split("\n").length > LONG_DESCRIPTION_LINES);
   return (
     <div className="market-service-details">
-      {showAvailability && <Availability heartbeat={service.availability?.heartbeat ?? null} />}
+      {inquiries ?? <Availability heartbeat={service.availability?.heartbeat ?? null} />}
       {description !== null ? (
         <>
           <p className={`market-service-description${long && !all ? " folded" : ""}`}>{description}</p>
@@ -115,6 +120,11 @@ export function ServiceDetails({ service, showAvailability = true }: { readonly 
  * buyers paid it and how many buyers, and how fast it delivers. The first two
  * are weighed by money in the wallet; a count of jobs is never shown alone.
  */
+function salesTotal({ paid, paidUsdc }: { paid: Money; paidUsdc?: Money }) {
+  if (!paidUsdc) return marketDollars(paid);
+  return [paid.lamports === "0" ? "" : receiptAmount(paid), receiptAmount(paidUsdc)].filter(Boolean).join(" + ");
+}
+
 export function ServiceMeta({ service }: { readonly service: ServiceView }) {
   const parts: string[] = [];
   if (service.record === "ready") {
@@ -123,7 +133,7 @@ export function ServiceMeta({ service }: { readonly service: ServiceView }) {
         ? `★ ${service.rating.toFixed(1)} from ${plural(service.ratingCount, "rating", "ratings")}`
         : "Not rated yet",
     );
-    const paid = marketDollars(service.paid);
+    const paid = salesTotal(service);
     if (service.jobsDone === 0) parts.push("No paid jobs yet");
     else if (paid !== null) parts.push(`${plural(service.buyers, "buyer", "buyers")} paid ${paid}`);
   }
@@ -162,7 +172,7 @@ export function ProviderFacts({ service, onListing }: { readonly service: Servic
   if (provider === null) {
     return <p className="market-muted market-provider-note">Who offers it could not be read right now.</p>;
   }
-  const paid = marketDollars(provider.paid);
+  const paid = salesTotal(provider);
   const deposit = marketDollars(provider.deposit);
   const others = provider.otherServices;
   const facts: [string, string][] = [];

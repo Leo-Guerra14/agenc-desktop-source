@@ -243,6 +243,18 @@ html:root .market-workspace .market-search input:focus { outline: none; }
 .market-more { display: flex; align-items: center; gap: 12px; margin-top: 12px; }
 /* What the provider says about the service: its own words, set apart from ours. */
 .market-service-details { display: grid; gap: 10px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); }
+.market-inquiries, .market-inquiry, .market-inquiry-form, .market-inquiry-thread { display: grid; min-width: 0; gap: 8px; }
+.market-inquiries { border-bottom: 1px solid var(--border); padding-bottom: 10px; }
+.market-inquiries > .market-field-row { flex-wrap: wrap; }
+.market-inquiry-thread { border-top: 1px solid var(--border); padding-top: 8px; overflow-wrap: anywhere; }
+.market-inquiry .market-button { justify-self: start; }
+.market-provider-status { display: grid; gap: 3px; }
+.market-provider-times { gap: 3px 16px; }
+.market-provider-times > span { white-space: nowrap; }
+.market-provider-times time { color: var(--text); font-variant-numeric: tabular-nums; }
+@container (max-width: 700px) {
+  .market-inquiries .market-provider-times time { display: block; }
+}
 .market-service-description { overflow-wrap: anywhere; white-space: pre-line; line-height: 1.55; }
 .market-service-description.folded { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 6; }
 .market-service-details > .market-link { justify-self: start; margin-top: -6px; }

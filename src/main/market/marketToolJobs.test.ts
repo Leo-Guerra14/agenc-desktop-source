@@ -281,7 +281,7 @@ describe("market_status and market_review read jobs whole", () => {
   it("counts money held in jobs past the first page", async () => {
     const all = [
       ...Array.from({ length: 70 }, (_, index) => job(`paid_${index}`, "paid")),
-      job("held_old", "working", { price: usd(125) }),
+      job("held_old", "working", { task: "funded_task", price: usd(125) }),
     ];
     const { host, calls } = wallet(all);
     const body = textOf(await (await session(host)).callTool({ name: "market_balance", arguments: {} }));

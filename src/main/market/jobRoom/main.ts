@@ -41,7 +41,7 @@ import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { jobStopSignal, KEY_REFUSED_EXIT, noDeliveryExit, paidJobKeyProblem, runJob } from "./job.js";
 import { clearJobFailure, keepJobFailure, keepRoomCheckResult, NO_CHECKED_PLAN_MODEL, noDeliveryLine } from "../jobFailure.js";
-import { checkRoomProvider, leasePaidLogin, noRoomLoginLine, readJobKeys, reportKeyFailure } from "./jobKeysClient.js";
+import { checkRoomProvider, KeyDoorUnavailable, leasePaidLogin, noRoomLoginLine, readJobKeys, reportKeyFailure } from "./jobKeysClient.js";
 import { checkLease, CODEX_LOGIN_CHANGED, ROOM_CHANGED } from "./checkLease.js";
 import { connectRoomHost, RoomSupplier } from "./childRoomClient.js";
 import { recordsFolder } from "./coreRecord.js";
@@ -325,7 +325,8 @@ async function main(argv: readonly string[]): Promise<number> {
         if (connected && requiresCore) throw new RoomUnavailable("This job needs Core's service or private file tools.");
         if (connected || source === "external") {
           const lifetime = source ? Math.max(0, Math.min(13 * 60_000, (deadline ?? Infinity) - monotonicMs())) : 0;
-          const keys = await readJobKeys(join(scratchDir, "readiness"), undefined, source === "own", lifetime, true);
+          const keys = await readJobKeys(join(scratchDir, "readiness"), undefined, source === "own", lifetime, true, signal);
+          checkTime();
           if (connected) {
             // Desktop's own words for why there is no login now (Claude Code renews only in its last minutes, a refused
             // login), kept for Settings, Home and Open jobs; the general line only when Desktop gave none.
@@ -374,15 +375,17 @@ async function main(argv: readonly string[]): Promise<number> {
         {...report, minimumModelCents:PLAN_MIN_CENTS} : report)}\n`);
       return report.ok ? 0 : report.invalidImage ? KEY_REFUSED_EXIT : 1;
     } catch (error) {
-      const reason = error instanceof RoomUnavailable ? error.reason : String(error);
+      const reason = error instanceof RoomUnavailable ? error.reason : error instanceof KeyDoorUnavailable ? error.message : String(error);
       // Only the room's own sentences for people are kept, and not one that says this check was cut short: anything
       // else stays in the report.
       // A login reason is kept as its code (`roomLoginRecord`): Market says it in its own words. A check cut short
       // keeps nothing, whatever it threw (an aborted step throws its signal's reason): it says nothing about the room.
       const cut = cutShort() || (error instanceof RoomUnavailable && CUT_SHORT.has(error.reason));
-      const said = error instanceof RoomUnavailable && !cut ? (error instanceof RoomLoginUnavailable ? roomLoginRecord(error.login) : error.reason) : undefined;
+      const said = (error instanceof RoomUnavailable || error instanceof KeyDoorUnavailable) && !cut
+        ? (error instanceof RoomLoginUnavailable ? roomLoginRecord(error.login) : reason) : undefined;
       if (attempt && !cut) keepRoomCheckResult(scratchDir, attempt, { ok: false, ...(said !== undefined && { said }) });
       await print(process.stdout, `${JSON.stringify({ ok: false, checks: [], failure: reason, ms: 0 })}\n`);
+      if (!cut && error instanceof KeyDoorUnavailable) return error.exitCode;
       return error instanceof RoomImageError ? KEY_REFUSED_EXIT : 1;
     } finally {
       life?.close();

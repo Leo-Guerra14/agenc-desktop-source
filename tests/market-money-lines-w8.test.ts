@@ -4,6 +4,7 @@ import { createElement } from "react";
 import { sellerLines } from "../src/renderer/src/components/market/chatCardWords.js";
 import { FundingFigures } from "../src/renderer/src/components/market/SellerQuote.js";
 import type { EarnFundingQuote, Money } from "../src/vendor/agenc-wallet/types.js";
+import { USDC_MINT } from "../src/vendor/agenc-wallet/format.js";
 
 // Real test 5, tester C: cards whose lines did not add up to "Moves", and a
 // Turn on Earns panel with every figure and its SOL in the open.
@@ -31,6 +32,22 @@ const sumOf = (lines: readonly { amount: string }[]) => lines.reduce((total, lin
   total + Math.round(Number(line.amount.replace("−", "-").replace("$", "")) * 100), 0);
 
 describe("money lines that add up to what moves", () => {
+  it("counts persistent USDC account rent once and keeps it separate from listing rent", () => {
+    const total = usd("4.484", "44840000");
+    const q = quote({ agentBalance: zero, fromMain: total, totalFromMain: total });
+    const funding = { ...q.sellerFunding!, usdcAccountRent: usd("0.204", "2040000"),
+      usdcDeposits: { mint: USDC_MINT, decimals: 6, units: "600000", lamports: "600000", usdCents: null } };
+    const quoted = { ...q, sellerFunding: funding };
+    const lines = sellerLines(quoted);
+    expect(lines).toContainEqual({ label: "USDC account rent", amount: "$0.20" });
+    expect(sumOf(lines)).toBe(448);
+    const text = renderToStaticMarkup(createElement(FundingFigures, { quote: quoted })).replace(/<[^>]+>/g, " ");
+    expect(text).toContain("0.600000 USDC");
+    expect(text).toMatch(/Setup rent\s+0\.009 SOL/);
+    expect(text).toMatch(/Rent held in the agent.*?USDC account\s+0\.00204 SOL/);
+    expect(text).toMatch(/Listing rent consumed.*?0\.006 SOL/);
+  });
+
   it("takes off what the agent already holds, so the offer card adds up (C 3)", () => {
     const lines = sellerLines(quote({ agentBalance: usd("1.89", "18900000"), fromMain: usd("2.3898", "23898000"),
       totalFromMain: usd("2.39", "23900000"), reclaimNow: usd("1.8", "18000000") }));

@@ -19,7 +19,7 @@ export interface SplitLine {
   readonly key: "network" | "rent" | "first" | "deposit";
 }
 
-export const DEPOSIT_LABEL = "Deposit, returned when the job ends";
+export const DEPOSIT_LABEL = "Deposit returned after cleanup";
 export const RENT_LABEL = "Rent kept by the marketplace";
 export const NETWORK_LABEL = "Network fees";
 export const FIRST_RECORD_LABEL = "First time only: your marketplace record";

@@ -332,7 +332,14 @@ export function createRoomResultWatch(deps: RoomResultWatchDeps) {
   return {
     onEvent,
     check,
-    showSubmits(ids: string[]) { visible = new Set(ids); arm(); },
+    showSubmits(ids: string[]) {
+      const wasDue = visibleExpiry() <= now();
+      visible = new Set(ids);
+      // A return to a run-out card is a single look, subject to the same
+      // wallet pause, failure back-off and per-job budget as the timer.
+      if (!wasDue && !reading && now() >= retryAt && visibleExpiry() <= now()) void check();
+      else arm();
+    },
     dispose(): void { disposed = true; readyListeners.delete(ready); clearTimeout(timer); clearTimeout(soon); },
   };
 }

@@ -10,7 +10,8 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, statSync, u
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { describe, expect, it } from "vitest";
+import { build } from "esbuild";
+import { describe, expect, it, vi } from "vitest";
 import { findOnPath } from "../../shared/commandLaunch.js";
 import {
   ABANDONED_CHECK_MS,
@@ -27,6 +28,9 @@ import { readyRoomHost, RoomUnavailable } from "./jobRoom/room.js";
 import { VFKIT_FILE } from "./jobRoom/vz.js";
 import { recordRoomProgram } from "./roomProgramRecord.fixture.js";
 import { cleanFailureLine, keepRoomCheckResult, readRoomCheckFailure, ROOM_CHECKS } from "./jobFailure.js";
+import { roomCheckWords } from "./roomCheckWords.js";
+
+vi.mock("electron", () => ({ app: {}, net: {}, Notification: class {}, safeStorage: {} }));
 
 const node = findOnPath("node", process.env);
 const protocolDir = resolve(process.env.AGENC_PROTOCOL_DIR ?? join(__dirname, "..", "..", "..", "..", "agenc-protocol"));
@@ -272,6 +276,35 @@ describe("the check before a paid job is claimed", () => {
     // The local record keeps one bounded line even when the host reports a longer diagnostic.
     expect(readRoomCheckFailure(rooms, scope)).toBe(cleanFailureLine(report.failure!));
     for (const name of readdirSync(join(rooms, ROOM_CHECKS))) expect(statSync(join(rooms, ROOM_CHECKS, name)).mode & 0o777).toBe(0o600);
+  }, 60_000);
+
+  it.skipIf(node === null || process.platform === "win32")("returns a temporary exit only for a missing key door during admission", async () => {
+    const base = mkdtempSync(join(tmpdir(), "agenc-ready-door-"));
+    const program = join(base, "job-room.mjs");
+    const rooms = join(base, "market-jobs");
+    mkdirSync(rooms, { mode: 0o700 });
+    // Let the packaged self-test reach admission on hosts without a hypervisor.
+    // No guest boots before the door answers.
+    await build({
+      entryPoints: [join(__dirname, "jobRoom", "main.ts")], outfile: program,
+      bundle: true, format: "esm", platform: "node", target: "node22", logLevel: "silent",
+      banner: { js: 'import { createRequire } from "node:module"; const require = createRequire(import.meta.url);' },
+      plugins: [{ name: "test-host", setup(builder) {
+        builder.onResolve({ filter: /^\.\/room\.js$/ }, args => args.importer.endsWith("/jobRoom/main.ts")
+          ? { path: "host", namespace: "fixture" } : undefined);
+        builder.onLoad({ filter: /.*/, namespace: "fixture" }, () => ({
+          contents: 'export * from "./room.ts"; export const readyRoomHost = async () => ({ kind: "kvm" });',
+          resolveDir: join(__dirname, "jobRoom"),
+        }));
+      } }],
+    });
+    const run = (core: string) => spawnSync(node!, [program, "self-test", base, rooms, core, "admit", "external", "public"],
+      { cwd: base, env: { HOME: base, TMPDIR: base, PATH: process.env.PATH }, stdio: "ignore", timeout: 10_000 });
+    const why = "The job room could not reach Desktop.";
+    expect(run(standInCore(base)).status).toBe(75);
+    expect(readRoomCheckFailure(rooms, paidRoomScope(rooms))).toBe(why);
+    expect(roomCheckWords(why)).toBe(why);
+    expect(run(join(base, "absent")).status).toBe(1);
   }, 60_000);
 
   it.skipIf(node === null || process.platform === "win32" || !existsSync(workerEntry))(

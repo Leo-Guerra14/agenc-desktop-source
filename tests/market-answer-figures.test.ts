@@ -113,7 +113,7 @@ describe("market_hire and market_post give the card's own lines in cents", () =>
   it("a hire waiting on its card: what moves, the price, what comes back, the fees, the cancellation record only if needed", async () => {
     const answer = await (await chat("waiting"))("market_hire", hire);
     // The card's open lines only (rt14-b bug 1): network fees under a cent stay behind Details.
-    expect(answer.message).toContain("Its card says: Moves $1.86 from your main balance. Its lines: Price $0.20; Deposit, returned when the job ends $1.40; Rent kept by the marketplace $0.26; Of the price, up to 5% to the marketplace $0.01; First cancellation or turn-down, paid only if needed $0.18.");
+    expect(answer.message).toContain("Its card says: Moves $1.86 from your main balance. Its lines: Price $0.20; Deposit returned after cleanup $1.40; Rent kept by the marketplace $0.26; Of the price, up to 5% to the marketplace $0.01; First cancellation or turn-down, paid only if needed $0.18.");
     expect(answer.message).toContain("The first cancellation or turn-down line is not part of the $1.86: it is paid only if a cancellation or turn-down happens later, and nothing is held for it now.");
     // rt15-b: never "set aside", which reads as money held.
     expect(answer.message).not.toContain("set aside");

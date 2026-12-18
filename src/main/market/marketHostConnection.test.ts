@@ -27,8 +27,10 @@ import usdcRelease from "../../../packaging/market-usdc.json";
 import { mainnetUsdcTable, ownRpcUrl } from "./marketBoot.js";
 import { backgroundName, processManager, type BackgroundServiceManager } from "./marketBackground.js";
 import { agencConnectionUrl, agencLimitReached, CONNECTION_WORDS, MarketConnectionError, type ConnectionCheck } from "./marketConnection.js";
-import { connectionMark, MarketHost, marketSocketPath, type ClientPolicyPort, type MarketHostDeps, type OwnConnectionStore } from "./marketHost.js";
+import { connectionMark, MarketHost, marketSocketPath, movesMoney, type ClientPolicyPort, type MarketHostDeps, type OwnConnectionStore } from "./marketHost.js";
 import { fixtureClaims } from "./updateHandover.fixture.js";
+
+vi.mock("electron", () => ({ app: {}, net: {}, Notification: class {}, safeStorage: {} }));
 
 /** A made-up key of a Helius key's shape: never a real one. */
 const KEY = "0c7f3a52-9d41-4e8b-a6f0-1b2c3d4e5f60";
@@ -78,6 +80,7 @@ function settingsStore(options: { answer?: ConnectionCheck; environment?: string
 }
 
 function start(options: {
+  keyDoorReady?: () => Promise<boolean>;
   rpcUrl?: () => string | null;
   mainnetUsdcTable?: string;
   ownConnection?: OwnConnectionStore;
@@ -96,11 +99,20 @@ function start(options: {
   const states: MarketHostState[] = [];
   const host = new MarketHost({
     userDataPath,
+    keyDoorReady: options.keyDoorReady,
     resolveService: () => (options.entry === undefined ? { file: checkout, kind: "checkout" } : options.entry),
     resolveNode: options.resolveNode ?? (() => node!),
     serviceEnv: () => options.serviceEnv ?? { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR },
     unlockSecret: () => (options.secret !== undefined ? Buffer.from(options.secret) : randomBytes(32)),
-    earnExecutor: () => null,
+    earnExecutor: () => options.keyDoorReady ? {
+      mode: "sandboxed", argv: ["node", "/room", "job"], envAllowlist: [], timeoutMs: 10000,
+      readiness: { argv: ["node", "/room", "self-test"], timeoutMs: 5000 },
+    } : null,
+    ...(options.keyDoorReady && {
+      realMoneyEarning: () => "open" as const,
+      earningChoice: { takeJobs: () => true, setTakeJobs: () => {}, environment: () => null, room: () => ({ available: true as const }) },
+      liveRoom: () => ({ setting: "/choice", keyStore: "/fixture", coreCandidates: [], baseFiles: [], agentFiles: [], generationFiles: [] }),
+    }),
     ...(options.rpcUrl !== undefined ? { rpcUrl: options.rpcUrl } : {}),
     mainnetUsdcTable: options.mainnetUsdcTable,
     ...(options.ownConnection !== undefined ? { ownConnection: options.ownConnection } : {}),
@@ -464,7 +476,7 @@ describe("the background wallet's startup settings", () => {
 
   // Use the host's actual paid-job fence and registration rotation. Only the
   // service manager, unlock and owner socket are stand-ins.
-  function background(resident: boolean, failHello = false, initialRpc: string | null = null) {
+  function background(resident: boolean, failHello = false, initialRpc: string | null = null, keyDoorReady?: () => Promise<boolean>) {
     const secret = randomBytes(32);
     let rpc = initialRpc;
     let token = resident ? "previous" : "";
@@ -490,7 +502,7 @@ describe("the background wallet's startup settings", () => {
       stop: async () => { await stop(); },
     };
     const { host, userDataPath, lines } = start({
-      secret, rpcUrl: () => rpc, mainnetUsdcTable: table, background: manager, entry: { file: reader, kind: "checkout" },
+      secret, keyDoorReady, rpcUrl: () => rpc, mainnetUsdcTable: table, background: manager, entry: { file: reader, kind: "checkout" },
       bindUpdateProcess: async () => ({ release() {}, stop }),
     });
     let unit = backgroundName(userDataPath, "mainnet");
@@ -503,15 +515,16 @@ describe("the background wallet's startup settings", () => {
     const opening = vi.spyOn(unlock, "openBackgroundWallet").mockImplementation(async options => {
       if (token) return { socket, ownerToken: token, unlocked: false };
       const line = options.startup();
+      if (keyDoorReady) expect(line.earn).toMatchObject({ waitForKeyDoor: true });
       expect(line.usdcLookupTable).toEqual({ network: "mainnet", address: table });
       expect(line.rpcUrl ?? null).toBe(rpc);
       token = line.ownerToken;
       return { socket, ownerToken: token, unlocked: true };
     });
-    const call = async (method: string) => method === "overview" ? {
-      earning: "off", capabilities: WALLET_CAPABILITIES,
+    const call = vi.fn(async (method: string, _params: unknown) => method === "overview" ? {
+      earning: keyDoorReady ? "open" : "off", capabilities: keyDoorReady ? [...WALLET_CAPABILITIES, "room-ready"] : WALLET_CAPABILITIES,
       agents: [{ id: "agent_1", scope: null, earn: { enabled: false, state: "off" } }],
-    } : {};
+    } : {});
     vi.spyOn(socketClient, "connectWallet").mockImplementation(async options => {
       if (timeout && token !== "previous") {
         timeout = false;
@@ -522,11 +535,56 @@ describe("the background wallet's startup settings", () => {
     });
     const settled = () => host.state.status === "ready" && !host.earningState().pending;
     return {
-      host, secret, lines, stop, opening, mark, claims, settled,
+      host, secret, lines, stop, opening, mark, claims, settled, call,
       changeOwner: () => { token = "another"; },
       changeRpc: () => { rpc = HELIUS; return host.connectionChanged(); },
     };
   }
+
+  it.each([false, true])("waits for the key door before unlock and announces it once after authentication (resident %s)", async resident => {
+    let open!: (ready: boolean) => void;
+    const door = new Promise<boolean>(resolve => { open = resolve; });
+    const asked = vi.fn(() => door);
+    const test = background(resident, false, null, asked);
+    if (resident) writeFileSync(test.mark(), connectionMark(test.secret, null, table));
+    const starting = test.host.ensureStarted();
+    try {
+      await waitFor(() => asked.mock.calls.length > 0 || test.opening.mock.calls.length > 0, 1500);
+      expect(test.opening).not.toHaveBeenCalled();
+      expect(asked).toHaveBeenCalled();
+    } finally { open(true); }
+    await starting;
+    await test.host.ensureStarted();
+    expect(test.host.state.status, test.lines.join("\n")).toBe("ready");
+    const calls = () => test.call.mock.calls.filter(([method]) => method === "earn.checkRoom");
+    expect(calls()).toEqual([["earn.checkRoom", { ready: true }]]);
+    expect(test.call.mock.calls[0]?.[0]).toBe("overview");
+    await test.host.call("work.list", { agentId: "agent_1" });
+    await test.host.call("work.quote", { agentId: "agent_1", action: "release", checkRoom: true });
+    expect(calls()).toHaveLength(1);
+    await test.host.call("work.list", { agentId: "agent_1", checkRoom: true });
+    expect(calls().at(-1)).toEqual(["earn.checkRoom", { agentId: "agent_1" }]);
+    await test.host.call("work.quote", { agentId: "agent_1", action: "claim", checkRoom: true });
+    expect(calls()).toHaveLength(3);
+    await test.host.stop();
+    expect(calls().at(-1)).toEqual(["earn.checkRoom", { ready: false }]);
+  });
+
+  it("applies the spending fence only to a browse that explicitly asks to check a blocked seller again", () => {
+    expect(movesMoney("work.list", { agentId: "agent_1" })).toBe(false);
+    expect(movesMoney("work.list", { agentId: "agent_1", checkRoom: true })).toBe(true);
+    expect(movesMoney("earn.checkRoom", { ready: true })).toBe(true);
+    expect(movesMoney("earn.checkRoom", { ready: false })).toBe(false);
+  });
+
+  it("keeps the wallet available but never announces a failed key door", async () => {
+    const asked = vi.fn(async () => false);
+    const test = background(false, false, null, asked);
+    await test.host.ensureStarted();
+    expect(asked).toHaveBeenCalled();
+    expect(test.host.state.status).toBe("ready");
+    expect(test.call.mock.calls.some(([method]) => method === "earn.checkRoom")).toBe(false);
+  });
 
   it.each([null, proxy])("keeps the unlock mark only after the timed-out owner hello succeeds on reconnect (case %#)", async rpc => {
     const test = background(false, true, rpc);

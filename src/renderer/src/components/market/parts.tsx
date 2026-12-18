@@ -12,14 +12,14 @@ import { FundingFigures, SellerDetails } from "./SellerQuote.js";
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { ApprovalView, Money, ServiceView } from "../../../../vendor/agenc-wallet/types.js";
 import { formatDuration, formatUsd } from "../../../../vendor/agenc-wallet/format.js";
-import { approvalFromMain, approvalPayerName, jobRoomSize, STILL_SAVING, usdcUnits, type MarketOfferAsk } from "../../../../shared/market.js";
+import { approvalFromMain, approvalPayerName, jobRoomSize, receiptAmount, STILL_SAVING, usdcUnits, type MarketOfferAsk } from "../../../../shared/market.js";
 import { MarketError, marketCall, marketDollars, restartWallet, servicePaymentNote, useNow } from "../../market.js";
 import { Select, type SelectOption } from "../Select.js";
 import { timelineEnabled } from "../../timeline.js";
 import { durationWords } from "./plainWords.js";
 import { offerUnpriced } from "./offerUnpriced.js";
 import { IF_NEEDED_LABEL, POST_LIMIT_WORDS, requiredFileSettlementNote } from "./chatCardWords.js";
-import { CREATOR_RENT_LABEL, CREATOR_STAKE_LABEL, FIRST_RECORD_LABEL } from "./approvalSplit.js";
+import { CREATOR_RENT_LABEL, CREATOR_STAKE_LABEL, DEPOSIT_LABEL, FIRST_RECORD_LABEL } from "./approvalSplit.js";
 
 /**
  * A choice list in Market. With the timeline switch on it is the app's own dropdown (product decision, 2026-11-18: the
@@ -331,7 +331,6 @@ export function plainDollars(cents: number): string {
  * is a share of the line above it, already in it: it is set in under that
  * line and never adds to the total.
  */
-import { exactAmount } from "../../../../vendor/agenc-wallet/format.js";
 
 export function Costs({ rows, exact = false }: {
   readonly exact?: boolean;
@@ -344,7 +343,7 @@ export function Costs({ rows, exact = false }: {
       {priced.map((row) => (
         <div key={row.label} className={row.strong ? "strong" : row.part ? "part" : undefined}>
           <dt>{row.label}</dt>
-          <dd className="market-cost-amount">{exact ? exactAmount(row.amount) : marketDollars(row.amount)}</dd>
+          <dd className="market-cost-amount">{exact ? receiptAmount(row.amount) : marketDollars(row.amount)}</dd>
         </div>
       ))}
     </dl>
@@ -411,7 +410,7 @@ export function JobQuoteDetails({ approval }: { approval: ApprovalView }) {
       <p className="market-muted">Maximum {service === null ? "reward" : "price"} {approval.maxPriceCents === undefined ? marketDollars(approval.price) : (approval.maxPriceCents / 100).toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 20 })}. Quote expires {whenWords(approval.expiresAt)}.</p>
       {approval.contestOverBudget && <p className="market-warn-box">This total exceeds the agent’s remaining daily allowance. Approving permits an extra ${(Number(approval.contestOverage) / 1e8).toLocaleString("en-US", { maximumFractionDigits: 8 })}.</p>}
 
-      {usdc && <p>USDC jobs also need a little SOL for network fees and rent.</p>}
+      {usdc && <p>USDC jobs also need a little SOL for network fees and rent. Cleanup requires all outstanding credits to be collected.</p>}
       <Costs exact={!!approval.price.mint}
         rows={[
           { label: approval.contestCosts ? "Prize held for the contest" : service === null ? "Reward" : "Price", amount: approval.price, strong: true },
@@ -425,7 +424,7 @@ export function JobQuoteDetails({ approval }: { approval: ApprovalView }) {
             { label: CREATOR_RENT_LABEL, amount: approval.contestCosts.registrationRent },
             { label: CREATOR_STAKE_LABEL, amount: approval.contestCosts.registrationStake },
           ] : []),
-          { label: "Deposit, returned when the job ends", amount: approval.refundableDeposit ?? returned },
+          { label: DEPOSIT_LABEL, amount: approval.refundableDeposit ?? returned },
           { label: approval.price.mint ? "SOL needed now" : "Together", amount: neededNow, strong: true },
           // rt17-b 4: with an agent paying, "From your main balance $0.00" named the wrong balance; the line names the paying one.
           approval.price.mint

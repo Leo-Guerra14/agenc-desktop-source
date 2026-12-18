@@ -54,6 +54,20 @@ async function guidance(names: readonly string[]): Promise<Array<{ who: string; 
   return out;
 }
 
+it("ships the USDC hire, offer and open task inputs to Core and outside agents", async () => {
+  for (const { who, tools } of await audiences()) {
+    expect(tools.get("market_hire"), who).toContain("price_mint, price_units and price_decimals");
+    expect(tools.get("market_offer"), who).toContain("price_usdc");
+    expect(tools.get("market_open_tasks"), who).toContain("min_reward_usdc");
+  }
+  const inputs = (name: string) => OFFLINE.tools.find(tool => tool.name === name)?.inputSchema;
+  expect(inputs("market_hire")).toMatchObject({ properties: {
+    currency: { enum: ["SOL", "USDC"] }, price_mint: {}, price_units: { type: "string" }, price_decimals: {},
+  } });
+  expect(inputs("market_offer")).toMatchObject({ properties: { price_usdc: { type: "string" } } });
+  expect(inputs("market_open_tasks")).toMatchObject({ properties: { min_reward_usdc: { type: "string" } } });
+});
+
 it("points Core and outside agents to a one-worker USDC post and ships the matching schema", async () => {
   for (const { who, pointer, tools } of await audiences()) {
     expect(pointer, who).toMatch(/market_post.*USDC/);

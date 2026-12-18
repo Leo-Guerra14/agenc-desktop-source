@@ -33,10 +33,10 @@ describe("the first cancellation or turn-down record on a chat card", () => {
       // The same lines as Market's own card (rt10 bug 3): deposit back, rent kept and the network fees.
       expect(line("Rent kept by the marketplace")).toBe("$0.08");
       expect(line("Network fees")).toBe("$0.05");
-      expect(line("Deposit, returned when the job ends")).toBe("$1.40");
+      expect(line("Deposit returned after cleanup")).toBe("$1.40");
       expect(line(IF_NEEDED_LABEL)).toBe("$0.18");
       // What moves adds up: price + what comes back + fees, never the record paid only if needed.
-      expect(cents(card.price!) + cents(line("Deposit, returned when the job ends")!) + cents(line("Rent kept by the marketplace")!) + cents(line("Network fees")!)).toBe(173);
+      expect(cents(card.price!) + cents(line("Deposit returned after cleanup")!) + cents(line("Rent kept by the marketplace")!) + cents(line("Network fees")!)).toBe(173);
       const details = Object.fromEntries(card.details.map((row) => [row.label, row.value]));
       expect(details["Rent kept by the marketplace"]!.startsWith("$0.08 (")).toBe(true);
       expect(details[IF_NEEDED_LABEL]!.startsWith("$0.18 (")).toBe(true);

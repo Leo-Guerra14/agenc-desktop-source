@@ -1,3 +1,4 @@
+import { exactAmount } from "../../../vendor/agenc-wallet/format.js";
 import type {
   ChildHireRequest,
   ChildHireView,
@@ -8,7 +9,7 @@ import type {
 export const childRequestTool = {
   name: "request_supplier",
   description:
-    "Ask the seller to approve one supplier for this job. The brief and required outputs will be public.",
+    "Ask the seller to approve one supplier. Both services must use SOL. The brief and required outputs will be public.",
   inputSchema: {
     type: "object" as const,
     additionalProperties: false,
@@ -61,7 +62,8 @@ export function createChildRoomHooks(host: ChildRoomHost) {
       const view = await host.request(grant, request);
       if (["approval", "dispatching", "awaiting-publication", "funded", "expired"].includes(view.phase))
         await host.park(grant, view.purchaseKey);
-      return { phase: view.phase, purchaseKey: view.purchaseKey, cutoff: view.cutoff };
+      return { phase: view.phase, purchaseKey: view.purchaseKey, cutoff: view.cutoff,
+        supplier_price: exactAmount(view.payout.price), max_debit: exactAmount(view.maxDebit), spending_cap: exactAmount(view.cap) };
     },
     async resume() {
       const grant = await host.grant();

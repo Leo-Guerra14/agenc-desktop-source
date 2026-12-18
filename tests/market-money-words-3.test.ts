@@ -28,10 +28,11 @@ const approval = { id: "ap_9", jobId: "j9", agentId: "a1", agentName: "My assist
   createdAt: 1, expiresAt: Date.now() + 60_000 } as unknown as ApprovalView;
 
 describe("a chat card answered in Market", () => {
-  it("says it was approved there, with what moved", () => {
+  it("says it was approved there, and names no payment before the job is checked", () => {
     noteMarketAnswer("ap_9", true);
     const html = renderToStaticMarkup(createElement(ChatApprovalCard, { approval, waiting: false, onDecide: async () => {}, onOpenMarket: () => {} }));
-    expect(html).toContain("Haiku Writer: Approved in Market. $1.86 moved.");
+    expect(html).toContain("Haiku Writer: Approved in Market.");
+    expect(html).not.toContain("moved.");
     expect(html).not.toContain("no longer waiting");
   });
   it("says it was declined there, and that nothing was paid", () => {

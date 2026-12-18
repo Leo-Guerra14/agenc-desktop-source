@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { parseUsdc, USDC_MINT } from "../../vendor/agenc-wallet/format.js";
+import type { TokenInput } from "../../vendor/agenc-wallet/types.js";
 import {
   DEFAULT_SELLER_TERMS,
   SELLER_CATEGORIES,
@@ -7,13 +9,14 @@ import {
 } from "../../vendor/agenc-wallet/seller-terms.js";
 
 export const sellerFields = {
+  price_usdc: z.string().max(21).optional().describe("USDC price as a decimal string with up to six places. Give only one price."),
   service_pin:z.object({digest:z.string().regex(/^[a-f0-9]{64}$/),runtimeDigest:z.string().regex(/^[a-f0-9]{64}$/),
     permissionDigest:z.string().regex(/^[a-f0-9]{64}$/),capabilities:z.enum(["1","5"])}).strict().optional(),
   price_lamports: z
     .string()
     .regex(/^[1-9][0-9]{0,18}$/)
     .optional()
-    .describe("Exact price in whole lamports. Use this or price_usd."),
+    .describe("Exact SOL price in whole lamports. Give only one price."),
   category: z.enum(SELLER_CATEGORIES).optional().describe("Fixed after the service is first listed."),
   tags: z.array(z.string().max(32)).max(8).optional(),
   inputs: z.array(z.string().min(1).max(160)).max(8).optional().describe("What the buyer sends."),
@@ -47,6 +50,7 @@ export function sellerArgs(args: SellerArgs) {
 
 export function toolTerms(args: SellerArgs, current?: SellerTerms): SellerTerms | undefined {
   const input = sellerArgs(args);
+  delete input.price_usdc;
   delete input.price_lamports;
   if (!Object.keys(input).length) return current;
   const keys = {
@@ -68,6 +72,21 @@ export function toolTerms(args: SellerArgs, current?: SellerTerms): SellerTerms 
 }
 
 export class SellerInputError extends Error {}
+
+export function usdcPrice(args: SellerArgs & { price_usd?: unknown }): TokenInput | undefined {
+  if (args.price_usdc === undefined) return undefined;
+  if (args.price_usd !== undefined || args.price_lamports !== undefined)
+    throw new SellerInputError("Give only one price. Use price_usdc for USDC.");
+  const price = typeof args.price_usdc === "string" && parseUsdc(args.price_usdc);
+  if (!price) throw new SellerInputError("Give a positive USDC price with up to six decimal places.");
+  return price;
+}
+
+export function storedUsdc(value: unknown): value is TokenInput {
+  const token = value as Partial<TokenInput> | null;
+  return token?.mint === USDC_MINT && token.decimals === 6 && typeof token.units === "string" &&
+    /^[1-9][0-9]{0,19}$/.test(token.units) && BigInt(token.units) <= 0xffffffffffffffffn && Object.keys(token).length === 3;
+}
 
 export function exactPrice(args: SellerArgs & { price_usd?: unknown }): string | undefined {
   if (args.price_lamports === undefined) return undefined;

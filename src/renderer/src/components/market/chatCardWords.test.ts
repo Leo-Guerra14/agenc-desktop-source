@@ -85,7 +85,7 @@ describe("short chat card words", () => {
     expect(card.price).toBe("$2.50");
     expect(card.delivery).toBe("1 hour");
     expect(card.total).toBe("Moves $2.58 from your main balance");
-    expect(card.lines).toContainEqual({ label: "Comes back when the job ends", amount: "$0.08" });
+    expect(card.lines).toContainEqual({ label: "Returns after cleanup", amount: "$0.08" });
     expect(card.lines).toContainEqual({ label: "Fees, not returned", amount: "less than $0.01" });
   });
 
@@ -100,7 +100,7 @@ describe("short chat card words", () => {
     const card = shortApprovalCard(approval);
     expect(card.total).toBe("Moves $1.73 from your main balance");
     const fees = card.lines.find((entry) => entry.label === "Fees, not returned")!.amount;
-    const back = card.lines.find((entry) => entry.label === "Comes back when the job ends")!.amount;
+    const back = card.lines.find((entry) => entry.label === "Returns after cleanup")!.amount;
     const detail = card.details.find((row) => row.label === "Of that, not returned")!.value;
     expect(fees).toBe("$0.45");
     expect(back).toBe("$1.18");

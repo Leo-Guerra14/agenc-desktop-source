@@ -12,7 +12,7 @@
  * Words only: nothing here decides, sends or checks anything.
  */
 import { usdcWork } from "../../shared/usdcWork.js";
-import { exactAmount } from "../../vendor/agenc-wallet/format.js";
+import { receiptAmount } from "../../shared/market.js";
 import type { Money, WorkerJobView, WorkerQuote } from "../../vendor/agenc-wallet/types.js";
 import { centsOf, centsText, said, type CardFigures, type FigureLine } from "./answerFigures.js";
 
@@ -43,7 +43,7 @@ function positive(money: Money | undefined): money is Money {
 }
 
 function lineOf(label: string, money: Money): FigureLine | null {
-  if (money.mint) return { label, amount:exactAmount(money) };
+  if (money.mint) return { label, amount:receiptAmount(money) };
   const cents = centsOf(money);
   return cents === null ? null : { label, amount: centsText(cents) };
 }
@@ -88,6 +88,6 @@ export function workFigures(quote: WorkerQuote): CardFigures | null {
     `Its card says: ${said(lines)}.`,
     depositWords(quote),
   ].filter((part) => part.length > 0).join(" ");
-  const moves = job.deposit.mint ? (take ? exactAmount(job.deposit) + " + " : "") + exactAmount(quote.charge) : centsText(totalCents);
+  const moves = job.deposit.mint ? (take ? receiptAmount(job.deposit) + " + " : "") + receiptAmount(quote.charge) : centsText(totalCents);
   return { moves, from: "your agent's own money", lines, words };
 }

@@ -283,6 +283,9 @@ const wallets = node === null || process.platform === "win32" ? describe.skip : 
 describe("a wallet an earlier build left running", () => {
   it("tells money-moving requests from the rest, and the selling wallet by the word the rules for stopping a wallet read", () => {
     for (const [method, params] of MONEY) expect(movesMoney(method, params), method).toBe(true);
+    expect(movesMoney("wallet.usdcCredits", {})).toBe(false);
+    expect(movesMoney("wallet.creditQuote", {})).toBe(true);
+    expect(movesMoney("wallet.confirmTransfer", {})).toBe(true);
     expect(movesMoney("earn.set", { agentId: "agent_1", enabled: false })).toBe(false);
     expect(movesMoney("earn.offer", { agentId: "agent_1", offerId: "offer_1", offer: null })).toBe(false);
     expect(movesMoney("approvals.decide", { approvalId: "ap_1", approve: false })).toBe(false);

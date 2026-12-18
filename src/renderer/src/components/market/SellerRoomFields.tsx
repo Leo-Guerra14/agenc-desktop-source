@@ -23,7 +23,9 @@ export function SupplierSettings({
   editor,
   seller,
   disabled,
+  usdc,
 }: {
+  usdc: boolean;
   editor: Fields["editor"];
   seller: string;
   disabled: boolean;
@@ -33,6 +35,9 @@ export function SupplierSettings({
     setChildPolicy?: (policy: ChildHirePolicy | null) => void;
   };
   if (!form.setChildPolicy) return null;
+  if (usdc) return form.childPolicy ? (
+    <button type="button" disabled={disabled} onClick={() => form.setChildPolicy!(null)}>Remove supplier terms</button>
+  ) : null;
   return (
     <fieldset disabled={disabled}>
       <ChildHireSettings

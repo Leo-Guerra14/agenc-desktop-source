@@ -21,6 +21,7 @@ import { walletRoomLaunch } from "../roomLaunch.js";
 import { monotonicMs } from "./bootClock.js";
 import { serveJobKeys, type JobKeysDoor } from "../jobKeys.js";
 import { testRoom } from "./testRoom.js";
+import { testSupplierView } from "./testSupplierView.js";
 
 const room = testRoom();
 const agencCommand = process.env.AGENC_JOB_ROOM_LIVE_AGENC;
@@ -126,11 +127,8 @@ describe.skipIf(!live)(`a supplier hire resumed in the job room${live ? "" : ` (
     mkdirSync(join(base, "jobs"), { recursive: true, mode: 0o700 });
     // The owner side behind Market's real room host: a funded child that delivers sample.txt a moment after the request.
     let requested = 0, requestedAt = 0, imported = false;
-    const view = (grant: { parentTask: string; sellerAgentId: string }) => ({
-      parent: { task: grant.parentTask, status: "working" }, sellerAgentId: grant.sellerAgentId, purchaseKey: "key", cutoff: 0,
-      phase: imported ? "imported" : requested && Date.now() - requestedAt > 2_000 ? "funded" : "approval",
-      child: { task: "child", status: requested && Date.now() - requestedAt > 2_000 ? "delivered" : "waiting" }, importReceipt: imported ? "receipt" : null,
-    });
+    const view = (grant: { parentTask: string; sellerAgentId: string }) =>
+      testSupplierView(grant, imported ? "imported" : requested && Date.now() - requestedAt > 2_000 ? "funded" : "approval");
     let liveGrant: { parentTask: string; sellerAgentId: string; claimedAt: string; roomId: string } | null = null;
     const owner = async (method: string, params: Record<string, unknown>) => {
       const grant = (params.grant as typeof liveGrant) ?? liveGrant!;

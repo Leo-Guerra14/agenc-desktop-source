@@ -44,7 +44,7 @@ export interface MarketChatCards {
   readonly agentNames?: Readonly<Record<string, string>>;
   /** The person's and agents' bought jobs (Paying for): a hire or post card says what became of its job (rt16-b bug 4). */
   readonly buying?: readonly JobView[];
-  readonly decide: (approvalId: string, approve: boolean) => Promise<void>;
+  readonly decide: (approvalId: string, approve: boolean) => Promise<JobView | void>;
   readonly decideOffer: (askId: string, approve: boolean, quoteId?: string) => Promise<void | "under-way">;
   readonly openMarket: () => void;
 }
@@ -123,6 +123,7 @@ export function keepChatCards(cards: MarketChatCards): void {
     if (approval.jobId) noteBuyerCardJob(approval.id, approval.jobId);
     const session = chatOfCard(approval.id, cards.chats);
     if (session === undefined) continue;
+    noteChatCardAway(session, { id: approval.id, title: recordTitle({ kind: "approval", approval }), expiresAt: approval.expiresAt });
     const before = keptCards.get(session) ?? { session, offers: [], approvals: [] };
     if (before.approvals.some((one) => one.id === approval.id)) continue;
     keptCards.set(session, { ...before, approvals: [...before.approvals, approval].sort((a, b) => a.createdAt - b.createdAt) });
@@ -256,7 +257,7 @@ export function ChatMarketCards({ sessionId, at, last = false, userIds, latestUs
     return shown === undefined ? last : shown === atKey;
   };
   const shownWork = work.filter(placedWork);
-  // Cards from before this run (a relaunch empties the queue): a line each with how it ended, never a button.
+  // Stored records outside the live queue can only supply history, never a button.
   const onScreen = new Set([...approvals.map((one) => one.id), ...offers.map((one) => one.id), ...setup.map((one) => workerSetupChatId(one.agentId)), ...work.map((one) => one.id)]);
   // A record kept while this chat was away and no longer waiting takes its place now, as a card seen first now would.
   for (const record of chatCardRecords(sessionId)) {
@@ -570,7 +571,7 @@ export function ChatApprovalCard({ approval, waiting, job, onDecide, onOpenMarke
   readonly waiting: boolean;
   /** The job this card asked for, once the wallet lists it (Paying for). */
   readonly job?: JobView | undefined;
-  readonly onDecide: (approve: boolean) => Promise<void>;
+  readonly onDecide: (approve: boolean) => Promise<JobView | void>;
   readonly onOpenMarket: () => void;
 }): ReactNode {
   const guard = useCardGuard();
@@ -588,8 +589,10 @@ export function ChatApprovalCard({ approval, waiting, job, onDecide, onOpenMarke
     if (!guard.take()) return;
     if (approve) setPhase({ kind: "working", since: Date.now() });
     try {
-      await onDecide(approve);
-      const words = approve ? (service === null ? "Posted. Anyone can take it now." : `Hired. ${service.name} has the job.`) : "You said no. Nothing was paid.";
+      const decided = await onDecide(approve);
+      const words = approve
+        ? buyerLaterWords(decided || undefined) ?? "Check Market for the job status."
+        : "You said no. Nothing was paid.";
       finished.set(approval.id, { ok: approve, words });
       noteChatCardOutcome(approval.id, approve ? "answered" : "declined", words);
       setPhase(approve ? { kind: "done", words } : { kind: "failed", message: words, code: null, reached: 0 });
@@ -602,7 +605,7 @@ export function ChatApprovalCard({ approval, waiting, job, onDecide, onOpenMarke
   // What became of the job since the yes (rt16-b bug 4); null while the card's own end still says it.
   const later = waiting ? null : buyerLaterWords(job);
   const inMarket = !waiting && phase.kind === "asking" ? marketAnswer(approval.id) : undefined;
-  const inMarketWords = inMarket === undefined ? null : marketAnswerWords(inMarket, /\$[0-9][0-9,]*\.[0-9]{2}/.exec(card.total ?? "")?.[0] ?? null);
+  const inMarketWords = inMarket === undefined ? null : later ?? marketAnswerWords(inMarket, null);
   useEffect(() => {
     if (inMarket !== undefined && inMarketWords !== null) noteChatCardOutcome(approval.id, inMarket ? "answered" : "declined", inMarketWords);
   }, [approval.id, inMarket, inMarketWords]);

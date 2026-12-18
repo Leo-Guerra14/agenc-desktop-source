@@ -210,13 +210,24 @@ describe("Market after a Submit whose transaction was not confirmed", { timeout:
       expect(shown().at(-1)).toEqual(["work_1"]);
       await settle(state.pending[0]!.expiresAt - Date.now() - 1);
       expect(submit()?.hasAttribute("disabled")).toBe(false);
+      Object.assign(dom.document, { hidden: true });
+      await act(async () => { dom.document.dispatchEvent(new MiniEvent("visibilitychange")); });
       await settle(1);
       expect(submit()?.hasAttribute("disabled")).toBe(true);
       expect(view.text()).toContain("This quote expired.");
       expect(view.text()).not.toContain("Quote expires");
+      // A native hide can be followed by a non-intersecting observation.
+      await act(async () => intersect(false));
       state.pending = [];
-      emit();
-      await settle(21_000);
+      const before = calls.mock.calls.filter(([method]) => method === "work.pending").length;
+      emit("work_1");
+      await settle(2_500);
+      expect(calls.mock.calls.filter(([method]) => method === "work.pending").length).toBeGreaterThan(before);
+      expect(shown().at(-1)).toEqual([]);
+      Object.assign(dom.document, { hidden: false });
+      await act(async () => { dom.document.dispatchEvent(new MiniEvent("visibilitychange")); });
+      await act(async () => intersect(true));
+      expect(shown().at(-1)).toEqual(["work_1"]);
       expect(submit()?.hasAttribute("disabled")).toBe(true);
       await press("Submit room result for $0.13");
       expect(state.decides).toEqual([]);

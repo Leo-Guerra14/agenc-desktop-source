@@ -9,7 +9,7 @@ import {
 import { join } from "node:path";
 import { z } from "zod";
 import type { OfferLine } from "./marketOffers.js";
-import { exactPrice, sellerFields, toolTerms } from "./sellerToolTerms.js";
+import { exactPrice, sellerFields, toolTerms, usdcPrice } from "./sellerToolTerms.js";
 
 export const portableTerms = z
   .object({
@@ -28,7 +28,7 @@ const document = z
 
 function checked(input: unknown) {
   const terms = portableTerms.parse(input);
-  if (!exactPrice(terms) && !terms.price_usd)
+  if (!usdcPrice(terms) && !exactPrice(terms) && !terms.price_usd)
     throw new Error("Give the service a price.");
   toolTerms(terms);
   return terms;
@@ -85,7 +85,9 @@ export class PortableOffers {
     return this.save(network, agent, {
       name: service.name,
       description: service.description,
-      ...(service.price_lamports
+      ...(service.price_usdc
+        ? { price_usdc: service.price_usdc }
+        : service.price_lamports
         ? { price_lamports: service.price_lamports }
         : { price_usd: Number(service.price.replace(/[$,]/g, "")) }),
       ...(t && {

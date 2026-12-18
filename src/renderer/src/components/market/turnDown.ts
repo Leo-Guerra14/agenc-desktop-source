@@ -18,6 +18,7 @@ import { formatWait } from "../../../../vendor/agenc-wallet/format.js";
 import type { JobView } from "../../../../vendor/agenc-wallet/types.js";
 import { autoTurnedDownText } from "../../../../shared/deliveryUnread.js";
 import { MarketError, marketDollars, marketMessage } from "../../market.js";
+import { reviewMoneyText } from "./reviewMoney.js";
 import { whenWords } from "./JobTerms.js";
 
 /** Where a turned-down job stands. */
@@ -121,7 +122,7 @@ export function turnDownFacts(job: JobView, now: number): readonly (readonly [st
   const stage = turnDownStage(job, now);
   if (stage === null) return [];
   const turnDown = job.turnDown ?? null;
-  const bond = marketDollars(turnDown?.bond ?? null);
+  const bond = reviewMoneyText(turnDown?.bond ?? null);
   const disputeEnds = turnDown?.disputeEndsAt ?? null;
   const rulingEnds = job.reviewEndsAt;
   const working = job.role === "working";
@@ -191,7 +192,7 @@ export function turnDownWarning(job: JobView): readonly string[] {
 
 /** What the person reads before saying yes to a dispute of a turn-down of their agent's work. */
 export function disputeWarning(job: JobView, agentName: string | null): readonly string[] {
-  const bond = marketDollars(job.turnDown?.bond ?? null);
+  const bond = reviewMoneyText(job.turnDown?.bond ?? null);
   const who = agentName ?? "Your agent";
   return [
     bond === null
@@ -207,7 +208,7 @@ export function disputeWarning(job: JobView, agentName: string | null): readonly
 /** A provider's turn-down that waits for the person: a line above every place. */
 export function disputeNeed(job: JobView, now: number): string | null {
   if (job.role !== "working" || turnDownStage(job, now) !== "dispute_open") return null;
-  const bond = marketDollars(job.turnDown?.bond ?? null);
+  const bond = reviewMoneyText(job.turnDown?.bond ?? null);
   const ends = job.turnDown?.disputeEndsAt ?? null;
   const offer = bond === null ? "You can dispute it" : `You can dispute it for a bond of ${bond}`;
   return `${offer}${ends === null ? "" : ` until ${deadlineText(ends, now)}`}. If you do not, the ${job.kind === "request" ? "reward" : "price"} goes back to the buyer.`;
@@ -224,6 +225,9 @@ export function disputeNeed(job: JobView, now: number): string | null {
  */
 export function jobStatusText(job: JobView): string {
   if (justTurnedDown(job) && job.turnDown?.disputable === false) return autoTurnedDownText(job, `You turned this down. The ${what(job)} is on hold.`);
+  if (typeof job.statusText !== "string") return "";
+  // The exact SOL gap can be smaller than a cent, even with no record rent.
+  if (job.role === "buying" && job.statusText.endsWith("for the refund fee and any record rent.")) return job.statusText;
   const shown = autoTurnedDownText(job, marketMessage(job.statusText));
   if (job.role === "buying" && shown !== job.statusText && job.statusText.startsWith("This job is due for its refund")) {
     const cost = marketDollars(job.firstRecordCost ?? null);
@@ -244,7 +248,7 @@ export function jobStatusText(job: JobView): string {
 export function moneyShortText(error: unknown, job: JobView, action: "turn-down" | "cancel" | "dispute", agentName: string | null): unknown {
   if (!(error instanceof MarketError) || error.code !== "NOT_ENOUGH_MONEY" || !error.cut) return error;
   if (action === "dispute") {
-    const bond = marketDollars(job.turnDown?.bond ?? null);
+    const bond = reviewMoneyText(job.turnDown?.bond ?? null);
     const who = agentName ?? "your agent";
     return new MarketError(
       error.code,

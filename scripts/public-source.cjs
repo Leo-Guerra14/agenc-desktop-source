@@ -4,9 +4,8 @@ const { existsSync } = require("node:fs");
 const { join } = require("node:path");
 
 /**
- * The public source export (scripts/release/export-public-source.mjs) writes this file at its root. It has no
- * second edition, so the edition check is skipped there and only there. The private repository never has
- * the file, so its build must find the check and the strings it reads, and fails when either is missing.
+ * Only the public source export writes this marker at its root. Without it, the build hooks
+ * require the check and its strings file and fail if either is missing.
  */
 const PUBLIC_SOURCE_MARKER = ".public-source";
 

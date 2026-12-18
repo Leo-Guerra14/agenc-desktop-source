@@ -7,6 +7,8 @@
  * own money. Nothing of that may happen before the yes.
  */
 import type { SellerTerms } from "../../vendor/agenc-wallet/seller-terms.js";
+import { parseUsdc, USDC_MINT } from "../../vendor/agenc-wallet/format.js";
+import { PortableOffers } from "./portableOffer.js";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -24,6 +26,7 @@ import { callIdentity, registerMarketTools } from "./marketTools.js";
 import { offerGoLive } from "./offerAvailability.js";
 
 const usd = (cents: number): Money => ({ lamports: String(cents * 100_000), usdCents: cents });
+const tokenMoney = (units: string): Money => ({ mint: USDC_MINT, decimals: 6, units, lamports: units, usdCents: null });
 /** What the pretend wallet keeps in an agent's own money for taking hires, in cents. */
 const RESERVE = 300;
 const OFFER_COST = 45;
@@ -151,8 +154,8 @@ function wallet(agents: AgentView[], startEarning: WalletOverview["earning"] = "
     if (existing === undefined || !existing.listed) return OFFER_COST;
     return existing.summary !== input.summary ? WORDS_COST : 0;
   };
-  const priceOf = (price: { usdCents?: number; lamports?: string }): Money =>
-    price.usdCents !== undefined ? usd(price.usdCents) : { lamports: price.lamports!, usdCents: Number(price.lamports!) / 100_000 };
+  const priceOf = (price: { usdCents?: number; lamports?: string; units?: string }): Money =>
+    price.units ? tokenMoney(price.units) : price.usdCents !== undefined ? usd(price.usdCents) : { lamports: price.lamports!, usdCents: Number(price.lamports!) / 100_000 };
   const apply = (params: unknown): AgentView => {
     const { agentId, offerId, offer: input } = params as { agentId: string; offerId?: string; offer: { name: string; summary: string; terms?: SellerTerms; deliverySecs?: number; price: { usdCents?: number; lamports?: string } } | null };
     const owner = agents.find((entry) => entry.id === agentId)!;
@@ -204,6 +207,12 @@ function wallet(agents: AgentView[], startEarning: WalletOverview["earning"] = "
         workingReserve: usd(RESERVE), networkReserve: usd(0), agentBalance: usd(balance), requiredBalance: usd(RESERVE + cost),
         fromMain: usd(fromMain), transferFee: usd(0), totalFromMain: usd(fromMain), dailyRemaining: usd(left),
         requiresApproval: fromMain > left,
+      };
+      if (quote.offerPrice?.mint) quote.sellerFunding = {
+        price: quote.offerPrice, usdcDeposits: tokenMoney("300001"), usdcAvailable: tokenMoney("200000"),
+        usdcAccountRent: usd(1), lockedStake: usd(0), feeReserve: usd(RESERVE), claimDeposits: usd(0),
+        refundableClaimRent: usd(0), registrationRent: usd(0), listingRent: usd(cost), moderationRent: usd(0),
+        firstClaimRecordRent: usd(0), setupFees: usd(0), reclaimNow: usd(0),
       };
       quotes.set(quote.quoteId, { quote, fromMain });
       return { ok: true, result: structuredClone(quote) };
@@ -737,7 +746,7 @@ describe("market_offer on the host", () => {
     const w = wallet([agent({ offers: [offer({ id: "offer_1", name: "Logo ideas" })] })]);
     const { offers } = host(w);
     expect((await offers.run("agent_a", { action: "explode" })).outcome).toBe("refused");
-    expect((await offers.run("agent_a", { ...CREATE, price_usd: undefined })).message).toBe("Give price_usd or price_lamports to create a service.");
+    expect((await offers.run("agent_a", { ...CREATE, price_usd: undefined })).message).toBe("Give price_usdc, price_usd or price_lamports to create a service.");
     expect((await offers.run("agent_a", { ...CREATE, description: "x".repeat(281) })).message).toContain("at most 280 characters");
     expect((await offers.run("agent_a", { ...CREATE, name: "logo IDEAS" })).message).toContain("already has a service called Logo ideas (id offer_1)");
     expect((await offers.run("agent_a", { action: "change", service: "offer_1" })).message).toBe("Nothing to change: give a new description, terms or price.");
@@ -1457,6 +1466,103 @@ describe("market_offer, ordered by the wallet service that took a change (review
 });
 
 describe("market_offer with the wallet's funding quote", () => {
+  const tokenOffer = { ...CREATE, price_usd: undefined, price_usdc: "1.000001" };
+  it("binds a USDC offer to the price and deposit card through create, change, pause and resume", async () => {
+    const w = wallet([agent({ earns: true })]);
+    const file = bookFile();
+    const { offers } = host(w, { askWaitMs: 1, callsFile: file });
+    const result = await offers.run("agent_a", tokenOffer, { idempotencyKey: "token" });
+    expect(result.outcome).toBe("waiting");
+    for (const text of ["1.000001 USDC", "0.300001 USDC", "0.200000 USDC", "SOL"]) expect(result.message).toContain(text);
+    const ask = offers.asks()[0]!;
+    expect(ask.quote?.offerPrice).toEqual(tokenMoney("1000001"));
+    expect((await offers.decide(ask.id, true, "wrong-id")).ok).toBe(false);
+    expect(w.sent()).toEqual([]);
+    expect((await decide(offers, ask, true)).ok).toBe(true);
+    expect(w.sent()).toEqual([{ agentId: "agent_a", fundingQuoteId: ask.quote!.quoteId,
+      offer: { name: CREATE.name, summary: CREATE.description, price: parseUsdc("1.000001") } }]);
+    expect(new MarketCallBook(file).usable("mainnet")).toBe(true);
+    const service = "offer_1";
+    const change = await answered(offers, { action: "change", service, price_usdc: "2.000002" }, true);
+    expect(change.ask.quote?.offerPrice).toEqual(tokenMoney("2000002"));
+    expect((await answered(offers, { action: "pause", service }, true)).ask.funding).toBeNull();
+    const resume = await answered(offers, { action: "resume", service }, true);
+    expect(resume.ask.quote?.offerPrice).toEqual(tokenMoney("2000002"));
+    expect(w.sent().at(-1)).toMatchObject({ fundingQuoteId: resume.ask.quote!.quoteId, offer: { price: parseUsdc("2.000002") } });
+    expect((await offers.run("agent_a", { action: "list" })).services?.[0]).toMatchObject({
+      currency: "USDC", price: "2.000002 USDC", price_mint: USDC_MINT, price_units: "2000002", price_decimals: 6,
+    });
+  });
+
+  it("keeps a USDC draft exact on disk, in a portable copy and after a partial change", async () => {
+    const w = wallet([agent({ earns: true })], "off");
+    const file = bookFile();
+    const draft = await host(w, { bookFile: file }).offers.run("agent_a", tokenOffer);
+    expect(draft.service).toMatchObject({ price: "1.000001 USDC", price_units: "1000001" });
+    const portable = new PortableOffers(join(file, "..", "portable"));
+    const saved = portable.fromService("mainnet", "agent_a", draft.service!);
+    expect(portable.read("mainnet", "agent_a", saved.draft_id)).toMatchObject({ price_usdc: "1.000001" });
+    const { offers } = host(w, { bookFile: file });
+    const service = draft.service!.id;
+    expect((await offers.run("agent_a", { action: "change", service, description: "Updated" })).service?.price).toBe("1.000001 USDC");
+    w.setEarning("open");
+    expect((await answered(offers, { action: "resume", service }, false)).ask.quote?.offerPrice).toEqual(tokenMoney("1000001"));
+    expect(w.sent()).toEqual([]);
+  });
+
+  it("refuses mixed, overflowing or changed currencies before an offer can be approved", async () => {
+    const w = wallet([agent({ earns: true, offers: [offer({ id: "sol", name: "SOL" }),
+      offer({ id: "token", name: "Token", price: tokenMoney("1000001") })] })]);
+    const { offers } = host(w, { askWaitMs: 1 });
+    for (const args of [{ ...tokenOffer, price_usd: 2 }, { ...tokenOffer, price_lamports: "1" },
+      ...["0", "0.0000001", "18446744073709.551616", "1e2"].map(price_usdc => ({ ...tokenOffer, price_usdc })),
+      { action: "change", service: "sol", price_usdc: "2" }, { action: "change", service: "token", price_usd: 5 }]) {
+      expect((await offers.run("agent_a", args)).outcome).toBe("refused");
+    }
+    expect(offerAsk(tokenOffer)).not.toBe(offerAsk({ ...tokenOffer, price_usdc: "1.000002" }));
+    expect(offers.asks()).toEqual([]);
+    expect(w.sent()).toEqual([]);
+  });
+
+  it("normalizes the USDC operation price and requires fresh approval over the SOL allowance", async () => {
+    const offer = { ...tokenOffer, price_usdc: "1.5" };
+    expect(offerAsk(offer)).toEqual(offerAsk({ ...offer, price_usdc: "1.500000" }));
+    let now = 1_000_000;
+    const w = wallet([agent({ earns: true, askAboveCents: 100, balanceCents: 0 })], "open", "mainnet", () => now);
+    const { offers } = host(w, { now: () => now });
+    const pending = offers.run("agent_a", offer);
+    const ask = await askUp(offers);
+    expect(ask.funding).toMatchObject({ needsApproval: true, dailyLeftCents: 100 });
+    now += 6 * 60_000;
+    expect((await decide(offers, ask, true)).ok).toBe(false);
+    expect((await decide(offers, ask, true)).ok).toBe(false);
+    expect(w.sent()).toEqual([]);
+    const current = offers.asks()[0]!;
+    expect(current.quote!.offerPrice).toEqual(tokenMoney("1500000"));
+    expect((await decide(offers, current, true)).ok).toBe(true);
+    expect((await pending).outcome).toBe("done");
+    expect(w.approved()).toEqual([current.quote!.quoteId]);
+    expect(w.sent()).toHaveLength(1);
+    expect(w.sent()[0]).toMatchObject({ fundingQuoteId: current.quote!.quoteId, offer: { price: parseUsdc("1.5") } });
+  });
+
+  it("refuses a USDC seller quote with a changed unit, mint or missing deposit", async () => {
+    for (const patch of [{ offerPrice: tokenMoney("1000000") }, { offerPrice: usd(1) },
+      { offerPrice: { ...tokenMoney("1000001"), decimals: 9 } }, { offerPrice: { ...tokenMoney("1000001"), lamports: "1" } },
+      { sellerFunding: undefined }, { transferFee: tokenMoney("9") }, { shortfall: usd(1) }]) {
+      const w = wallet([agent({ earns: true })]);
+      const call = w.call;
+      w.call = async (method, params) => {
+        const answer = await call(method, params);
+        if (method === "earn.quote" && answer.ok) Object.assign(answer.result as object, patch);
+        return answer;
+      };
+      const { offers } = host(w, { askWaitMs: 1 });
+      expect((await offers.run("agent_a", tokenOffer)).outcome).toBe("refused");
+      expect(offers.asks()).toEqual([]);
+      expect(w.sent()).toEqual([]);
+    }
+  });
   it("asks with the wallet's figures for a change that may move money, and with none for a pause or a retire", async () => {
     const w = wallet([agent({ earns: true, offers: [offer({ id: "offer_1", name: "Logo ideas" })] })]);
     const { offers } = host(w, { askWaitMs: 10 });

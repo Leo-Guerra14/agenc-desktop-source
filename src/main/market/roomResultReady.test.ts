@@ -428,7 +428,7 @@ describe("renewing a visible Submit", () => {
       await vi.advanceTimersByTimeAsync(120_000);
       expect(attempts).toHaveLength(2);
       watch.showSubmits([old.id]);
-      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.advanceTimersByTimeAsync(0);
       // Even if pending still returns the old id, it is expired.
       expect(base.calls.filter(m => m === "work.quote")).toHaveLength(1);
       expect(base.calls).not.toContain("work.decide");

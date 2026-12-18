@@ -8,8 +8,9 @@ import { MAX_LISTING_DELIVERY_SECS } from "../vendor/agenc-wallet/protocol.js";
  * holds the only owner connection.
  */
 
-import { formatUsd, USDC_MINT } from "../vendor/agenc-wallet/format.js";
-import type { AgentView, ApprovalView, EarnFundingQuote, Money } from "../vendor/agenc-wallet/types.js";
+import { creditAmount } from "./usdcCredits.js";
+import { exactAmount, formatUsd, USDC_MINT } from "../vendor/agenc-wallet/format.js";
+import type { AgentView, ApprovalView, EarnFundingQuote, JobView, Money, WalletOverview } from "../vendor/agenc-wallet/types.js";
 
 /** "mainnet" is real money. "sandbox" is practice money that never leaves this computer. */
 export type MarketNetwork = "mainnet" | "sandbox";
@@ -19,6 +20,40 @@ export function usdcUnits(amount: Money | null | undefined): bigint | null {
   if (amount?.mint !== USDC_MINT || amount.decimals !== 6) return null;
   const raw = amount.units ?? amount.lamports;
   return /^-?\d+$/.test(raw) ? BigInt(raw) : null;
+}
+
+/** Account rent stays separate from the SOL consumed by listing setup. */
+function solCost(...amounts: Money[]): string {
+  if (amounts.some(amount => amount.mint != null)) return "Unavailable";
+  const lamports = amounts.reduce((sum, amount) => sum + BigInt(amount.lamports), 0n);
+  return exactAmount({ lamports: String(lamports), usdCents: null });
+}
+
+/** The service card and its tool answer show the same deposit and setup amounts. */
+export function usdcSellerFigures(quote: EarnFundingQuote) {
+  const seller = quote.sellerFunding;
+  if (!seller?.usdcDeposits) return null;
+  return {
+    moves: exactAmount(quote.totalFromMain),
+    accountRent: seller.usdcAccountRent && seller.usdcAccountRent.lamports !== "0"
+      ? { label: "Rent held in the agent's USDC account", amount: solCost(seller.usdcAccountRent) } : null,
+    lines: [
+      { label: "USDC needed for claim deposits", amount: receiptAmount(seller.usdcDeposits) },
+      { label: "USDC with the agent", amount: seller.usdcAvailable ? receiptAmount(seller.usdcAvailable) : "Unavailable" },
+      { label: "Setup and transfer fees", amount: solCost(seller.setupFees, quote.transferFee) },
+      { label: "Setup rent", amount: solCost(seller.registrationRent, seller.listingRent, seller.moderationRent) },
+    ],
+  };
+}
+
+export function minimumPayText(cents: number): string {
+  const usdc = receiptAmount({ mint: USDC_MINT, decimals: 6, lamports: String(BigInt(cents) * 10_000n), usdCents: null });
+  return `Minimum for open jobs is ${formatUsd(cents)} in SOL or ${usdc}.`;
+}
+
+/** Keep the same six places for quotes, history and credit collections. */
+export function receiptAmount(amount: Money): string {
+  return amount.mint === USDC_MINT && amount.decimals === 6 ? creditAmount(amount) : exactAmount(amount);
 }
 
 /** In a USDC quote the wallet can name the main contribution in tokens or only its SOL costs. */
@@ -50,6 +85,11 @@ export type MarketHostStatus =
 
 export interface MarketHostState {
   readonly status: MarketHostStatus;
+  /** Owner snapshot already read by the host. Scoped to this ready wallet. */
+  readonly panelOverview?: WalletOverview;
+  readonly panelRevision?: number;
+  /** A successful owner decision, sent with this push only. */
+  readonly panelJob?: JobView;
   readonly network: MarketNetwork;
   /** One plain sentence for "error" and "unavailable". */
   readonly message: string | null;
@@ -73,7 +113,7 @@ export interface MarketHostState {
    * defaults (20 s for the panel, 10 s at the least between two reads of Settings > Market).
    */
   readonly refreshSeconds?: { readonly marketPanel: number; readonly settingsOverview: number };
-  /** The server turned background polling off: a window without focus reads nothing. Absent: on. */
+  /** The server turned background polling off for windows without focus. Absent: on. */
   readonly backgroundPolling?: false;
   /** Today's read allowance is used up: the screens read less often until it comes back. */
   readonly refreshesSlower?: boolean;

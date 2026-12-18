@@ -3,7 +3,7 @@ import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { JobView } from "../src/vendor/agenc-wallet/types.js";
 import { deliveredJob } from "./helpers/market-read-counter.js";
-import { installMiniDom, MiniEvent, type MiniDom } from "./helpers/mini-dom.js";
+import { buttonNamed, installMiniDom, MiniElement, MiniEvent, type MiniDom } from "./helpers/mini-dom.js";
 
 let dom: MiniDom;
 let root: Root;
@@ -20,11 +20,131 @@ beforeEach(async () => {
 afterEach(async () => {
   await act(async () => root.unmount());
   (await import("../src/renderer/src/market.js")).forgetMarketPanel();
+  vi.restoreAllMocks();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
 const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+
+async function cancellable(kind: JobView["kind"], status: "starting" | "waiting" = "waiting") {
+  const { MarketJobs } = await import("../src/renderer/src/components/market/MarketJobs.js");
+  const { USDC_MINT } = await import("../src/vendor/agenc-wallet/format.js");
+  const job: JobView = {
+    ...deliveredJob(), kind, status, statusText: "Waiting.", result: null, canApprove: false, autoApproveAt: null,
+    price: kind === "request"
+      ? { mint: USDC_MINT, decimals: 6, units: "1000000", lamports: "1000000", usdCents: 100 }
+      : { lamports: "5000001", usdCents: null },
+    firstRecordCost: { lamports: "1300000", usdCents: 13 },
+  };
+  const amount = kind === "request" ? "reward of 1.000000 USDC" : "price of 0.005000001 SOL";
+  const refundQuote = `Cancelling refunds the full ${amount} to the payer. Cleanup returns the refundable SOL rent actually paid. ` +
+    "Cancellation and cleanup each cost up to 0.000005 SOL in network fees. The one-time marketplace record costs 0.0013 SOL. Fees and permanent rent stay paid.";
+  const whole: JobView & { refundQuote?: string } = { ...job, refundQuote };
+  // The mini DOM has no native dialog. Chromium sends 'cancel' on Escape.
+  vi.stubGlobal("HTMLElement", MiniElement);
+  const create = dom.document.createElement.bind(dom.document);
+  vi.spyOn(dom.document, "createElement").mockImplementation(tag => {
+    const node = create(tag);
+    if (tag === "dialog") Object.assign(node, {
+      showModal() { node.setAttribute("open", ""); }, close() { node.removeAttribute("open"); },
+    });
+    return node;
+  });
+  const marketCall = vi.fn(async (method: string) => method === "jobs.reviewRecord"
+    ? { ok: true, result: { entries: [], historyAvailable: true, termsAvailable: true, quote: null } }
+    : { ok: true, result: { job: whole } });
+  const refresh = vi.fn();
+  dom.window.agenc = { timeline: true, marketCall };
+  const draw = (row = job, jobsStale = false) => act(async () => {
+    root.render(createElement(MarketJobs, {
+      data: { overview: { agents: [] }, buying: [row], working: [], jobsStale } as never,
+      role: "buying", onRole() {}, focusJobId: job.id, onFocused() {}, onFindSomeone() {}, refresh,
+    }));
+  });
+  await draw();
+  expect(marketCall).toHaveBeenCalledExactlyOnceWith("jobs.get", { jobId: job.id });
+  marketCall.mockClear();
+  const ask = () => act(async () => {
+    buttonNamed(dom, kind === "request" ? "Cancel and get the reward back" : "Cancel and get the price back")!.dispatchEvent(new MiniEvent("click"));
+  });
+  return { job, marketCall, refresh, ask, draw, refundQuote };
+}
+
+it.each(["starting", "waiting"] as const)("keeps a %s job on Escape or Keep and sends exactly one refund after confirmation", async status => {
+  const { job, marketCall, refresh, ask, refundQuote } = await cancellable("request", status);
+  expect(dom.document.body.textContent).not.toContain(refundQuote);
+  await ask();
+  expect(marketCall).not.toHaveBeenCalled();
+  const dialog = dom.document.querySelector("dialog[open]")!;
+  expect(dialog.textContent).toContain(refundQuote);
+  expect(dialog.textContent).toContain("1.000000 USDC");
+  expect(dialog.textContent).toContain("Collect any credits on Home.");
+  expect(dialog.textContent).toMatch(/job closes/i);
+  expect(dialog.textContent).toContain("$0.13");
+  expect(dom.document.activeElement).toBe(buttonNamed(dom, "Keep job"));
+  await act(async () => { dialog.dispatchEvent(new MiniEvent("cancel", { bubbles: false })); });
+  expect(dom.document.querySelector("dialog")).toBeNull();
+  await ask();
+  await act(async () => { buttonNamed(dom, "Keep job")!.dispatchEvent(new MiniEvent("click")); });
+  expect(dom.document.querySelector("dialog")).toBeNull();
+  expect(marketCall).not.toHaveBeenCalled();
+  expect(refresh).not.toHaveBeenCalled();
+  await ask();
+  await act(async () => {
+    const confirm = buttonNamed(dom, "Cancel job")!;
+    confirm.dispatchEvent(new MiniEvent("click"));
+    confirm.dispatchEvent(new MiniEvent("click"));
+  });
+  expect(marketCall).toHaveBeenCalledExactlyOnceWith("jobs.refund", { jobId: job.id });
+  expect(refresh).toHaveBeenCalledTimes(1);
+  expect(dom.document.querySelector("dialog")).toBeNull();
+  expect(buttonNamed(dom, "Cancel and get the reward back")!.hasAttribute("disabled")).toBe(true);
+});
+
+it("drops a starting hire's confirmation if the refreshed job has no quote, even when the list still has one", async () => {
+  const { job, marketCall, ask, draw, refundQuote } = await cancellable("hire", "starting");
+  await ask();
+  expect(dom.document.querySelector("dialog")!.textContent).toContain(refundQuote);
+  marketCall.mockResolvedValueOnce({ ok: true, result: { job } });
+  const listed = { ...job, updatedAt: job.updatedAt + 1, refundQuote };
+  await draw(listed);
+  expect(dom.document.querySelector("dialog")).toBeNull();
+  expect(buttonNamed(dom, "Cancel and get the price back")).toBeUndefined();
+  expect(marketCall).toHaveBeenCalledExactlyOnceWith("jobs.get", { jobId: job.id });
+});
+
+it("shows a refusal and asks again before another cancel attempt", async () => {
+  const { marketCall, refresh, ask } = await cancellable("request");
+  marketCall.mockRejectedValueOnce(new Error("Not enough money to cancel."));
+  await ask();
+  expect(marketCall).not.toHaveBeenCalled();
+  await act(async () => { buttonNamed(dom, "Cancel job")!.dispatchEvent(new MiniEvent("click")); });
+  expect(dom.document.body.textContent).toContain("Not enough money to cancel.");
+  expect(refresh).not.toHaveBeenCalled();
+  expect(buttonNamed(dom, "Cancel and get the reward back")!.hasAttribute("disabled")).toBe(false);
+  await ask();
+  expect(dom.document.activeElement).toBe(buttonNamed(dom, "Keep job"));
+  expect(marketCall).toHaveBeenCalledTimes(1);
+});
+
+it("shows the exact SOL price and drops the open confirmation if the job is stale or no longer cancellable", async () => {
+  const { job, marketCall, ask, draw } = await cancellable("hire");
+  await ask();
+  expect(dom.document.querySelector("dialog")).not.toBeNull();
+  expect(dom.document.querySelector("dialog")!.textContent).toContain("0.005000001 SOL");
+  await draw(job, true);
+  expect(buttonNamed(dom, "Cancel job")).toBeUndefined();
+  await draw();
+  expect(dom.document.querySelector("dialog")).toBeNull();
+  await ask();
+  await draw({ ...job, price: { ...job.price, lamports: "9000000" } });
+  expect(dom.document.querySelector("dialog")).toBeNull();
+  await ask();
+  await draw({ ...job, status: "working", canRefund: false });
+  expect(dom.document.querySelector("dialog")).toBeNull();
+  expect(marketCall.mock.calls.map(([method]) => method)).not.toContain("jobs.refund");
+});
 
 it.each([true, false])("holds Approve while the file read is pending, then respects the check (passed %s)", async passed => {
   const { MarketJobs } = await import("../src/renderer/src/components/market/MarketJobs.js");

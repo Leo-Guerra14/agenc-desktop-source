@@ -524,6 +524,11 @@ describe("what money the wallet names", () => {
     expect(message).not.toContain("Nothing changed");
   });
 
+  it("keeps the exact refund shortfall when the payer already has a record", () => {
+    const statusText = "Add 0.000000001 SOL to your main balance for the refund fee and any record rent.";
+    expect(jobStatusText(job({ status: "waiting", firstRecordCost: null, statusText }))).toBe(statusText);
+  });
+
   it("says in dollars why a refund that is due waits, where the wallet names SOL", () => {
     for (const statusText of [
       // Without a rate the wallet names the exact SOL.
@@ -558,8 +563,8 @@ describe("what money the wallet names", () => {
     } as unknown as ApprovalView);
     const card = (fees: Money) => shown(renderToStaticMarkup(createElement(ApprovalCard, { approval: approval(fees), onDecide: async () => {} })));
     expect(card({ ...kept(964_720, 7), quotedUsd: "0.070019" })).toContain("Fees and retained rent $0.07 ");
-    expect(card(kept(964_720, 7))).toMatch(/Fees and retained rent \$0\.07 Deposit, returned when the job ends \$0\.78/);
-    expect(card(kept(4_886_480, 36))).toMatch(/Fees and retained rent \$0\.36 Deposit, returned when the job ends \$0\.49/);
+    expect(card(kept(964_720, 7))).toMatch(/Fees and retained rent \$0\.07 Deposit returned after cleanup \$0\.78/);
+    expect(card(kept(4_886_480, 36))).toMatch(/Fees and retained rent \$0\.36 Deposit returned after cleanup \$0\.49/);
 
     const search = (fee: Money | null): ServiceSearch => ({
       filters: {}, setFilters: () => {}, pending: false, recordsUnavailable: false, nextOffset: 0,

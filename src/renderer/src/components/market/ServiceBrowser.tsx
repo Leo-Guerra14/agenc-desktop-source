@@ -1,6 +1,6 @@
 import { PurchaseRecovery } from "./PurchaseRecovery.js";
 import { usePurchaseJournal } from "./purchaseJournal.js";
-import { ListingInquiry, type InquiryClient } from "./ListingInquiry.js";
+import { Availability, ListingInquiry, type InquiryClient } from "./ListingInquiry.js";
 import { InquiryCheckout } from "./InquiryCheckout.js";
 import type { ListingAgreement } from "../../../../vendor/agenc-wallet/listing-exchange.js";
 import { useEffect, useMemo, useState, type ComponentType } from "react";
@@ -12,6 +12,7 @@ import { MarketTicker } from "./MarketTicker.js";
 import { ServiceSummary, ServiceDetails, ServiceMeta, categoryLabel } from "./ServiceDetails.js";
 import { ServiceIdentity } from "./ServiceIdentity.js";
 import { ServiceFilters } from "./ServiceFilters.js";
+import { MarketSelect } from "./parts.js";
 import { SERVICES_PAGE } from "./discoveryPages.js";
 import { HIRE_STALE_MS, type ServiceSearch } from "./useServices.js";
 
@@ -167,6 +168,9 @@ export function ServiceBrowser({ usdcEnabled, walletScope, search, agents, chatA
             const buyer = selected && agents.find(a => a.address === selected.question.message.buyer);
             const owner = own.get(service.listing) ?? null;
             const category = categoryLabel(service.category);
+            const inquiries = open && inquiryFor && agents.length > 0
+              ? <ProviderQuestions service={service} agents={agents} preferred={chatAgentId} inquiryFor={inquiryFor} selected={selectAgreement} />
+              : null;
             return (
               <li key={service.listing} className={`market-service${open ? " open" : ""}`}>
                 <div className="market-service-row">
@@ -198,13 +202,13 @@ export function ServiceBrowser({ usdcEnabled, walletScope, search, agents, chatA
                 </div>
                 {open && (service.deliverySecs === null || (service.state && service.state !== "active")) && <div className="market-hire-form">
                   {service.state && service.state !== "active" && <p className="market-muted">This listing is {service.state}.</p>}
-                  <ServiceDetails service={service} /><ServiceIdentity service={service} onProvider={viewProvider} />
+                  <ServiceDetails service={service} inquiries={inquiries} /><ServiceIdentity service={service} onProvider={viewProvider} />
                 </div>}
-                {open && inquiryFor && <ProviderQuestions service={service} agents={agents} preferred={chatAgentId} inquiryFor={inquiryFor} selected={selectAgreement} />}
                 {open && service.deliverySecs !== null && (!service.state || service.state === "active") && (selected && buyer && !supportsListingAgreement
-                  ? <InquiryCheckout agreement={selected} service={service} buyer={buyer} maxPriceCents={search.filters.maxPriceCents}
+                  ? <InquiryCheckout agreement={selected} service={service} inquiries={inquiries} buyer={buyer} maxPriceCents={search.filters.maxPriceCents}
                       confirm={journal.confirm} onHired={onHired} /> :
                   <Hire
+                    inquiries={inquiries}
                     listingAgreement={selected}
                     service={service}
                     maxPriceCents={search.filters.maxPriceCents}
@@ -283,20 +287,23 @@ function ProviderQuestions({ service, agents, preferred, inquiryFor, selected }:
     }).catch(() => {});
     return () => { active = false; };
   }, [service.listing, identity]);
-  if (!identity || !client) return null;
-  return <>
-    {agents.length > 1 && <label>Inquiry account <select value={buyer?.id} onChange={event => { selected(undefined); setBuyer(event.target.value); }}>
-      {agents.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}</select></label>}
-    {buyer?.address === identity.provider && <fieldset>
-      <legend>Public inquiries</legend>
-      {[true, false].map(enabled => <button type="button" key={String(enabled)} onClick={async () => {
+  if (!identity || !client || !buyer) return <Availability heartbeat={service.availability?.heartbeat ?? null} />;
+  return <div className="market-inquiries">
+    {agents.length > 1 && <div className="market-field market-field-row">
+      <span>Inquiry account</span>
+      <MarketSelect ariaLabel="Inquiry account" value={buyer.id} options={agents.map(a => ({ value: a.id, label: a.name }))}
+        onChange={id => { selected(undefined); setBuyer(id); }} />
+    </div>}
+    {buyer.address === identity.provider && <div className="market-inline" role="group" aria-label="Public inquiries">
+      <span className="market-label">Public inquiries</span>
+      {[true, false].map(enabled => <button type="button" className="market-button" key={String(enabled)} onClick={async () => {
         try {
           const result = await window.agenc.marketCall("listings.preferences", { agentId: buyer.id, listing: identity.listing, inquiries: enabled });
           setSaved(result.ok ? "Preference saved for the next room check." : result.error.message);
         } catch { setSaved("The preference could not be saved."); }
       }}>{enabled ? "Accept public questions" : "Pause new questions"}</button>)}
-      {saved && <p role="status">{saved}</p>}
-    </fieldset>}
-    <ListingInquiry identity={identity} address={buyer?.address} client={client} onSelect={selected} />
-  </>;
+      {saved && <p className="market-muted" role="status">{saved}</p>}
+    </div>}
+    <ListingInquiry identity={identity} address={buyer.address} client={client} snapshot={service.availability?.heartbeat} onSelect={selected} />
+  </div>;
 }

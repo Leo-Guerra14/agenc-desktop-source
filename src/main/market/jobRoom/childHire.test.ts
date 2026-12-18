@@ -9,6 +9,9 @@ function host() {
     parent: { task: grant.parentTask, status: "working" },
     child: { task: "child", status: "delivered" },
     phase: "funded",
+    payout: { price: { lamports: "20100001", usdCents: 20 } },
+    maxDebit: { lamports: "30000000", usdCents: 30 },
+    cap: { lamports: "100000000", usdCents: 100 },
     sellerAgentId: grant.sellerAgentId,
     purchaseKey: "key",
     cutoff: 999,
@@ -39,7 +42,9 @@ it("builds authority from the host grant and parks the model after requesting", 
     hooks = createChildRoomHooks(h);
   await expect(hooks.request({ ...request, sellerAgentId: "main" })).rejects.toThrow();
   expect(h.request).not.toHaveBeenCalled();
-  await hooks.request(request);
+  expect(await hooks.request(request)).toMatchObject({
+    supplier_price: "0.020100001 SOL", max_debit: "0.03 SOL", spending_cap: "0.1 SOL",
+  });
   expect(h.request).toHaveBeenCalledWith(grant, request);
   expect(h.park).toHaveBeenCalledWith(grant, "key");
 });

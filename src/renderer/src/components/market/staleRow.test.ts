@@ -1,11 +1,25 @@
 import { describe, expect, it, vi } from "vitest";
 import type { JobView } from "../../../../vendor/agenc-wallet/types.js";
-import { staleRowKey } from "./MarketJobs.js";
+import { cancellationQuote, staleRowKey } from "./MarketJobs.js";
 
 vi.mock("../../market.js", async (load) => ({ ...(await load<typeof import("../../market.js")>()), marketCall: vi.fn(async () => { throw new Error("no wallet"); }) }));
 
 const row = (status: JobView["status"], canApprove: boolean, id = "job_1"): JobView =>
   ({ id, status, canApprove, updatedAt: 1 }) as unknown as JobView;
+
+it.each(["starting", "waiting"] as const)("only offers a %s cancellation from the matching refreshed quote", status => {
+  const listed = { ...row(status, false), role: "buying" as const, task: "task", canRefund: true };
+  const refundQuote = "Returns 1.000000 USDC. Costs 0.000005 SOL.";
+  const whole = { ...listed, refundQuote };
+  expect(cancellationQuote(listed, whole, "whole")).toBe(refundQuote);
+  expect(cancellationQuote(listed, listed, "whole")).toBeNull();
+  expect(cancellationQuote(listed, { ...whole, refundQuote: " " }, "whole")).toBeNull();
+  expect(cancellationQuote(listed, whole, "reading")).toBeNull();
+  expect(cancellationQuote(listed, whole, { failed: "busy" })).toBeNull();
+  expect(cancellationQuote(listed, { ...whole, task: "other" }, "whole")).toBeNull();
+  expect(cancellationQuote(listed, { ...whole, status: "working" }, "whole")).toBeNull();
+  expect(cancellationQuote(listed, { ...whole, canRefund: false }, "whole")).toBeNull();
+});
 
 describe("an opened job whose row is older than its whole read (0.1.31)", () => {
   it("names the difference when the whole job is delivered and the row still says changes asked", () => {

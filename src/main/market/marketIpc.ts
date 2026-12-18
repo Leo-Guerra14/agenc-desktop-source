@@ -79,6 +79,7 @@ export function backupFileName(nowMs: number): string {
  * job shows only the start of (#357).
  */
 export const PANEL_METHODS: ReadonlySet<string> = new Set<WalletMethod>([
+  "wallet.usdcCredits", "wallet.creditQuote",
   "wallet.transferQuote", "wallet.confirmTransfer", "wallet.operationOutcome", "wallet.moneyHistory",
   "jobs.ratingQuote", "jobs.publishReview", "jobs.contestStake", "jobs.retireRegistration", "earn.operation",
   "jobs.inbox", "jobs.dismiss", "jobs.unreadableSetting", "work.inspect", "work.correct", "work.quoteManual",
@@ -128,6 +129,11 @@ export const PANEL_METHODS: ReadonlySet<string> = new Set<WalletMethod>([
 
 /** A job's id as the wallet makes one ("job_…", "earn_<agent>_<task>"). */
 const JOB_ID = /^[A-Za-z0-9_-]{1,128}$/;
+const creditAddress = z.string().regex(/^[1-9A-HJ-NP-Za-km-z]{32,44}$/);
+const creditRequest = z.object({
+  task: creditAddress, recipient: creditAddress,
+  units: z.string().refine(value => /^[1-9][0-9]{0,19}$/.test(value) && BigInt(value) <= 0xffff_ffff_ffff_ffffn),
+}).strict();
 
 /**
  * One request from the panel, past its door. The funding quote and the yes
@@ -140,6 +146,10 @@ export async function panelCall(
   method: WalletMethod,
   params: unknown,
 ): Promise<MarketCallResult> {
+  if ((method === "wallet.usdcCredits" && !z.object({}).strict().safeParse(params).success) ||
+      (method === "wallet.creditQuote" && !creditRequest.safeParse(params).success)) {
+    return { ok: false, error: { code: "BAD_REQUEST", message: "Choose a USDC credit from your balances." } };
+  }
   if (method === "wallet.transferQuote" && !isTransferRequest(params)) {
     return { ok: false, error: { code: "BAD_REQUEST", message: "Check the currency, amount and recipient." } };
   }

@@ -8,7 +8,7 @@
 
 import type { JobView } from "../../../../vendor/agenc-wallet/types.js";
 import type { ReviewRecord } from "../../../../vendor/agenc-wallet/reviews.js";
-import { marketDollars } from "../../market.js";
+import { reviewMoneyText } from "./reviewMoney.js";
 import { whenWords } from "./JobTerms.js";
 
 /** The job as its review record has it, when the record holds a turn-down the jobs list has not read yet. */
@@ -22,7 +22,7 @@ export function sellerTurnDownView(job: JobView, record: ReviewRecord | null | u
   const quote = record.quote;
   const bond = quote?.bond ?? last.bond ?? null;
   const canDispute = open && quote?.actions.includes("dispute") === true;
-  const bondWords = marketDollars(bond);
+  const bondWords = reviewMoneyText(bond);
   const statusText = !open
     ? "The buyer turned this down and nobody disputed it in time, so the price goes back to the buyer."
     : canDispute

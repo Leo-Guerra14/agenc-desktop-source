@@ -1,4 +1,5 @@
 import { usdcReleaseTerms, usdcWork, workAmount } from "../../shared/usdcWork.js";
+import { receiptAmount } from "../../shared/market.js";
 import { exactAmount, formatMoney } from "../../vendor/agenc-wallet/format.js";
 import type { Money, WorkerJobView, WorkerQuote } from "../../vendor/agenc-wallet/types.js";
 import { namedParties, partyName } from "./workFigures.js";
@@ -8,9 +9,10 @@ import { namedParties, partyName } from "./workFigures.js";
  * The parties are named, never given as raw addresses (rt11-b): the task is the only id a later call takes.
  */
 export function workForChat(job: WorkerJobView) {
+  const amount = job.reward.mint ? receiptAmount : formatMoney;
   return {
-    task: job.task, title: job.title, reward: formatMoney(job.reward),
-    after_fees: formatMoney(job.payout), deposit_at_risk: formatMoney(job.deposit),
+    task: job.task, title: job.title, reward: amount(job.reward),
+    after_fees: amount(job.payout), deposit_at_risk: amount(job.deposit),
     request: job.request, acceptance: job.criteria, verified_brief: job.brief,
     ...(job.direct && { settlement: job.reward.mint ? "Complete the job with the room result." : "Complete and collect the payout with the room result." }),
     ...(job.reward.mint && {
@@ -50,7 +52,7 @@ export function workQuoteForChat(quote: WorkerQuote) {
     });
   }
   // Keep the dollar-only answer for SOL jobs. Token quotes need both currencies at full precision.
-  const quotedMoney = (amount: Money) => token ? { exact: exactAmount(amount) } : { dollars: formatMoney(amount) };
+  const quotedMoney = (amount: Money) => token ? { exact: receiptAmount(amount) } : { dollars: formatMoney(amount) };
   const movements = (outcome: Pick<WorkerQuote, "flows" | "balances">) => ({
     transfers: outcome.flows.map(row => ({ label: row.label, from: partyName(row.from, quote.job), to: partyName(row.to, quote.job), amount: quotedMoney(row.amount) })),
     account_changes: outcome.balances.map(row => ({ account: partyName(row.account, quote.job), net: quotedMoney(row.net) })),
@@ -58,6 +60,9 @@ export function workQuoteForChat(quote: WorkerQuote) {
   return {
     job,
     ...(token && {
+      allowance_currency: "SOL",
+      daily_amount_scope: "SOL costs only",
+      ...(quote.action === "claim" && { deposit_at_risk: receiptAmount(quote.job.deposit) }),
       sol_charged_now: exactAmount(quote.charge),
       network_fee_including_priority: exactAmount(quote.job.networkFee),
       ...(token.note && { terms: token.note }),

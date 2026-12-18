@@ -97,19 +97,27 @@ function cards(quote: WorkerQuote) {
 }
 
 describe("USDC worker approvals and answers", () => {
+  it("labels the SOL allowance separately from the token deposit at risk", () => {
+    const quote = take(0);
+    for (const fits of [true, false]) {
+      const result = workQuoteForChat({ ...quote, dailyRemaining: fits ? quote.charge : sol(0) });
+      expect(result).toMatchObject({ fits_daily_amount: fits, allowance_currency: "SOL",
+        daily_amount_scope: "SOL costs only", deposit_at_risk: "0.300000 USDC" });
+    }
+  });
   it.each([[0, "0.0030418"], [123456, "0.003165256"], [334080, "0.00337588"]] as const)(
     "quotes %i growth separately from the deposit, record and later reserves", (growth, debit) => {
       const quote = take(growth);
       const { visible, market, chat, figures, answer } = cards(quote);
       for (const words of visible) {
-        expect(words).toContain("0.3 USDC");
+        expect(words).toContain("0.300000 USDC");
         expect(words).toContain(debit + " SOL");
         expect(words).toContain("0.00230376 SOL");
         expect(words).toContain("0.00073304 SOL");
         if (growth) expect(words).toContain(exactAmount(sol(growth)));
         else expect(words).not.toMatch(/ledger rent/i);
       }
-      expect(figures?.moves).toBe("0.3 USDC + " + debit + " SOL");
+      expect(figures?.moves).toBe("0.300000 USDC + " + debit + " SOL");
       expect(figures?.lines).toEqual(shortWorkCard(quote).lines);
       for (const words of [market, chat, answer]) {
         for (const amount of ["0.000005 SOL", "0.00279096 SOL", "0.001 SOL"]) expect(words).toContain(amount);
@@ -132,7 +140,7 @@ describe("USDC worker approvals and answers", () => {
       for (const amount of ["0.003165606 SOL", "0.000005 SOL", "0.00000035 SOL", "0.00279096 SOL", "0.001 SOL"]) expect(words).toContain(amount);
       expect(words).toMatch(/covers it for this job only/);
     }
-    expect(figures?.moves).toBe("0.3 USDC + 0.003165606 SOL");
+    expect(figures?.moves).toBe("0.300000 USDC + 0.003165606 SOL");
     expect(figures?.lines).toEqual(shortWorkCard(quote).lines);
     expect(workQuoteForChat(quote).fits_daily_amount).toBe(false);
   });
@@ -141,7 +149,7 @@ describe("USDC worker approvals and answers", () => {
     const quote = settle(action, { deferred: true, held: 123456 });
     const { visible, figures, answer, chat, market } = cards(quote);
     for (const words of visible) {
-      expect(words).toMatch(/Deposit credit for your agent.*0\.3 USDC/);
+      expect(words).toMatch(/Deposit credit for your agent.*0\.300000 USDC/);
       expect(words).toContain("0.000123456 SOL");
       expect(words).toMatch(/collect/);
       expect(words).not.toMatch(/gets its deposit back|deposit comes back|back on delivery/);
@@ -163,8 +171,8 @@ describe("USDC worker approvals and answers", () => {
     for (const words of visible) {
       expect(words).toMatch(/Ledger rent back to your agent.*0\.00033408 SOL/);
       expect(words).toMatch(/Rent held with your agent's credit.*0\.000123456 SOL/);
-      expect(words).toContain("0.3 USDC");
-      expect(words).not.toContain("0.6 USDC");
+      expect(words).toContain("0.300000 USDC");
+      expect(words).not.toContain("0.600000 USDC");
     }
     expect(market.match(/Ledger rent back/gi)).toHaveLength(1);
     expect(answer).toContain("0.00033408 SOL");
@@ -175,7 +183,7 @@ describe("USDC worker approvals and answers", () => {
     const quote = settle("release", { returned: 334080, late: true, cleanup });
     const { visible, figures, answer } = cards(quote);
     for (const words of visible) {
-      expect(words).toMatch(/Deposit to the buyer.*0\.3 USDC/);
+      expect(words).toMatch(/Deposit to the buyer.*0\.300000 USDC/);
       expect(words).toMatch(/Ledger rent back to your agent.*0\.00033408 SOL/);
       expect(words).toContain("0.00230376 SOL");
     }
@@ -236,7 +244,7 @@ it("keeps different currencies separate in a party's net changes", () => {
   quote.balances.push({ account: worker, net: usdc(300000) });
   const { market } = cards(quote);
   expect(market).toMatch(/Net change for Your agent [^G]*0\.00263284 SOL/);
-  expect(market).toContain("Net change for Your agent 0.3 USDC");
+  expect(market).toContain("Net change for Your agent 0.300000 USDC");
   expect(market).not.toContain("0.00293284 SOL");
 });
 

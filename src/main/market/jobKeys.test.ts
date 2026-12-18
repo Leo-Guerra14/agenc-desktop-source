@@ -1,16 +1,20 @@
 import { keepProviderAdmission, paidAgentStore } from "./paidAgent.js";
 import { roomLaunch } from "../../../tests/fixtures/roomLaunch.js";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { connect } from "node:net";
+import { connect, Socket } from "node:net";
+import * as net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { hasKeyFor, jobKeyLine, serveJobKeys, type JobKeysDoor } from "./jobKeys.js";
 import { JOB_KEYS_SOCKET, JOB_KEYS_TOKEN, keysForProvider, onlyKeyNames, readJobKeys, reportKeyFailure } from "./jobRoom/jobKeysClient.js";
 
+vi.mock("node:net", async original => ({ ...await original<typeof import("node:net")>() }));
+
 const doors: JobKeysDoor[] = [];
 const dirs: string[] = [];
 afterEach(async () => {
+  vi.restoreAllMocks();
   for (const door of doors.splice(0)) await door.close();
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
@@ -47,7 +51,61 @@ const MANY = {
   ANTHROPIC_API_KEY: "sk-ant-secret", GROK_AUTH_MODE: "oauth", OPENAI_AUTH_MODE: "oauth",
 };
 
+/** Only the local socket is a double. Read the per-start token and check the request as usual. */
+function answerCheck(folder: string, reply: object) {
+  writeFileSync(join(folder, JOB_KEYS_TOKEN), "a".repeat(64), { mode: 0o600 });
+  return vi.spyOn(net, "connect").mockImplementation(() => {
+    const socket = new Socket();
+    vi.spyOn(socket, "write").mockImplementation((line) => {
+      expect(JSON.parse(String(line))).toMatchObject({ method: "keys", check: true });
+      queueMicrotask(() => socket.emit("data", JSON.stringify(reply) + "\n"));
+      return true;
+    });
+    queueMicrotask(() => socket.emit("connect"));
+    return socket;
+  });
+}
+
 describe("the provider key door", () => {
+  it("retries a readiness request when the listener is late, without asking for a job credential", async () => {
+    const folder = base();
+    const room = join(folder, "readiness");
+    const request = readJobKeys(room, 2_000, false, 5000, true);
+    await new Promise(resolve => setTimeout(resolve, 50));
+    const connections = answerCheck(folder, { ok: true, model: { provider: "deepseek", model: null }, env: KEYS });
+    expect(await request).toMatchObject({ model: { provider: "deepseek" }, env: {} });
+    expect(connections).toHaveBeenCalledTimes(1);
+  });
+
+  it("distinguishes no answer from a refusal and stops waiting when the check is cancelled", async () => {
+    const folder = base();
+    const check = (signal?: AbortSignal) => readJobKeys(join(folder, "readiness"), 2_000, false, 5000, true, signal);
+    const stop = new AbortController();
+    const waiting = check(stop.signal);
+    stop.abort();
+    await expect(waiting).rejects.toMatchObject({ name: "AbortError" });
+    await expect(check()).rejects.toMatchObject({ name: "KeyDoorUnavailable", exitCode: 75 });
+    const connections = answerCheck(folder, { ok: false, error: "refused" });
+    expect(await check()).toBeNull();
+    expect(connections).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries a disconnected readiness socket but never repeats a job's key request", async () => {
+    const folder = base();
+    const connections = answerCheck(folder, { ok: true, model: { provider: "deepseek", model: null } });
+    const disconnected = () => {
+      const socket = new Socket();
+      queueMicrotask(() => socket.emit("error", Object.assign(new Error(), { code: "ECONNREFUSED" })));
+      return socket;
+    };
+    connections.mockImplementationOnce(disconnected);
+    expect(await readJobKeys(join(folder, "readiness"), 2_000, false, 5000, true)).toMatchObject({ model: { provider: "deepseek" } });
+    expect(connections).toHaveBeenCalledTimes(2);
+    connections.mockImplementationOnce(disconnected);
+    expect(await readJobKeys(join(folder, "agent_1"))).toBeNull();
+    expect(connections).toHaveBeenCalledTimes(3);
+  });
+
   it("makes its folder 0700, its socket and its token 0600, and a new 32-byte token each start", async () => {
     const folder = join(base(), "market-jobs");
     const door = await open(folder, () => KEYS);

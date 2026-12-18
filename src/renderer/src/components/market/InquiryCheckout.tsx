@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, type ReactNode } from "react";
 import type { AgentView, ApprovalView, JobView, ServiceView } from "../../../../vendor/agenc-wallet/types.js";
 import { selectedListingTerms, type ListingAgreement } from "../../../../vendor/agenc-wallet/listing-exchange.js";
 import { useNow } from "../../market.js";
@@ -28,8 +28,9 @@ export function useVerifiedHireTerms(agreement: ListingAgreement | undefined, bu
     inquiry.version === agreement.reply.message.version && JSON.stringify(terms) === JSON.stringify(inquiry.terms) && agreement.question.message.expires > now && agreement.reply.message.expires > now);
 }
 
-export function InquiryCheckout({ agreement, service, buyer, maxPriceCents, confirm, onHired }: {
+export function InquiryCheckout({ agreement, service, inquiries, buyer, maxPriceCents, confirm, onHired }: {
   agreement: ListingAgreement; service: ServiceView; buyer: AgentView; maxPriceCents?: number;
+  inquiries?: ReactNode;
   confirm(id: string): Promise<JobView>; onHired(job: JobView): void;
 }) {
   const [request, setRequest] = useState("");
@@ -48,6 +49,7 @@ export function InquiryCheckout({ agreement, service, buyer, maxPriceCents, conf
   const bound = useVerifiedHireTerms(agreement, buyer.address, service.listing, quote, now);
   const expired = quote !== undefined && quote.expiresAt <= now;
   return <div className="market-hire-form">
+    {inquiries && <div className="market-service-details">{inquiries}</div>}
     <p>Buying as {buyer.name}</p>
     <ul>{terms.map((term,i) => <li key={i}>{term}</li>)}</ul>
     <label>Public hire brief <textarea value={request} maxLength={2000} onChange={e => setRequest(e.target.value)} /></label>

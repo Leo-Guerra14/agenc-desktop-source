@@ -52,7 +52,7 @@ import {
 } from "../../vendor/agenc-wallet/socket-client.js";
 import { USDC_MINT } from "../../vendor/agenc-wallet/format.js";
 import type { MethodParams, MethodResult, PriceInput, WalletEvent, WalletMethod } from "../../vendor/agenc-wallet/protocol.js";
-import type { AgentView, WalletOverview } from "../../vendor/agenc-wallet/types.js";
+import type { AgentView, JobView, WalletOverview } from "../../vendor/agenc-wallet/types.js";
 import { scopedChildCall } from "./childRoomHost.js";
 import { openBackgroundWallet, unlockServerKeyFile } from "../../vendor/agenc-wallet/unlock.js";
 import {
@@ -209,6 +209,11 @@ const WALLET_UPDATE_LOOK_MS = 30_000;
 export function movesMoney(method: string, params: unknown): boolean {
   const asked = (params ?? {}) as Record<string, unknown>;
   switch (method) {
+    // A recheck can resume the seller's existing listing intent after it passes.
+    case "work.list":
+      return asked.checkRoom === true;
+    case "earn.checkRoom":
+      return asked.ready !== false;
     case "work.quote":
       // A paid job may still need a Submit or Give Back while admissions are closed.
       return asked.action !== "submit" && asked.action !== "release";
@@ -229,6 +234,7 @@ export function movesMoney(method: string, params: unknown): boolean {
     case "agents.reclaim":
     case "agents.retire":
     case "wallet.transferQuote":
+    case "wallet.creditQuote":
     case "wallet.confirmTransfer":
     case "wallet.withdraw":
     case "wallet.quotePost":
@@ -325,6 +331,8 @@ export interface DeliveryStoreConfig {
 }
 
 export interface MarketHostDeps {
+  /** Settles after the local key socket is listening and its per-start token has been written. */
+  readonly keyDoorReady?: () => Promise<boolean>;
   pinUpdateProcess?(peer: WalletPeer): Promise<PinnedWallet>;
   bindUpdateProcess?(target: WalletProcessTarget, signal: AbortSignal): Promise<WalletProcess>;
   verifyPairedService?(pin?:string, agentId?:string):Promise<void>;
@@ -455,6 +463,8 @@ export interface MarketHostDeps {
   /** How often a wallet an earlier build left in the background is asked whether its job is done. Tests set it short. */
   readonly walletUpdateLookMs?: number;
   readonly onState: (state: MarketHostState) => void;
+  /** Display only. A wallet read must never trigger startup or notification catch-up. */
+  readonly onPanelRead?: (state: MarketHostState) => void;
   readonly onEvent: (event: WalletEvent) => void;
   readonly log: (line: string) => void;
 }
@@ -633,6 +643,9 @@ export function readMarketBackupInfo(text: string): MarketBackupInfo | null {
 }
 
 interface Running {
+  panelOverview: WalletOverview;
+  panelRevision: number;
+  readonly checksRoom: boolean;
   readonly updateStatus: boolean;
   legacy?: boolean;
   readonly acpAdmission: boolean;
@@ -1144,6 +1157,7 @@ export class MarketHost {
   #status: MarketHostState["status"] = "off";
   #message: string | null = null;
   #running: Running | null = null;
+  #doorOpen = false;
   #starting: Promise<void> | null = null;
   /** A mainnet child may already have resumed a job before its first overview arrives. */
   #unconnectedChild: { child: ChildProcess; socketPath: string; ownerToken: string; entry: MarketServiceEntry } | null = null;
@@ -1488,6 +1502,9 @@ export class MarketHost {
       message: this.#message,
       practiceAvailable: entry?.kind === "checkout",
       agentId: this.#running?.agentId ?? null,
+      ...(this.#status === "ready" && this.#running?.panelOverview.network === this.#network && {
+        panelOverview: this.#running.panelOverview, panelRevision: this.#running.panelRevision,
+      }),
       places: this.#places[this.#network] ?? {},
       ...(this.#agencLimited() ? { agencLimitReached: true } : {}),
       ...this.#policyState(),
@@ -1753,6 +1770,9 @@ export class MarketHost {
       return;
     }
 
+    // Both the child and a new background wallet start restoring offers during unlock.
+    // A failed listener must leave the wallet usable for everything else.
+    if (network === "mainnet") this.#doorOpen = await this.#deps.keyDoorReady?.() === true;
     if (!this.#canStart(network)) return;
     const dataDir = join(this.#deps.userDataPath, "wallet");
     const socketPath = marketSocketPath(this.#deps.userDataPath, network);
@@ -1878,11 +1898,13 @@ export class MarketHost {
     const overview = read.result;
     // The agent for every chat is the first one that is not tied to a
     // project; a wallet with none gets one.
+    let panelOverview = overview;
     let agentId = overview.agents.find((agent) => agent.scope === null)?.id;
     if (agentId === undefined) {
       const made = await this.#ask(owner, "agents.create", { name: DEFAULT_MARKET_AGENT_NAME });
       if (!made.ok) throw new Error("the wallet did not make the chats' agent");
       agentId = made.result.id;
+      panelOverview = { ...overview, agents: [...overview.agents, made.result] };
     }
     const projectAgents = new Map<string, string>();
     const outsideAgents = new Map<string, Promise<string>>();
@@ -1923,7 +1945,10 @@ export class MarketHost {
     this.#stepAgents.clear();
     this.#workActions.clear();
 
+    const checksRoom = Array.isArray(overview.capabilities) && overview.capabilities.includes("room-ready");
     this.#running = {
+      panelOverview, panelRevision: ++this.#panelRead,
+      checksRoom,
       ...base, legacy, owner, agentId, projectAgents, outsideAgents, agents: new Map(), earning, update, reviewCapable,
       acpAdmission, resident: !startedHere, updateStatus,
       oneJobPerKey: isSellingWallet(overview), discovery, chosenWork, instance,
@@ -1937,6 +1962,12 @@ export class MarketHost {
     this.#restoreLooks = 0;
     this.#jobFailure = null;
     this.#roomNotReady.reset();
+    // Verification can now authenticate the wallet PID. A resident wallet may have
+    // exhausted its short retries while the previous Desktop was closing.
+    if (checksRoom && network === "mainnet" && this.#doorOpen && !update && !base.staleConnection &&
+        !this.#stopped && !this.#quitting && !this.#updateHold && overview.earning === this.#expectedEarning()) {
+      void this.#checkRoom(owner, { ready: true }).catch(() => this.#deps.log("market: the wallet did not answer the room check request"));
+    }
     this.#set("ready");
     if (!this.#stopped) this.#deps.sharedReads?.attach((method, params) => this.call(method, params));
     // Real money that runs with other jobs than Settings now says (an earlier
@@ -2086,6 +2117,7 @@ export class MarketHost {
       ownerToken,
       earn: {
         executor: liveRoom ? local : conditionalRoom ? null : executor,
+        ...(local?.readiness?.argv[2] === "self-test" && network === "mainnet" && this.#deps.keyDoorReady && { waitForKeyDoor: true }),
         ...(liveRoom ? {liveRoom} : conditionalRoom && { conditionalRoom }),
         ...(local && this.#deps.defaultRoomSetting && { defaultRoomSetting: this.#deps.defaultRoomSetting }),
         ...(paired !== null ? { agentExecutors: { [paired.agentId]: paired.executor } } : {}),
@@ -2772,6 +2804,12 @@ export class MarketHost {
    */
   takeRefusal(agentId: string | undefined, said: string, asked: number, code?: string): string | null {
     try {
+      // This specific refusal is a service check still blocking discovery. It
+      // predates the browse. Use only a failure for the currently selected login.
+      if (said === "The service failed its job room check.") {
+        if (!agentId || this.#deps.pairedExecutor?.()?.agentId === agentId) return null;
+        return this.#keptRoomLine(this.#takesNoPaidJobs(agentId));
+      }
       const kind = roomTakeRefusal(said, code);
       if (kind === null) return null;
       if (this.#takesNoPaidJobs(agentId)) return CODEX_PLAN_UNAVAILABLE;
@@ -2805,7 +2843,11 @@ export class MarketHost {
     const asking = (params ?? {}) as { agentId?: unknown; id?: unknown };
     const agentId = typeof asking.agentId === "string" ? asking.agentId
       : typeof asking.id === "string" ? this.#stepAgents.get(asking.id) : undefined;
-    return withTakeWords(method, params, answer, (said, code) => this.takeRefusal(agentId, said, asked, code));
+    return withTakeWords(method, params, answer, (said, code) => {
+      const reason = this.takeRefusal(agentId, said, asked, code);
+      return reason === ROOM_CHECK_UNKNOWN && (method === "work.list" || method === "work.quote")
+        ? "The job room did not pass its check." : reason;
+    });
   }
 
   /** A failed job's plain reason in place of the wallet's "kept failing", where this app knows it. */
@@ -2957,6 +2999,24 @@ export class MarketHost {
     }
   }
 
+  // Reuse reads made by Settings, the room watch and the panel. A slow overview
+  // requested before an Earns answer must not switch the row back afterwards.
+  #panelRead = 0;
+  #publishPanel(job?: JobView): void {
+    // A renderer closing during the reply cannot change the outcome of an owner action.
+    try {
+      if (this.#status === "ready") this.#deps.onPanelRead?.(job ? { ...this.state, panelJob: job } : this.state);
+    } catch { /* The next window reads the wallet again. */ }
+  }
+
+  #showAgent(owner: WalletClient, agent: AgentView): void {
+    const running = this.#running;
+    if (running?.owner !== owner || !agent?.earn || !running.panelOverview.agents.some(a => a.id === agent.id)) return;
+    running.panelRevision = ++this.#panelRead;
+    running.panelOverview = { ...running.panelOverview, agents: running.panelOverview.agents.map(a => a.id === agent.id ? agent : a) };
+    this.#publishPanel();
+  }
+
   async #ownerCall(method: WalletMethod, params: unknown, allowed?: () => boolean): Promise<MarketCallResult> {
     if (method==="earn.offer" || method==="earn.approveFunding" || (method==="work.decide" && (params as {approve:boolean}).approve)) {
       const terms=params as { action?:string;kind?:string;enabled?:boolean;offer?:{terms?:{servicePin?:{digest:string}}};terms?:{servicePin?:{digest:string}} };
@@ -2975,6 +3035,7 @@ export class MarketHost {
     if (taking !== undefined) this.#takes.set(taking, (this.#takes.get(taking) ?? 0) + 1);
     let answer: MarketCallResult;
     const current = this.#running;
+    const revision = method === "overview" ? ++this.#panelRead : 0;
     try {
       answer = this.#takeWords(method, params, await this.#callWallet(method, params, allowed), asked);
     } finally {
@@ -2990,7 +3051,18 @@ export class MarketHost {
       this.#noteDisplayPrice(answer.result as WalletOverview);
       // The wallet's own states: a take shown as taking (`presentRoomStates`) is no recovery of its room (review of 0.1.24).
       this.noteAgentStates(answer.result as Pick<WalletOverview, "agents">, asked);
-      answer = { ok: true, result: this.#withRoomStates(answer.result) };
+      const overview = this.#withRoomStates(answer.result) as WalletOverview;
+      answer = { ok: true, result: overview };
+      if (current && current === this.#running && revision > current.panelRevision && overview.network === this.#network) {
+        current.panelRevision = revision;
+        current.panelOverview = overview;
+        this.#publishPanel();
+      }
+    }
+    if (answer.ok && current && current === this.#running &&
+        (method === "approvals.decide" || method === "jobs.approve" || method === "jobs.confirmReview")) {
+      const job = (answer.result as { job?: JobView } | null)?.job;
+      if (job?.id) this.#publishPanel(job);
     }
     this.#watchReads(method, answer);
     return answer;
@@ -3081,6 +3153,11 @@ export class MarketHost {
     return this.#stepAgents.get(id);
   }
 
+  /** Optional owner call, also supported while Desktop still carries the preceding wallet client. */
+  #checkRoom(owner: WalletClient, request: { ready: boolean } | { agentId: string }): Promise<unknown> {
+    return (owner.call as (method: string, params: unknown) => Promise<unknown>)("earn.checkRoom", request);
+  }
+
   async #callWallet(method: WalletMethod, params: unknown, allowed?: () => boolean): Promise<MarketCallResult> {
     await this.ensureStarted();
     const running = this.#running;
@@ -3137,6 +3214,15 @@ export class MarketHost {
     if (earnAgent !== null) this.#unsure.delete(earnAgent);
     if (earnAgent !== null && this.#paused.delete(earnAgent)) this.#keepPaused();
     try {
+      const requestRoom = params as { checkRoom?: boolean; agentId?: string; action?: string } | null;
+      if (running.checksRoom && requestRoom?.checkRoom === true && typeof requestRoom.agentId === "string" && requestRoom.agentId &&
+          (method === "work.list" || (method === "work.quote" && requestRoom.action === "claim")) &&
+          !running.update && !running.staleConnection && !this.#quitting && !this.#replacing && !this.#updateHold && !this.#checkingUpdate &&
+          !this.#finishing && this.#expectedEarning() === "open") {
+        await this.#checkRoom(running.owner, { agentId: requestRoom.agentId });
+        if (this.#running !== running || this.#quitting || this.#replacing || this.#updateHold || this.#stopped)
+          return { ok: false, error: { code: "NOT_AVAILABLE", message: EARNING_WORDS.restarting } };
+      }
       const sending = (running.owner.call as (m: string, p: unknown) => Promise<unknown>)(method, params);
       if (onAgent !== null) {
         this.#onTheirWay(onAgent, request, sending.then(() => true, (error: unknown) => error instanceof WalletClientError && error.code !== "NETWORK"));
@@ -3155,6 +3241,7 @@ export class MarketHost {
       // no answer yet, may still switch it off (review of 0.1.24).
       if (earnAgent !== null && (this.#unanswered.get(earnAgent) ?? 0) <= request) this.#forgetNotBack(earnAgent);
       noteEarning(running.earning, method, result);
+      if (method === "earn.set") this.#showAgent(running.owner, result as AgentView);
       if (method === "agents.create") {
         // A new agent made for a project: its chats use it from now on.
         const made = result as { id?: unknown; scope?: unknown };
@@ -4657,6 +4744,7 @@ export class MarketHost {
     try {
       const asked = Date.now();
       const result = await owner.call(method, params, { signal: controller.signal });
+      if (method === "earn.set") this.#showAgent(owner, result as AgentView);
       if (method === "overview") this.#noteDisplayPrice(result as WalletOverview);
       if (method === "overview") this.noteAgentStates(result as Pick<WalletOverview, "agents">, asked);
       return { ok: true, result };
@@ -5565,6 +5653,7 @@ export class MarketHost {
     if (!manager || !entry) return;
     const socket = marketSocketPath(this.#deps.userDataPath, "mainnet");
     try {
+      this.#doorOpen = await this.#deps.keyDoorReady?.() === true;
       const { spec, state } = await this.#startupRegistration(manager, this.#deps.resolveNode(), base, entry, "mainnet");
       if (state === "no-manager") throw new Error("No service manager.");
       if (state === "inactive") {
@@ -5586,6 +5675,8 @@ export class MarketHost {
             if (opened.mark) this.#keepConnectionMark(spec, opened.mark);
             this.#paidBackground = { manager, spec, ...paid };
             await this.#pinPaidWallet(socket, connection.socket);
+            if (this.#doorOpen && !this.#stopped && !this.#updateHold && this.#expectedEarning() === "open")
+              await atMost(this.#checkRoom(owner, { ready: true }), CONTROL_DEADLINE_MS);
           } finally { owner.close(); }
           rmSync(flag, { force: true });
         }
@@ -5799,6 +5890,10 @@ export class MarketHost {
     const running = this.#running;
     if (running !== null && !wasHandingOver) {
       if (this.#networkOf(running) === "mainnet") this.#listUnsure();
+      // The resident wallet gets the seller's intent back below, but this
+      // Desktop can no longer authenticate a local room (roomWalletPid).
+      if (running.background && running.checksRoom && !running.update && this.#networkOf(running) === "mainnet")
+        await atMost(this.#checkRoom(running.owner, { ready: false }), 500);
       if (running.background !== null && this.#paused.size > 0) {
         this.#quitting = false;
         this.#replacing = false;

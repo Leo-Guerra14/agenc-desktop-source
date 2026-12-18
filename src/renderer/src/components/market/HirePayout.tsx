@@ -14,12 +14,14 @@ export function HirePayout({ quote }: { quote: HirePayoutQuote }) {
       <div><dt>{marketplace}</dt><dd><Dollars amount={quote.maximumMarketplaceFee} /></dd></div>
       <div><dt>Seller keeps at least</dt><dd><Dollars amount={quote.minimumSellerNet} /></dd></div>
       {quote.operatorFee.lamports !== "0" && <div><dt>If the operator cannot receive the fee</dt>
-        <dd>The operator receives zero. The seller keeps at least <Dollars amount={quote.minimumSellerNetIfOperatorCannotReceive} />.</dd>
+        {quote.price.mint
+          ? <dd>The operator gets a USDC credit. The seller share stays the same.</dd>
+          : <dd>The operator receives zero. The seller keeps at least <Dollars amount={quote.minimumSellerNetIfOperatorCannotReceive} />.</dd>}
       </div>}
     </dl>
     <SolDetails rows={[["Exact price", quote.price], [operatorShare, quote.operatorFee], [marketplace, quote.maximumMarketplaceFee],
       ["Seller keeps at least", quote.minimumSellerNet],
-      ...(quote.operatorFee.lamports !== "0" ? [["If the operator cannot receive the fee, the seller keeps at least", quote.minimumSellerNetIfOperatorCannotReceive] as const] : [])]}>
+      ...(!quote.price.mint && quote.operatorFee.lamports !== "0" ? [["If the operator cannot receive the fee, the seller keeps at least", quote.minimumSellerNetIfOperatorCannotReceive] as const] : [])]}>
       {quote.operator && <p>Operator <code style={{ overflowWrap: "anywhere" }}>{quote.operator}</code></p>}
     </SolDetails>
   </>;

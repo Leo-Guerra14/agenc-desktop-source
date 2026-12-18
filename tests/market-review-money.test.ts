@@ -8,7 +8,10 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import type { Money, WalletOverview } from "../src/vendor/agenc-wallet/types.js";
+import type { JobView, Money, WalletOverview } from "../src/vendor/agenc-wallet/types.js";
+import type { ReviewQuote } from "../src/vendor/agenc-wallet/reviews.js";
+import { USDC_MINT } from "../src/vendor/agenc-wallet/format.js";
+import { ReviewTerms } from "../src/renderer/src/components/market/JobReview.js";
 import { reviewAddAmount, reviewPayers, reviewShortfall, reviewTotal } from "../src/renderer/src/components/market/reviewMoney.js";
 import { ReviewNeedsMoney } from "../src/renderer/src/components/market/ReviewNeedsMoney.js";
 
@@ -21,6 +24,43 @@ const overview = (agentCents: number, mainCents = 5000, known = true) => ({
   agents: [{ id: "agent_1", name: "My assistant", address: AGENT, balance: usd(agentCents), balanceKnown: known }],
 }) as unknown as Pick<WalletOverview, "agents" | "main">;
 const quote = (payer: string) => ({ payer, fee: usd(1), rejectionTotal: usd(18), disputeTotal: usd(122) });
+
+describe("a dispute with a USDC bond", () => {
+  const usdc = (units: string): Money => ({ mint: USDC_MINT, decimals: 6, units, lamports: units, usdCents: null });
+  const terms = { ...quote(AGENT), bond: usdc("600000"), disputeRent: usd(121), reviewEndsAt: 1800000000000 } as ReviewQuote;
+  const payers = (units: string, cents = 200) => {
+    const data = overview(cents);
+    data.main.usdcBalance = usdc("5000000");
+    data.agents[0]!.usdcBalance = usdc(units);
+    return reviewPayers(data);
+  };
+
+  it("uses the worker's token balance and names the exact amount to add", () => {
+    const short = reviewShortfall("dispute", terms, payers("599999"))!;
+    expect(short).toMatchObject({ agentId: "agent_1", usdcUnits: "1", lamports: "0" });
+    const html = renderToStaticMarkup(createElement(ReviewNeedsMoney, { short, refresh: () => undefined }));
+    expect(html).toContain("Add 0.000001 USDC to My assistant");
+    expect(reviewShortfall("dispute", terms, payers("600000"))).toBeNull();
+    expect(reviewShortfall("reject", terms, payers("0"))).toBeNull();
+    expect(reviewShortfall("dispute", terms, reviewPayers(overview(200)))).toBeNull();
+  });
+
+  it("keeps the SOL minimum separate when both balances are short", () => {
+    const short = reviewShortfall("dispute", terms, payers("0", 100))!;
+    expect(short).toMatchObject({ usdcUnits: "600000", lamports: "3090880" });
+    expect(short.text).toContain("0.600000 USDC");
+    expect(short.text).toContain("0.00309088 SOL");
+    expect(reviewShortfall("dispute", terms, payers("600000", 100))?.lamports).toBe("3090880");
+  });
+
+  it("itemizes the exact bond, rent and fee on the review card", () => {
+    const html = renderToStaticMarkup(createElement(ReviewTerms, { action: "dispute", quote: terms,
+      job: { price: usdc("1000000") } as JobView, payers: payers("600000") }));
+    expect(html).toContain("0.600000 USDC + 0.0122 SOL");
+    expect(html).toContain("0.0121 SOL");
+    expect(html).toContain("0.0001 SOL");
+  });
+});
 
 describe("the money a turn-down or a dispute needs, said before the press", () => {
   it("says nothing when the agent's own money covers it, even above its daily amount", () => {

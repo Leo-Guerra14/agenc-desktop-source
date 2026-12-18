@@ -12,7 +12,7 @@ import { ServiceRehearsal, type Rehearse } from "./ServiceRehearsal.js";
 import { SellerDetails } from "./SellerQuote.js";
 import { MarketSelect } from "./parts.js";
 
-export function useSellerTerms(offer?: OfferView) {
+export function useSellerTerms(offer?: OfferView, usdc = !!offer?.price.mint) {
   const original = offer?.terms ?? DEFAULT_SELLER_TERMS;
   const [category, setCategory] = useState(original.category);
   const [tags, setTags] = useState(original.tags.join(", "));
@@ -51,6 +51,7 @@ export function useSellerTerms(offer?: OfferView) {
     operatorFeeBps: integer(fee),
   };
   const problem =
+    (usdc && childPolicy ? "Remove supplier terms. Supplier hires require SOL." : null) ??
     (pin === null ? "Rehearse the selected files before publication." : null) ?? sellerTermsProblem(terms) ??
     (sol && (!native || native === "0") ? "Enter a positive price with up to nine decimal places." : null);
   function reset() {
