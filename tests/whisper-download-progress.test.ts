@@ -261,8 +261,10 @@ describe("Whisper model download watcher", () => {
     const advanceScan = async () => {
       await vi.advanceTimersByTimeAsync(500);
       // The timer callback starts async filesystem work without returning its
-      // promise. Let that work finish and queue the next production timer.
-      for (let i = 0; i < 100 && vi.getTimerCount() === 0; i++) {
+      // promise. Let that work finish and queue the next production timer. A busy
+      // disk takes more rounds, so the clock (not faked here) is the limit.
+      const limit = performance.now() + 5_000;
+      while (vi.getTimerCount() === 0 && performance.now() < limit) {
         await new Promise<void>(resolve => setImmediate(resolve));
       }
       expect(vi.getTimerCount()).toBe(1);
