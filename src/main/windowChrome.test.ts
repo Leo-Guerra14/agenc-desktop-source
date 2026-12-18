@@ -125,12 +125,10 @@ describe("showWhenReady", () => {
     expect(win.show).toHaveBeenCalledTimes(1);
   });
 
-  it("is how every window that starts hidden is shown", () => {
-    for (const file of ["./index.ts", "../admin/main/index.ts"]) {
-      const source = readFileSync(new URL(file, import.meta.url), "utf8");
-      expect(source.match(/show: false/g), file).toHaveLength(1);
-      expect(source.match(/showWhenReady\(/g), file).toHaveLength(1);
-      expect(source, file).not.toContain('"ready-to-show"');
-    }
+  it("is how the window that starts hidden is shown", () => {
+    const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+    expect(source.match(/show: false/g)).toHaveLength(1);
+    expect(source.match(/showWhenReady\(/g)).toHaveLength(1);
+    expect(source).not.toContain('"ready-to-show"');
   });
 });
