@@ -135,10 +135,11 @@ npm ci --strict-allow-scripts
 node node_modules/electron/install.js
 npm run typecheck
 npm run build
-xvfb-run --auto-servernum npx vitest run --maxWorkers=2 --testTimeout=30000 --retry=2 --exclude tests/desktop-controls-native.test.ts --exclude "**/node_modules/**"
+npm run test:files -- --testTimeout=30000 --retry=2
+xvfb-run --auto-servernum npm run test:windows -- --testTimeout=30000 --retry=2 --exclude tests/desktop-controls-native.test.ts
 ```
 
-Run the `install.js` line with Node 22, because Node 26 does not unpack the Electron program. Switch back to Node 26.5.0 for the other lines. Some tests open an Electron window, so on Linux without a screen they run under `xvfb-run`. The build comes before the tests because some tests read the built app in `out/`.
+Run the `install.js` line with Node 22, because Node 26 does not unpack the Electron program. Switch back to Node 26.5.0 for the other lines. `npm run test:windows` runs the tests that open an Electron window, one at a time, so on Linux without a screen it needs `xvfb-run`. `npm run test:files` runs all others side by side. The build comes before the tests because some tests read the built app in `out/`.
 
 To run the app in development:
 
