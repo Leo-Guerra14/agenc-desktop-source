@@ -9,6 +9,19 @@ import { expect, it } from "vitest";
 const repo = resolve(import.meta.dirname, "..");
 const electron = createRequire(import.meta.url)("electron") as string;
 
+/**
+ * The menus and filters each section shows today. A setting added later is opened and measured like these, with no
+ * list or number to change here; one that goes missing fails.
+ */
+const KNOWN_MENUS: Readonly<Record<string, readonly string[]>> = {
+  General: ["New sessions", "Permission mode"],
+  Appearance: ["App theme", "Writing cursor"],
+  Whisper: ["Whisper model", "Whisper waveform intensity", "Whisper silence delay", "Whisper microphone sensitivity",
+    "Whisper language", "Whisper output language", "Whisper acceleration"],
+  SSH: ["Remote SSH task"],
+};
+const KNOWN_FILTERS: Readonly<Record<string, readonly string[]>> = { Profile: ["Provider: All", "Model: All"] };
+
 // Actual settings components, isolated Chromium profile, status-only fake IPC.
 // Opening a settings selector must not apply a default or start voice capture.
 it("uses the Providers selector design throughout Settings without changing selection behavior", async () => {
@@ -223,7 +236,11 @@ it("uses the Providers selector design throughout Settings without changing sele
       console.log(`Settings selector screenshots: ${captures}`);
     }
     expect(result.appearances).toHaveLength(48);
-    expect(result.menus).toHaveLength(96);
+    // Every menu opens once in each of the 8 views: two widths, four themes.
+    const opened = new Map<string, number>();
+    for (const { label } of result.menus) opened.set(label, (opened.get(label) ?? 0) + 1);
+    expect([...opened.keys()]).toEqual(expect.arrayContaining(Object.values(KNOWN_MENUS).flat()));
+    for (const [label, views] of opened) expect(views, label).toBe(8);
     expect(result.cursorStyles).toEqual([
       {label:'Soft pill',saved:'pill',applied:'pill'},
       {label:'Fluid beam',saved:'liquid',applied:'liquid'},
@@ -253,7 +270,8 @@ it("uses the Providers selector design throughout Settings without changing sele
     };
     for (const { width, theme, section, reference, state } of result.appearances) {
       const context = JSON.stringify({ width, theme, section });
-      expect(state.triggers, context).toHaveLength(section === "Whisper" ? 7 : ["General", "Profile", "Appearance"].includes(section) ? 2 : section === "Connections" ? 0 : 1);
+      expect(state.triggers.map((trigger: { label: string }) => trigger.label), context)
+        .toEqual(expect.arrayContaining([...KNOWN_MENUS[section] ?? [], ...KNOWN_FILTERS[section] ?? []]));
       expect(state.overflow, context).toBe(false);
       expect(reference.overflow, context).toBe(false);
       expect(state.changes, context).toBe(0);
