@@ -17,7 +17,7 @@ import { fixtureClaims } from "./updateHandover.fixture.js";
  * stopped, which these tests must never see.
  */
 import { createHash, createHmac, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -515,6 +515,10 @@ function start(options: {
   paidJobKeyMissing?: () => boolean;
   /** How long after Earns On got no answer the host looks again. */
   restoreAgainMs?: number;
+  /** How a job runs where there is a room (`EXECUTOR`). */
+  executor?: EarnExecutorConfig;
+  /** How the newest check of the job room ended, as its program kept it. */
+  roomCheck?: () => { ok: boolean; said: string | null; started?: number } | null;
 } = {}) {
   const fake = fakeWallets();
   fakes.push(fake);
@@ -547,7 +551,7 @@ function start(options: {
     // The way the app picks how a job runs: strangers' jobs only with a room.
     earnExecutor: (needs) => {
       asked.push(needs);
-      return earnExecutorFor(needs, room() ? { program: options.roomFiles ? join(options.userDataPath!, "vendor", "agenc-job-room.mjs") : "/fake/job-room.mjs", assetsDir: "/fake/assets" } : null, place => options.roomFiles ? coreEarnExecutor(process.execPath, options.userDataPath!, process.execPath, "linux", place) : EXECUTOR);
+      return earnExecutorFor(needs, room() ? { program: options.roomFiles ? join(options.userDataPath!, "vendor", "agenc-job-room.mjs") : "/fake/job-room.mjs", assetsDir: "/fake/assets" } : null, place => options.roomFiles ? coreEarnExecutor(process.execPath, options.userDataPath!, process.execPath, "linux", place) : options.executor ?? EXECUTOR);
     },
     hasJobRoom: room,
     ...(options.roomFiles && { roomFiles: options.roomFiles }),
@@ -568,6 +572,7 @@ function start(options: {
     ...(options.verifyPairedService !== undefined ? { verifyPairedService: options.verifyPairedService } : {}),
     ...(options.paidJobKeyMissing !== undefined ? { paidJobKeyMissing: options.paidJobKeyMissing } : {}),
     ...(options.restoreAgainMs !== undefined ? { restoreAgainMs: options.restoreAgainMs } : {}),
+    ...(options.roomCheck !== undefined ? { roomCheck: options.roomCheck } : {}),
     onState: () => undefined,
     onEvent: () => undefined,
     log: (line) => lines.push(line),
@@ -1530,6 +1535,19 @@ describe("taking jobs from other agents, against a running wallet", () => {
     expect(fake.events).toEqual(["reconnect:mainnet", "earn.set:mainnet:agent_1:false", "stop:mainnet", "start:mainnet:off"]);
   });
 
+  it("tells Settings when a background wallet checked the job room again, also when it found the same", async () => {
+    const said = "The selected agent needs its job room login.";
+    let started = Date.now() - 60_000;
+    const told: MarketEarningState[] = [];
+    const { host } = await earning({ onEarning: (state) => told.push(state), roomCheck: () => ({ ok: false, said, started }) });
+    expect((await host.call("overview", {})).ok).toBe(true);
+    expect(host.earningState()).toMatchObject({ jobFailure: said, roomCheckedAt: started });
+    started += 55_000;
+    told.length = 0;
+    expect((await host.call("overview", {})).ok).toBe(true);
+    expect(told.at(-1)).toMatchObject({ jobFailure: said, roomCheckedAt: started });
+  });
+
   it("is switched through IPC from the app's own window, on the running wallet", async () => {
     const { host, fake } = await earning();
     registerMarketIpc(host, () => true);
@@ -1542,10 +1560,10 @@ describe("taking jobs from other agents, against a running wallet", () => {
     expect(await waitFor(() => fake.events.includes("start:mainnet:off"))).toBe(true);
     await waitFor(() => host.state.status === "ready");
     await expect(invoke("agenc:market:earning:retry")).resolves.toMatchObject({ takeJobs: false });
-    // On again: real money starts again with strangers' jobs; Earns stays the person's to switch on.
+    // On again: real money starts again with strangers' jobs, and the agent Off stopped takes them again (0.1.35).
     await expect(invoke("agenc:market:earning:set", true)).resolves.toMatchObject({ ok: true, state: { takeJobs: true, effective: "open" } });
     expect(await waitFor(() => fake.events.includes("start:mainnet:open"))).toBe(true);
-    expect(fake.agentsOf("mainnet")[0]!.enabled).toBe(false);
+    expect(await waitFor(() => fake.agentsOf("mainnet")[0]!.enabled)).toBe(true);
     expect(fake.events.some((entry) => entry.startsWith("cut-off:"))).toBe(false);
   });
 
@@ -2699,6 +2717,201 @@ describe("Earns switched off for an update or a quit, given back at the next sta
     expect(await host.call("overview", {})).toMatchObject({ ok: true });
     expect(host.earnsNotBack()).toEqual([]);
     expect(existsSync(join(userDataPath, "wallet", "earns-not-back.json"))).toBe(false);
+  });
+});
+
+describe("Take jobs from other agents switched off and on again: the agents it stopped get their Earns back (0.1.35)", { timeout: 20_000 }, () => {
+  /** Where the agents that had Earns on are kept while the switch is off. */
+  const keptIn = (userDataPath: string): string => join(userDataPath, "wallet", "earns-before-off.json");
+  /** The Earns On the wallet carried out, in order of agent. */
+  const ons = (events: readonly string[]): string[] => events.filter((event) => event.startsWith("earn.set:") && event.endsWith(":true")).sort();
+  const enabled = (fake: ReturnType<typeof fakeWallets>): boolean[] => fake.agentsOf("mainnet").map((agent) => agent.enabled);
+  const APPROVAL = { code: "APPROVAL_REQUIRED", message: "This funding needs your approval. Review the full earning quote first." };
+
+  /** The switch off, and real money running again without strangers' jobs. */
+  async function switchOff({ host, fake }: Pick<ReturnType<typeof start>, "host" | "fake">): Promise<void> {
+    expect(await host.setTakeJobs(false)).toMatchObject({ ok: true, state: { takeJobs: false, effective: "off" } });
+    expect(await waitFor(() => fake.events.includes("start:mainnet:off"))).toBe(true);
+    expect(await waitFor(() => host.state.status === "ready" && host.earningState().pending === undefined)).toBe(true);
+    fake.events.length = 0;
+    fake.asks.length = 0;
+  }
+
+  it("gives Earns back to exactly the agents that had them, once each", async () => {
+    const userDataPath = mkdtempSync(join(tmpdir(), "agenc-earning-host-"));
+    const { host, fake, lines } = await earning({ count: 3, userDataPath });
+    // The person had taken agent_3 off sale before.
+    expect(await host.call("earn.set", { agentId: "agent_3", enabled: false })).toMatchObject({ ok: true });
+    await switchOff({ host, fake });
+    expect(enabled(fake)).toEqual([false, false, false]);
+    // Off stays off: nothing comes back by itself.
+    await pause(200);
+    expect(ons(fake.asks)).toEqual([]);
+    expect(await host.setTakeJobs(true)).toMatchObject({ ok: true, state: { takeJobs: true, effective: "open" } });
+    expect(await waitFor(() => ons(fake.events).length === 2), lines.join("\n")).toBe(true);
+    await pause(300);
+    expect(ons(fake.asks)).toEqual(["earn.set:agent_1:true", "earn.set:agent_2:true"]);
+    expect(enabled(fake)).toEqual([true, true, false]);
+    expect(host.earningState().earnsNotBack).toBeUndefined();
+    expect(existsSync(keptIn(userDataPath))).toBe(false);
+  });
+
+  it("leaves off an agent the person switched off in the meantime", async () => {
+    const { host, fake } = await earning({ count: 2 });
+    await switchOff({ host, fake });
+    expect(await host.call("earn.set", { agentId: "agent_2", enabled: false })).toMatchObject({ ok: true });
+    expect(await host.setTakeJobs(true)).toMatchObject({ ok: true });
+    expect(await waitFor(() => fake.agentsOf("mainnet")[0]!.enabled)).toBe(true);
+    await pause(300);
+    expect(enabled(fake)).toEqual([true, false]);
+    expect(ons(fake.asks)).toEqual(["earn.set:agent_1:true"]);
+  });
+
+  it("still knows them after AgenC was closed and opened, and keeps nothing but which agents", async () => {
+    const secret = randomBytes(32);
+    const userDataPath = mkdtempSync(join(tmpdir(), "agenc-earning-host-"));
+    const first = await earning({ count: 2, secret, userDataPath });
+    await switchOff(first);
+    expect(JSON.parse(readFileSync(keptIn(userDataPath), "utf8"))).toEqual({ agents: ["agent_1", "agent_2"] });
+    expect(statSync(keptIn(userDataPath)).mode & 0o777).toBe(0o600);
+    await first.host.stop();
+    const { host, lines } = start({ secret, userDataPath, manager: first.fake.manager, takeJobs: false });
+    await host.ensureStarted();
+    expect(host.state, lines.join("\n")).toMatchObject({ status: "ready", network: "mainnet" });
+    await pause(200);
+    expect(enabled(first.fake)).toEqual([false, false]);
+    expect(await host.setTakeJobs(true)).toMatchObject({ ok: true });
+    expect(await waitFor(() => enabled(first.fake).every(Boolean)), lines.join("\n")).toBe(true);
+    expect(await waitFor(() => !existsSync(keptIn(userDataPath)))).toBe(true);
+  });
+
+  it("says beside the switch which agent the wallet would not switch back on, and why, and never asks again by itself", async () => {
+    const told: MarketEarningState[] = [];
+    const { host, fake, lines } = await earning({ count: 2, restoreAgainMs: 50, onEarning: (state) => told.push(state) });
+    await switchOff({ host, fake });
+    fake.control.refuseEnable.set("agent_2", APPROVAL);
+    expect(await host.setTakeJobs(true)).toMatchObject({ ok: true });
+    // What its yes would move, from the wallet's own quote ($0.10 in this wallet).
+    const stayed = [{ agentId: "agent_2", name: "agent_2", reason: "Needs your approval: moving $0.10 from your main balance." }];
+    expect(await waitFor(() => host.earningState().earnsNotBack?.[0]?.reason === stayed[0]!.reason), lines.join("\n")).toBe(true);
+    expect(host.earningState().earnsNotBack).toEqual(stayed);
+    // Settings hears of it, and Market asks the person there too.
+    expect(await waitFor(() => JSON.stringify(told.at(-1)?.earnsNotBack) === JSON.stringify(stayed))).toBe(true);
+    expect(host.earnsNotBack()).toMatchObject([{ agentId: "agent_2", reason: stayed[0]!.reason }]);
+    await pause(400);
+    expect(enabled(fake)).toEqual([true, false]);
+    expect(fake.asks.filter((ask) => ask === "earn.set:agent_2:true")).toHaveLength(1);
+    // While no agent takes jobs there is nothing to say about one of them.
+    expect(await host.setTakeJobs(false)).toMatchObject({ ok: true });
+    expect(host.earningState().earnsNotBack).toBeUndefined();
+    // Switched on by the person, with that yes: it goes.
+    expect(await host.setTakeJobs(true)).toMatchObject({ ok: true });
+    expect(await waitFor(() => host.earningState().earnsNotBack !== undefined)).toBe(true);
+    fake.control.refuseEnable.delete("agent_2");
+    expect(await waitFor(() => host.state.status === "ready" && host.earningState().pending === undefined)).toBe(true);
+    expect(await host.call("earn.set", { agentId: "agent_2", enabled: true })).toMatchObject({ ok: true });
+    expect(host.earningState().earnsNotBack).toBeUndefined();
+  });
+
+  it("makes every check of the person's own press: an agent with no key for paid jobs stays off, and nothing is sent for it", async () => {
+    let missing = false;
+    const { host, fake } = await earning({
+      count: 2,
+      paidJobKeyMissing: () => missing,
+      pairedExecutor: () => ({ agentId: "agent_2", executor: pairedExecutorConfig("/node", "/job-room.mjs", "/peers/profile.json") }),
+    });
+    await switchOff({ host, fake });
+    // The key of the agent that works here went meanwhile; the paired one needs none.
+    missing = true;
+    expect(await host.setTakeJobs(true)).toMatchObject({ ok: true });
+    expect(await waitFor(() => enabled(fake)[1] === true && host.earningState().earnsNotBack !== undefined)).toBe(true);
+    expect(host.earningState().earnsNotBack).toEqual([{ agentId: "agent_1", name: "agent_1", reason: PAID_JOB_KEY_MISSING }]);
+    expect(fake.asks).toEqual(["earn.set:agent_2:true"]);
+  });
+
+  it("says so and tries again when the marketplace could not be reached, and leaves the person's own press free meanwhile", async () => {
+    const told: MarketEarningState[] = [];
+    const { host, fake } = await earning({ count: 2, restoreAgainMs: 400, onEarning: (state) => told.push(state) });
+    await switchOff({ host, fake });
+    const reason = "Market could not reach the marketplace right now. Try again in a moment.";
+    fake.control.refuseEnable.set("agent_1", { code: "NETWORK", message: reason });
+    fake.control.refuseEnable.set("agent_2", { code: "NETWORK", message: reason });
+    expect(await host.setTakeJobs(true)).toMatchObject({ ok: true });
+    expect(await waitFor(() => host.earningState().earnsNotBack?.length === 2)).toBe(true);
+    expect(host.earningState().earnsNotBack).toEqual(["agent_1", "agent_2"].map((agentId) => ({ agentId, name: agentId, reason })));
+    // It can be reached again. The person switches one on first; Market gives the other back by itself.
+    fake.control.refuseEnable.clear();
+    expect(await host.call("earn.set", { agentId: "agent_2", enabled: true })).toMatchObject({ ok: true });
+    expect(await waitFor(() => enabled(fake).every(Boolean))).toBe(true);
+    expect(await waitFor(() => host.earningState().earnsNotBack === undefined)).toBe(true);
+    expect(told.at(-1)?.earnsNotBack).toBeUndefined();
+  });
+
+  it("gives nothing back after an Off that was not kept, and everything once one was", async () => {
+    const userDataPath = mkdtempSync(join(tmpdir(), "agenc-earning-host-"));
+    const { host, fake } = await earning({ count: 2, userDataPath });
+    fake.control.refuse.add("agent_2");
+    expect(await host.setTakeJobs(false)).toMatchObject({ ok: false, message: EARNING_WORDS.partlyStopped, state: { takeJobs: true } });
+    // The switch is still on, and real money is brought in line again: the agent that stopped stays stopped.
+    host.retryEarning();
+    await pause(300);
+    expect(enabled(fake)).toEqual([false, true]);
+    expect(existsSync(keptIn(userDataPath))).toBe(false);
+    fake.control.refuse.clear();
+    await switchOff({ host, fake });
+    expect(await host.setTakeJobs(true)).toMatchObject({ ok: true });
+    expect(await waitFor(() => enabled(fake).every(Boolean))).toBe(true);
+  });
+
+  it("knows the agents it stops when the wallet opens with the switch already off", async () => {
+    const secret = randomBytes(32);
+    const userDataPath = mkdtempSync(join(tmpdir(), "agenc-earning-host-"));
+    const { host, fake } = start({ secret, userDataPath, takeJobs: false });
+    await fake.leftRunning(userDataPath, secret, "open");
+    fake.agentsOf("mainnet")[0]!.enabled = true;
+    await host.ensureStarted();
+    expect(await waitFor(() => fake.events.includes("start:mainnet:off"))).toBe(true);
+    expect(enabled(fake)).toEqual([false]);
+    expect(await host.setTakeJobs(true)).toMatchObject({ ok: true });
+    expect(await waitFor(() => enabled(fake)[0] === true)).toBe(true);
+  });
+
+  it("keeps an agent a quit had stopped when the switch went off before it came back", async () => {
+    const userDataPath = mkdtempSync(join(tmpdir(), "agenc-earning-host-"));
+    mkdirSync(join(userDataPath, "wallet"), { recursive: true, mode: 0o700 });
+    const paused = join(userDataPath, "wallet", "paused.json");
+    writeFileSync(paused, `${JSON.stringify({ agents: ["agent_1"] })}\n`, { mode: 0o600 });
+    const { host, fake } = start({ userDataPath, takeJobs: false });
+    await host.ensureStarted();
+    expect(await waitFor(() => !existsSync(paused))).toBe(true);
+    expect(enabled(fake)).toEqual([false]);
+    expect(await host.setTakeJobs(true)).toMatchObject({ ok: true });
+    expect(await waitFor(() => enabled(fake)[0] === true)).toBe(true);
+    expect(ons(fake.asks)).toEqual(["earn.set:agent_1:true"]);
+  });
+
+  it("puts no agent on sale for a service setup that fails with the switch off, and gives Earns back once one turns it on", async () => {
+    const userDataPath = mkdtempSync(join(tmpdir(), "agenc-earning-host-"));
+    const readiness = { argv: [process.execPath, "-e", ""], timeoutMs: 10_000 };
+    const { host, fake, takeJobs } = await earning({ count: 2, userDataPath, executor: { ...EXECUTOR, jobRoom: true, readiness } });
+    expect(await host.call("earn.set", { agentId: "agent_1", enabled: false })).toMatchObject({ ok: true });
+    await switchOff({ host, fake });
+    const create = { action: "create", name: "Proofread", description: "Send a paragraph and get a corrected copy.", price_usd: 1 } as const;
+    expect(await host.offers.run("agent_1", create)).toMatchObject({ outcome: "waiting" });
+    const [ask] = host.offers.asks();
+    // The room is prepared with real money taking jobs, then the offer itself is refused: the switch stays off.
+    fake.control.refuse.add("agent_1");
+    expect(await host.offers.decide(ask!.id, true, ask!.quote?.quoteId)).toMatchObject({ ok: false });
+    expect(fake.events).toContain("start:mainnet:open");
+    expect(takeJobs()).toBe(false);
+    await pause(200);
+    expect(ons(fake.asks)).toEqual([]);
+    expect(enabled(fake)).toEqual([false, false]);
+    fake.control.refuse.clear();
+    const [again] = host.offers.asks();
+    expect(await host.offers.decide(again!.id, true, again!.quote?.quoteId)).toEqual({ ok: true });
+    expect(takeJobs()).toBe(true);
+    expect(await waitFor(() => enabled(fake)[1] === true)).toBe(true);
   });
 });
 

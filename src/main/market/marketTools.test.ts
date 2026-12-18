@@ -841,7 +841,7 @@ describe("market_balance", () => {
     const body = textOf(result);
     expect(body).toMatchObject({
       ok: true,
-      held_in_jobs: "$1.60", held_sol: "0.016 SOL", held_usdc: "0.000000 USDC",
+      held_in_jobs: "$1.60", held_sol: "0.016 SOL", held_usdc: "0.00 USDC",
       jobs_holding_money: 3,
       waiting_for_the_user: 1,
       balance_shown_in: "Market in the sidebar, on Home",
@@ -1158,9 +1158,9 @@ describe("choosing work from chat", () => {
       : { id: "work_claude", job, action: "claim", flows: [], balances: [], charge: usd(1), dailyRemaining: usd(0), expiresAt: 1800000000000 }),
       { sessionId: "bridge-launch", chatSession: "oa-claude" });
     const list = textOf(await client.callTool({ name: "market_work", arguments: { action: "list" } }));
-    expect(list.jobs).toMatchObject([{ reward: "25.000000 USDC", deposit_at_risk: "2.500000 USDC" }]);
+    expect(list.jobs).toMatchObject([{ reward: "25.00 USDC", deposit_at_risk: "2.50 USDC" }]);
     const claim = textOf(await client.callTool({ name: "market_work", arguments: { action: "claim", task: job.task } }));
-    expect(claim.message).toContain("2.500000 USDC");
+    expect(claim.message).toContain("2.50 USDC");
     expect(claim.message).toContain("Tell the person they can review the card under Waiting for you in Market.");
     expect(chatCards.sessionOf("work_claude")).toBe("oa-claude");
     expect(chatCards.sessionOfJob(job.task)).toBe("oa-claude");

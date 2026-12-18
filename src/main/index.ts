@@ -77,7 +77,7 @@ import {
   buildApplicationMenuTemplate,
   type MenuShortcuts,
 } from "./app-menu.js";
-import { watchWindowVisibility, windowChromeOptions } from "./windowChrome.js";
+import { showWhenReady, watchWindowVisibility, windowChromeOptions } from "./windowChrome.js";
 import { resolvePluginLogo } from "./pluginLogos.js";
 import { resolvePackagedAgencHome } from "./privateCoreRuntime.js";
 import { synchronizeDockIcon } from "./dockIcon.js";
@@ -389,10 +389,7 @@ async function createWindowOnce(): Promise<void> {
     }).finally(() => { closingRemoteDecision = false; });
   });
 
-  // A hosted view can emit ready-to-show again after the user hides the window.
-  createdWindow.once("ready-to-show", () => {
-    if (!createdWindow.isDestroyed()) createdWindow.show();
-  });
+  showWhenReady(createdWindow);
 
   // Chromium reports the unthrottled document as visible. Publish the native
   // state for UI effects that only run on screen, including voice capture.

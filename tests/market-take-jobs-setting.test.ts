@@ -6,7 +6,7 @@
  */
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { MarketEarningState } from "../src/shared/market.js";
 import {
@@ -103,6 +103,19 @@ describe("Take jobs from other agents, in Settings > Market", () => {
     expect(refused.match(/role="alert"/g)).toHaveLength(1);
   });
 
+  it("says which agent did not get its Earns back, and why, beside the switch", () => {
+    const on = { takeJobs: true, effective: "open" } as const;
+    const markup = row(state({ ...on, earnsNotBack: [
+      { agentId: "agent_1", name: "Rainy Day Ideas", reason: "Needs your approval: moving $0.10 from your main balance." },
+      { agentId: "agent_2", name: "Codex", reason: null },
+    ] }));
+    expect(markup).toContain("Earns stayed off for Rainy Day Ideas. Needs your approval: moving $0.10 from your main balance. Switch it on in Market.");
+    expect(markup).toContain("Earns stayed off for Codex. Market could not switch it back on. Switch it on in Market.");
+    expect(markup.match(/role="alert"/g)).toHaveLength(2);
+    expect(switchOf(markup)).toContain('aria-checked="true"');
+    expect(row(state(on))).not.toContain("Earns stayed off");
+  });
+
   it("says why, with no switch, where this computer has no job room", () => {
     const none = state({ room: { available: false, reason: MAC } });
     expect(takeJobsLine(none, false)).toBe(`Not available on this computer. ${MAC}`);
@@ -156,6 +169,34 @@ describe("Take jobs from other agents, in Settings > Market", () => {
       takeJobsLine(state({ room: { available: false, reason: MAC } }), false),
     ];
     for (const line of lines) expect(line, line).not.toMatch(/[–—]/);
+  });
+});
+
+describe("an old failure of the job room's check", () => {
+  const LOGIN = "The selected agent needs its job room login.";
+  const now = Date.UTC(2026, 11, 18, 7, 30);
+  const old = { takeJobs: true, effective: "open", jobFailure: LOGIN, roomCheckedAt: now - 14 * 60 * 60_000 } as const;
+  const text = (markup: string): string => markup.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
+  beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"], now }); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("says when the room was checked, and that it is being checked again now", () => {
+    expect(text(row(state(old)))).toContain(`${LOGIN} Checked 14 hours ago. `);
+    expect(text(row(state(old)))).not.toContain("again now");
+    const checking = row(state({ ...old, checkingRoom: true }));
+    expect(text(checking)).toContain(`${LOGIN} Checked 14 hours ago. Checking again now. `);
+    // The failure alone is the alert; how old it is changes by itself and is not announced again.
+    expect(checking).toMatch(new RegExp(`role="alert">${LOGIN.replaceAll(".", "\\.")}</p>`));
+    expect(checking).not.toMatch(/spinner/i);
+    expect(text(row(state({ ...old, roomCheckedAt: now - 2_000 })))).toContain(`${LOGIN} Checked just now. `);
+  });
+
+  it("says no time for a paid job's own failure, nor where the failure is not said", () => {
+    expect(row(state({ ...old, roomCheckedAt: undefined }))).not.toContain("Checked");
+    expect(row(state({ ...old, jobFailure: undefined }))).not.toContain("Checked");
+    expect(row(state({ ...old, jobKey: "Paid jobs need a key." }))).not.toContain("Checked");
+    // The agent's own row says this login line already.
+    expect(row(state({ ...old, paidAgent: { choice: "claude-code", available: true, loginLine: LOGIN } }))).not.toContain("Checked");
   });
 });
 

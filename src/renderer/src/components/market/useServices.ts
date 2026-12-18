@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { Money, ServiceView } from "../../../../vendor/agenc-wallet/types.js";
 import type { DiscoveryPage } from "../../../../vendor/agenc-wallet/discovery.js";
 import type { DiscoveryFilters } from "./ServiceFilters.js";
-import { readServiceWindow, readServicePage, refreshServiceRows, SERVICES_PAGE } from "./discoveryPages.js";
+import { fillServiceRow, readServiceWindow, readServicePage, refreshServiceRows, SERVICES_PAGE } from "./discoveryPages.js";
 import { READ_GAP_MS, rereadMs } from "./readPace.js";
 import { isWindowVisible, onWindowVisibility } from "../../windowVisibility.js";
 
@@ -50,8 +50,11 @@ export interface ServiceSearch {
   readonly readAt: number | null;
   /** The person asked (Refresh): read the rows on screen again now, where they stand. Not held back by the pace. */
   readonly refreshNow: () => void;
-  /** A row is open (a hire form): the list is not read again by itself until it closes, so nothing moves under it. */
-  readonly hold: (held: boolean) => void;
+  /**
+   * The listing of the open row (a hire form), or null: nothing in the list moves under it until it closes. Only what
+   * is not read yet about that service is read again, and filled in where it stands (0.1.35).
+   */
+  readonly hold: (listing: string | null) => void;
   /** The person used Hire: it goes on reading by itself for `HIRE_FOLLOW_MS` from now. */
   readonly attend: () => void;
 }
@@ -95,6 +98,9 @@ export interface ServiceSearchOptions {
 
 type ReadMode = "initial" | "refresh" | "reload" | "follow" | "asked";
 
+/** Something about this service is still being read. */
+const stillLoading = (row: ServiceView): boolean => row.details === "loading" || row.record === "loading";
+
 /**
  * What is on offer. `shown`: whether Hire is on screen. Rows still loading are read again only then (0.1.20 D4:
  * Hire stays mounted behind Home and Jobs, and its 1.5 s re-read of every row went on there).
@@ -104,6 +110,9 @@ type ReadMode = "initial" | "refresh" | "reload" | "follow" | "asked";
  * never while a row is open. A read it makes by itself that fails keeps the list as it was, says nothing and waits
  * longer each time (`rereadMs`); the list says how old it is (`readAt`). Nothing is read by itself while Market is
  * offline, or more than `HIRE_FOLLOW_MS` after the person last opened or used Hire.
+ *
+ * A row opened before its seller's record or its description was read is asked about again at the pace of rows still
+ * loading until both are there (0.1.35: the hire form said "Reading who offers it…" for as long as it was open).
  */
 export function useServices(enabled: boolean, reader?: Parameters<typeof readServicePage>[2], scope?: string, shown = true,
   options: ServiceSearchOptions = {}): ServiceSearch {
@@ -115,7 +124,7 @@ export function useServices(enabled: boolean, reader?: Parameters<typeof readSer
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [held, setHeld] = useState(false);
+  const [held, setHeld] = useState<string | null>(null);
   const [attention, setAttention] = useState(() => Date.now());
   /** Bumped when a read ends, so the next one is timed from it. */
   const [ended, setEnded] = useState(0);
@@ -130,9 +139,13 @@ export function useServices(enabled: boolean, reader?: Parameters<typeof readSer
   const opened = useRef(0);
   const first = useRef(true);
   const refreshing = useRef(false);
+  /** The open row's listing, while the list shows it. */
+  const openListing = useRef<string | null>(null);
   const read = useCallback(async (rows: number, mode: ReadMode) => {
     const mine = ++sequence.current;
     const current = () => mine === sequence.current;
+    // Begun by itself under an open row: its answer only fills in what that row still lacks.
+    const underRow = (mode === "refresh" || mode === "follow") && openListing.current !== null;
     const started = Date.now();
     lastRead.current = started;
     refreshing.current = true;
@@ -140,12 +153,14 @@ export function useServices(enabled: boolean, reader?: Parameters<typeof readSer
     try {
       const answer = await readServiceWindow({ ...filters, query: query.trim() || undefined }, rows, current, reader);
       if (!current()) return;
+      const listing = underRow ? openListing.current : null;
       setResult((previous) => {
         if (mode === "initial" || mode === "reload" || !previous) return answer;
+        if (listing !== null) return { ...previous, services: fillServiceRow(previous.services, answer.services, listing) };
         return { ...answer, services: refreshServiceRows(previous.services, answer.services) };
       });
       // Rows that could not be checked against the chain are as the site's list had them: the list is no fresher.
-      setReadAt((last) => (answer.unchecked && last !== null ? last : started));
+      if (listing === null) setReadAt((last) => (answer.unchecked && last !== null ? last : started));
       if (scope !== undefined && query.trim() === "" && Object.keys(filters).length === 0 && !answer.unchecked) {
         warmPages.set(scope, { page: answer, at: started });
       }
@@ -154,7 +169,7 @@ export function useServices(enabled: boolean, reader?: Parameters<typeof readSer
     } catch (failure) {
       if (!current()) return;
       // A read made by itself keeps the list and waits longer next time; the list says how old it is.
-      if (mode === "follow") failures.current++;
+      if (mode === "follow" || underRow) failures.current++;
       else setError(failure instanceof Error ? failure.message : "The marketplace could not be reached.");
     } finally {
       if (current()) {
@@ -193,7 +208,11 @@ export function useServices(enabled: boolean, reader?: Parameters<typeof readSer
   const refreshShown = useCallback(() => {
     if (enabled && result && !loadingMore && !refreshing.current) void read(count, "refresh");
   }, [enabled, result, count, loadingMore, read]);
-  const waiting = result?.pending || result?.services.some((row) => row.details === "loading" || row.record === "loading");
+  const openRow = result?.services.find((row) => row.listing === held);
+  openListing.current = openRow?.listing ?? null;
+  const formOpen = openRow !== undefined;
+  const waiting = openRow ? stillLoading(openRow) || openRow.record === "unavailable"
+    : result?.pending || result?.services.some(stillLoading);
   // Rows still loading are read again while Hire is on screen: 10 s, 10 s, 20 s, 40 s, 80 s, then every 2 minutes
   // (`rereadMs`; every 1.5 s before 0.1.20 D4). The count starts again once nothing is loading.
   useEffect(() => {
@@ -210,20 +229,20 @@ export function useServices(enabled: boolean, reader?: Parameters<typeof readSer
 
   // One timer for every read the list makes by itself.
   useEffect(() => {
-    if (!onScreen || held || loadingMore || error !== null || result === null) return;
+    if (!onScreen || loadingMore || error !== null || result === null) return;
     const now = Date.now();
     if (waiting) {
       const timer = setTimeout(() => { retries.current++; refreshShown(); }, rereadMs(0, retries.current + 1));
       return () => clearTimeout(timer);
     }
-    if (!follow || offline || now - attention >= HIRE_FOLLOW_MS) return;
+    if (formOpen || !follow || offline || now - attention >= HIRE_FOLLOW_MS) return;
     // Opened again: read once the last read is 10 s old. Otherwise every 20 s, later while reads fail.
     const gap = opened.current > lastRead.current ? READ_GAP_MS : rereadMs(HIRE_READ_MS, failures.current);
     const timer = setTimeout(() => {
       if (!refreshing.current && Date.now() - attention < HIRE_FOLLOW_MS) void read(count, "follow");
     }, Math.max(0, lastRead.current + gap - now));
     return () => clearTimeout(timer);
-  }, [onScreen, held, loadingMore, error, result, waiting, follow, offline, attention, ended, count, read, refreshShown]);
+  }, [onScreen, formOpen, loadingMore, error, result, waiting, follow, offline, attention, ended, count, read, refreshShown]);
 
   const more = useCallback(async () => {
     if (!result || count >= result.total || loadingMore || !enabled) return;
@@ -270,7 +289,11 @@ export function useServices(enabled: boolean, reader?: Parameters<typeof readSer
     failures.current = 0;
     void read(Math.max(1, count), "asked");
   }, [enabled, result, loadingMore, count, read]);
-  const hold = useCallback((next: boolean) => setHeld(next), []);
+  const hold = useCallback((listing: string | null) => {
+    // The person looks at this service now: what is missing about it is read soon, whatever the list waited before.
+    if (listing !== null) retries.current = 0;
+    setHeld(listing);
+  }, []);
   const attend = useCallback(() => setAttention(Date.now()), []);
   return { filters, setFilters, query, setQuery, nextOffset: count, pending: result?.pending === true,
     recordsUnavailable: result?.recordsUnavailable === true, services: result?.services ?? null,

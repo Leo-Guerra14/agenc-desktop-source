@@ -944,6 +944,7 @@ function JobRow({ job, stale, features, agentName, focused, onFocused, refresh, 
                 View the receipt
               </button>
             )}
+            {held && <MarketTicker text="checking this job again" />}
           </div>
           <JobReceipt job={whole}>
             {whole.operatorPayment && <PayoutReceipt payment={whole.operatorPayment} />}

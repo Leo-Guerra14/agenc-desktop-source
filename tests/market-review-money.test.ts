@@ -48,7 +48,7 @@ describe("a dispute with a USDC bond", () => {
   it("keeps the SOL minimum separate when both balances are short", () => {
     const short = reviewShortfall("dispute", terms, payers("0", 100))!;
     expect(short).toMatchObject({ usdcUnits: "600000", lamports: "3090880" });
-    expect(short.text).toContain("0.600000 USDC");
+    expect(short.text).toContain("0.60 USDC");
     expect(short.text).toContain("0.00309088 SOL");
     expect(reviewShortfall("dispute", terms, payers("600000", 100))?.lamports).toBe("3090880");
   });
@@ -56,7 +56,7 @@ describe("a dispute with a USDC bond", () => {
   it("itemizes the exact bond, rent and fee on the review card", () => {
     const html = renderToStaticMarkup(createElement(ReviewTerms, { action: "dispute", quote: terms,
       job: { price: usdc("1000000") } as JobView, payers: payers("600000") }));
-    expect(html).toContain("0.600000 USDC + 0.0122 SOL");
+    expect(html).toContain("0.60 USDC + 0.0122 SOL");
     expect(html).toContain("0.0121 SOL");
     expect(html).toContain("0.0001 SOL");
   });

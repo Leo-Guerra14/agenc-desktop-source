@@ -6,7 +6,7 @@ import type { MarketHostState } from "../src/shared/market.js";
 import type { WalletEvent } from "../src/vendor/agenc-wallet/protocol.js";
 import type { JobView } from "../src/vendor/agenc-wallet/types.js";
 import { deliveredJob, NETWORK } from "./helpers/market-read-counter.js";
-import { buttonNamed, installMiniDom, MiniEvent, type MiniDom } from "./helpers/mini-dom.js";
+import { buttonNamed, installMiniDom, MiniElement, MiniEvent, type MiniDom } from "./helpers/mini-dom.js";
 
 let dom: MiniDom;
 let root: Root;
@@ -30,11 +30,23 @@ afterEach(async () => {
 const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 const row = () => dom.document.querySelector(".market-job-row")?.textContent;
 const held = () => dom.document.querySelectorAll(".market-job-panel").map(panel => panel.hasAttribute("disabled"));
+/** The same wait in steps, so React draws and reads between timers as it does in the app. */
+const run = async (ms: number, each?: () => void) => {
+  for (let left = ms; left > 0; left -= 250) {
+    await advance(Math.min(250, left));
+    each?.();
+  }
+};
+const later = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 const otherDelivery = (): JobView => ({ ...deliveredJob(), id: "job_other", task: "OtherTask" });
 const waiting = (): JobView => ({
   ...deliveredJob(), status: "waiting", statusText: "Waiting for the provider to start.",
   canApprove: false, result: null, autoApproveAt: null,
 });
+const openRow = (index = 0) => act(async () => { dom.document.querySelectorAll(".market-job-row")[index]!.dispatchEvent(new MiniEvent("click")); });
+/** How many cancel buttons are on screen and free to press: neither the button nor the card around it is disabled. */
+const cancels = () => dom.document.querySelectorAll("button")
+  .filter(node => node.textContent.trim() === "Cancel and get the price back" && node.closest("[disabled]") === null).length;
 
 /** Mount just the panel so each change can be checked against the list reads. */
 async function show(job: JobView, host: Partial<MarketHostState> = {}, others: JobView[] = []) {
@@ -46,7 +58,17 @@ async function show(job: JobView, host: Partial<MarketHostState> = {}, others: J
   let push: ((state: MarketHostState) => void) | undefined;
   const reads = { buying: 0, working: 0, overview: 0 };
   const fresh: boolean[] = [];
-  const state = { job, delay: 0, workingDelay: 0, fail: false as boolean | JobView["role"], offline: false };
+  const state = { job, delay: 0, workingDelay: 0, fail: false as boolean | JobView["role"], offline: false,
+    /** The balances are asked for and never answer. */
+    parked: false,
+    /** Only the activity list fails. */
+    activityFails: false,
+    /** What a cancel returns, in the wallet's words. Its list rows say it too. */
+    quote: "Cancelling refunds the full price.",
+    /** What the wallet does for `jobs.get` before it answers. */
+    look: undefined as ((jobId: string) => Promise<void>) | undefined };
+  const whole = { asked: 0, answered: 0 };
+  const view = (row: JobView): JobView => ({ ...row, ...(row.status === "waiting" && row.canRefund && { refundQuote: state.quote }) });
   dom.window.agenc = {
     ...mock,
     marketState: async () => ({ ...await mock.marketState(true), refreshSeconds: { marketPanel: 900, settingsOverview: 800 }, ...host }),
@@ -56,17 +78,26 @@ async function show(job: JobView, host: Partial<MarketHostState> = {}, others: J
       if (method === "overview") {
         reads.overview++;
         fresh.push("fresh" in params && params.fresh === true);
+        if (state.parked) return new Promise(() => {});
         if (state.offline) return { ok: true, result: { network: "sandbox", agents: [], offline: true } };
       }
+      if (method === "activity.list" && state.activityFails) return NETWORK;
       if (method === "jobs.list") {
         reads[params.role]++;
-        const jobs = [state.job, ...others].filter(row => row.role === params.role).map(row => ({ ...row }));
+        const jobs = [state.job, ...others].filter(row => row.role === params.role).map(view);
         const delay = state.delay + (params.role === "working" ? state.workingDelay : 0);
         if (delay) await new Promise(resolve => setTimeout(resolve, delay));
         return state.fail === true || state.fail === params.role ? NETWORK : { ok: true, result: { jobs } };
       }
+      if (method === "jobs.get") {
+        whole.asked++;
+        await state.look?.(params.jobId);
+      }
       const current = others.find(row => row.id === params.jobId) ?? state.job;
-      if (method === "jobs.get") return { ok: true, result: { job: current } };
+      if (method === "jobs.get") {
+        whole.answered++;
+        return { ok: true, result: { job: { ...view(current), previewTruncated: false } } };
+      }
       if (method === "jobs.reviewRecord") return { ok: true, result: {
         quote: { id: current.id, canPay: current.canApprove, actions: ["reject"], deliveryHash: current.result?.hash,
           fee: current.price, bond: current.price, disputeRent: current.price, rejectionRent: current.price,
@@ -85,7 +116,15 @@ async function show(job: JobView, host: Partial<MarketHostState> = {}, others: J
   await act(async () => root.render(createElement(Panel)));
   const emit = (change: WalletEvent = { type: "job", jobId: job.id }) => act(async () => { event?.(change); });
   const answer = (job: JobView) => act(async () => { push?.({ ...await mock.marketState(true), panelJob: job }); });
-  return { reads, state, emit, fresh, answer };
+  /** The wallet saves its record of a job and says so. */
+  const change = (patch: Partial<JobView> = {}, jobId = job.id) => {
+    const saved = (row: JobView) => ({ ...row, ...patch, updatedAt: Date.now() });
+    const other = others.findIndex(row => row.id === jobId);
+    if (other < 0) state.job = saved(state.job);
+    else others[other] = saved(others[other]!);
+    event?.({ type: "job", jobId });
+  };
+  return { reads, state, emit, fresh, answer, whole, change };
 }
 
 it("updates a waiting buyer card on a burst of job events without refreshing balances", async () => {
@@ -189,6 +228,10 @@ it.each(["list", "full", "offline"])("holds every card after a failed or offline
   await advance(2_000);
   expect(reads.overview).toBe(problem === "list" ? 1 : 2);
   expect(held()).toEqual([true, true]);
+  // Reads work again: the cards do not wait for the 15 minutes the server asks for between reads.
+  Object.assign(state, { offline: false, fail: false });
+  await run(21_000);
+  expect(held()).toEqual([false, false]);
 });
 
 it("keeps all cards held on wake until the new full read, then only jobs changed during it", async () => {
@@ -347,11 +390,23 @@ it("paces a single trailing list read for events during an older read", async ()
 it("keeps the previous receipt and backs off when the list fails", async () => {
   const { reads, state, emit } = await show({ ...deliveredJob(), status: "paid", canApprove: false, statusText: "Paid to the provider." });
   state.fail = true;
+  let last = Date.now();
   await emit();
   await advance(2_000);
-  for (let i = 0; i < 6; i++) { await emit(); await advance(20_000); }
-  expect(row()).toContain("Paid to the provider.");
   expect(reads).toEqual({ buying: 2, working: 2, overview: 1 });
+  // The server asks for 15 minutes between reads. A held card tries sooner, then later each time. Events change nothing.
+  const waits: number[] = [];
+  for (let second = 0; second < 630; second++) {
+    const before = reads.buying;
+    if (second % 20 === 0) await emit();
+    await advance(1_000);
+    if (reads.buying === before) continue;
+    waits.push((Date.now() - last) / 1_000);
+    last = Date.now();
+  }
+  expect(waits).toEqual([20, 40, 80, 160, 320]);
+  expect(row()).toContain("Paid to the provider.");
+  expect(reads).toEqual({ buying: 7, working: 7, overview: 6 });
 });
 
 it("backs off a failed covered read, then accepts the next event without a wake", async () => {
@@ -373,11 +428,215 @@ it("backs off a failed covered read, then accepts the next event without a wake"
   expect(reads).toEqual({ buying: 3, working: 3, overview: 1 });
 });
 
-it.each(["refreshesSlower", "agencLimitReached"])("does no early corrections under %s", async flag => {
-  const { reads, emit } = await show(waiting(), { [flag]: true });
-  await emit();
-  await advance(120_000);
+it.each(["refreshesSlower", "agencLimitReached"])("reads early under %s only to end a hold, once for many events", async flag => {
+  const { reads, emit } = await show(deliveredJob(), { [flag]: true });
+  await emit({ type: "overview" });
+  await run(120_000);
   expect(reads).toEqual({ buying: 1, working: 1, overview: 1 });
+  for (let i = 0; i < 10; i++) await emit();
+  expect(held()).toEqual([true]);
+  await run(1_000);
+  expect(held()).toEqual([false]);
+  for (let i = 0; i < 10; i++) await emit();
+  await run(21_000);
+  expect(held()).toEqual([false]);
+  await run(120_000);
+  expect(reads).toEqual({ buying: 3, working: 3, overview: 1 });
+});
+
+/**
+ * A hire nobody holds. The wallet looks at the chain before it answers `jobs.get`. For such a job that moves the
+ * refund time by a few milliseconds, so the wallet saves the job again and reports a change (`#stepTrack`).
+ */
+async function showOpenHire(looking = 4_500) {
+  const market = await show({ ...waiting(), canRefund: true, autoRefundAt: Date.now() + 3_600_000 });
+  market.state.look = async () => {
+    await later(looking);
+    market.change({ autoRefundAt: market.state.job.autoRefundAt! + 7 });
+    await later(500);
+  };
+  await openRow();
+  return market;
+}
+
+it("reads an unchanged open hire whole once and keeps its cancel button through list refreshes (0.1.34, seen live)", async () => {
+  const { emit, reads, whole } = await showOpenHire();
+  await run(15_000);
+  expect(cancels()).toBe(1);
+  for (let i = 0; i < 6; i++) {
+    await emit({ type: "overview" });
+    await run(20_000, () => expect(cancels()).toBe(1));
+  }
+  expect(reads.buying).toBeGreaterThanOrEqual(8);
+  expect(whole).toEqual({ asked: 1, answered: 1 });
+});
+
+it("settles two open hires, though each look at one moves the refund time of the other", async () => {
+  // The wallet keeps one reading of the chain's clock. Every look takes a new one, and once a minute the wallet
+  // writes every open job's refund time from the last one.
+  let clock = Date.now() + 3_600_000;
+  const one = { ...waiting(), canRefund: true, autoRefundAt: clock };
+  const others = [{ ...one, id: "job_other", task: "OtherTask" }];
+  const { state, change, whole } = await show(one, {}, others);
+  const save = (jobId: string) => {
+    if ([state.job, ...others].find(row => row.id === jobId)!.autoRefundAt !== clock) change({ autoRefundAt: clock }, jobId);
+  };
+  state.look = async jobId => {
+    await later(1_000);
+    clock += 7;
+    save(jobId);
+    await later(500);
+  };
+  await openRow(0);
+  await openRow(1);
+  for (let minute = 0; minute < 5; minute++) {
+    await run(60_000);
+    expect(cancels()).toBe(2);
+    await act(async () => { for (const { id } of [state.job, ...others]) save(id); });
+  }
+  expect(whole).toEqual({ asked: 2, answered: 2 });
+});
+
+it("keeps the cancel button of a changed hire blocked until its new whole job is there", async () => {
+  const { change, whole } = await showOpenHire();
+  await run(15_000);
+  expect(cancels()).toBe(1);
+  const { asked, answered } = whole;
+  await act(async () => change({ statusText: "The provider took this job and gave it back." }));
+  expect(cancels()).toBe(0);
+  // The new row comes first. The quote the person saw belongs to the job as it was.
+  for (let i = 0; i < 100 && whole.answered === answered; i++) {
+    await run(250);
+    if (whole.answered === answered) expect(cancels()).toBe(0);
+  }
+  expect(row()).toContain("gave it back");
+  await run(15_000);
+  expect(cancels()).toBe(1);
+  expect(whole.asked).toBe(asked + 1);
+});
+
+it("keeps the cancel button blocked when what a cancel returns changed along with the refund time", async () => {
+  const { state, change, whole } = await showOpenHire();
+  await run(15_000);
+  expect(cancels()).toBe(1);
+  const { asked, answered } = whole;
+  // Another cancel has just paid for the one-time record. The row says so before the new whole job is there.
+  state.quote = "Cancelling refunds the full price. The record is already paid.";
+  await act(async () => change({ autoRefundAt: state.job.autoRefundAt! + 7 }));
+  for (let i = 0; i < 100 && whole.answered === answered; i++) {
+    await run(250);
+    if (whole.answered === answered) expect(cancels()).toBe(0);
+  }
+  await run(15_000);
+  expect(cancels()).toBe(1);
+  expect(whole.asked).toBe(asked + 1);
+  // The mini DOM has no native dialog.
+  vi.stubGlobal("HTMLElement", MiniElement);
+  const create = dom.document.createElement.bind(dom.document);
+  vi.spyOn(dom.document, "createElement").mockImplementation(tag =>
+    Object.assign(create(tag), tag === "dialog" && { showModal() {}, close() {} }));
+  await act(async () => { buttonNamed(dom, "Cancel and get the price back")!.dispatchEvent(new MiniEvent("click")); });
+  expect(dom.document.body.textContent).toContain("The record is already paid.");
+});
+
+it.each(["answers without a quote", "fails"])("gets the cancel button back after a busy connection whose read %s", async busy => {
+  const { state, change, whole } = await showOpenHire();
+  const good = state.look;
+  await run(15_000);
+  const { asked } = whole;
+  // A 429 pauses the wallet's checks. A look that fails takes back that nobody holds the job.
+  state.look = async () => {
+    await later(1_000);
+    if (state.job.canRefund) change({ canRefund: false });
+    if (busy === "fails") throw new Error("The Solana connection is busy (429). Background checks are paused.");
+  };
+  await act(async () => change());
+  await run(40_000);
+  expect(cancels()).toBe(0);
+  expect(whole.asked).toBeLessThanOrEqual(asked + 2);
+  // The checks resume: the wallet sees the open job again and says so.
+  state.look = good;
+  await act(async () => change({ canRefund: true }));
+  await run(20_000);
+  expect(cancels()).toBe(1);
+  const settled = whole.asked;
+  await run(120_000, () => expect(cancels()).toBe(1));
+  expect(whole.asked).toBe(settled);
+  expect(settled).toBeLessThanOrEqual(asked + 3);
+});
+
+/** The window goes away and comes back: every card is held until it was read again. */
+async function comeBack() {
+  Object.assign(dom.document, { hidden: true });
+  await act(async () => { dom.document.dispatchEvent(new MiniEvent("visibilitychange")); });
+  await run(30_000);
+  Object.assign(dom.document, { hidden: false });
+  await act(async () => { dom.document.dispatchEvent(new MiniEvent("visibilitychange")); });
+}
+
+it("ends the holds with fresh lists when the balances never answer", async () => {
+  const { state, emit, reads } = await show(deliveredJob());
+  state.parked = true;
+  await comeBack();
+  expect(reads.overview).toBe(2);
+  expect(held()).toEqual([true]);
+  await run(21_000);
+  expect(held()).toEqual([false]);
+  await emit();
+  expect(held()).toEqual([true]);
+  await run(21_000);
+  expect(held()).toEqual([false]);
+  expect(reads.overview).toBe(2);
+});
+
+it("keeps the cards free when only the activity list fails", async () => {
+  const { state, reads } = await show(deliveredJob());
+  state.activityFails = true;
+  await comeBack();
+  await run(1_000);
+  expect(reads).toEqual({ buying: 2, working: 2, overview: 2 });
+  expect(held()).toEqual([false]);
+});
+
+it("ends every hold in a visible window without focus, then rests as the server asks", async () => {
+  Object.assign(dom.document, { hasFocus: () => false });
+  const { emit, reads, fresh } = await show(deliveredJob(), { backgroundPolling: false });
+  for (let i = 0; i < 3; i++) {
+    await emit();
+    expect(held()).toEqual([true]);
+    await run(21_000);
+    expect(held()).toEqual([false]);
+  }
+  const after = { ...reads };
+  await run(300_000);
+  expect(reads).toEqual(after);
+  expect(fresh).not.toContain(true);
+});
+
+it.each(["refreshesSlower", "agencLimitReached"])("corrects a row that disagrees with its whole job under %s", async flag => {
+  const { state } = await show({ ...deliveredJob(), previewTruncated: true, canApprove: false }, { [flag]: true });
+  expect(held()).toEqual([false]);
+  // Opened again, the job is read whole. The wallet now says it can be approved.
+  state.look = async () => { state.job = { ...deliveredJob(), previewTruncated: true }; };
+  await openRow();
+  await openRow();
+  await run(500);
+  expect(held()).toEqual([true]);
+  await run(21_000);
+  expect(held()).toEqual([false]);
+});
+
+it("says that it is checking the job again while the card is held, and only then", async () => {
+  const { state, emit } = await show(deliveredJob());
+  const words = () => dom.document.querySelector(".market-job-panel")!.textContent.includes("checking this job again");
+  expect(words()).toBe(false);
+  state.delay = 3_000;
+  await emit();
+  expect(held()).toEqual([true]);
+  expect(words()).toBe(true);
+  await run(6_000);
+  expect(held()).toEqual([false]);
+  expect(words()).toBe(false);
 });
 
 it("clears the old wallet immediately on a network switch and ignores its late queue and lists", async () => {

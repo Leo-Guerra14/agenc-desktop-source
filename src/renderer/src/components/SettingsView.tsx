@@ -89,7 +89,7 @@ import { CONNECTION_ROWS, ConnectionsSettings } from "./connections/ConnectionsS
 import { GIT_ROWS, GitSettings } from "./GitSettings.js";
 import { GIT_PROJECT_ROWS } from "./GitProjectSettings.js";
 import { MarketIcon } from "./market/MarketIcon.js";
-import { MARKET_ROWS, MarketSettings } from "./market/MarketSettings.js";
+import { MARKET_ROWS, MarketSettings, useRoomRecheck } from "./market/MarketSettings.js";
 import { WHISPER_ROWS, WhisperSettings } from "./WhisperSettings.js";
 import { WhisperIcon } from "./WhisperMode.js";
 import { isWhisperAvailable } from "../whisperMode.js";
@@ -931,6 +931,7 @@ export function SettingsView({
   const [section, setSection] = useState<SettingsSection>(
     startRow?.section ?? (initialSection === "configuration" || initialSection === "daemon" ? "advanced" : initialSection ?? "general"),
   );
+  useRoomRecheck(section === "market");
   const [, forceRender] = useState(0);
   const bump = (): void => forceRender((n) => n + 1);
   const [secretTarget, setSecretTarget] = useState<SecretTarget | null>(null);

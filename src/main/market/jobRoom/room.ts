@@ -37,12 +37,13 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { accessSync, constants, createReadStream, fstatSync, lstatSync, readFileSync, statSync, type BigIntStats } from "node:fs";
-import { chmod, copyFile, mkdir, mkdtemp, open, readdir, rm, writeFile, type FileHandle } from "node:fs/promises";
-import { isAbsolute, join } from "node:path";
+import { chmod, mkdir, mkdtemp, open, readdir, rm, writeFile, type FileHandle } from "node:fs/promises";
+import { dirname, isAbsolute, join } from "node:path";
 import { jobScratchPrefix } from "./jobOwner.js";
 import { MODEL_DISK } from "./connected/channel.js";
 import { kernelCommandLine } from "./kernelLine.js";
-import { checkVzHost, findVzHost, prepareVzRoom, runInVz, VFKIT_PIN, vzDiskProblem, type VzHost } from "./vz.js";
+import { openSharedImage, reclaimSharedImages } from "./sharedImages.js";
+import { checkVzHost, cloneFile, findVzHost, prepareVzRoom, runInVz, VFKIT_PIN, vzDiskProblem, type VzHost } from "./vz.js";
 
 /** Why there is no room on this computer, in words for a log. */
 export class RoomUnavailable extends Error {
@@ -108,6 +109,8 @@ export interface RoomLimits {
   readonly diskBytes: number;
   /** A command that prints more than this is stopped. */
   readonly outputBytes: number;
+  /** Linux: a machine that has not said "ready" after this long is stopped and started once more. 0: no such limit. */
+  readonly readyMs: number;
 }
 
 export const ROOM_LIMITS: RoomLimits = {
@@ -115,6 +118,9 @@ export const ROOM_LIMITS: RoomLimits = {
   cpus: 2,
   diskBytes: 2 * 1024 * 1024 * 1024,
   outputBytes: 4 * 1024 * 1024,
+  // About one start in a thousand hangs before it is ready, its processors asleep for good. A healthy machine is ready
+  // in a second or so: with six at once on two processors, the slowest was done and gone after 7.8 s.
+  readyMs: 12_000,
 };
 
 /** A command's text may be this long. */
@@ -295,8 +301,8 @@ function sameFile(a: ManifestFile, b: ManifestFile): boolean {
  * The kernel and system image a room boots from: the files `pin` names, in
  * `dir`. The folder's own manifest.json only says what it holds; when it says
  * anything other than the pin, the folder is not used. Each file is checked
- * here by its size; its checksum is checked on the room's own copy, which is
- * what boots (`openRoom`).
+ * here by its size; its checksum is checked on the copy that boots
+ * (`openRoom`).
  */
 export function inspectRoomAssets(dir: string, arch: "x86_64" | "aarch64", pin: PinnedManifest | undefined): RoomAssets {
   if (!isAbsolute(dir)) throw new RoomImageError("the system files' folder is not an absolute path");
@@ -482,7 +488,7 @@ export function wallArgs(host: KvmHost, jobDir: string, mergedUsr: boolean, limi
     "--size", String(WALL_TMP_BYTES), "--tmpfs", "/tmp",
     "--size", String(WALL_TMP_BYTES), "--tmpfs", "/dev/shm",
     "--remount-ro", "/dev",
-    // The room's folder holds its own checked copies of the kernel and the system image.
+    // The room's folder: the job's disk and the disks a command arrives on.
     "--ro-bind", jobDir, "/job",
     "--bind", join(jobDir, WORK_DISK), `/job/${WORK_DISK}`,
     ...(modelChannel === true ? ["--bind", join(jobDir, MODEL_DISK), `/job/${MODEL_DISK}`] : []),
@@ -516,17 +522,17 @@ export interface Room {
   privateInput?: import("./roomHooks.js").PrivateRoomInput;
   readonly host: RoomHost;
   readonly assets: RoomAssets;
-  /** The job's folder on the host: the job's disk and the room's own copies of what it boots. */
+  /** The job's folder on the host: the job's disk and, on a Mac, the room's own clones of what it boots. */
   readonly dir: string;
   readonly limits: RoomLimits;
   /** The job's disk is formatted by the first command that gets as far as running. */
   formatted: boolean;
-  /** What the room boots, copied into its folder and checked there (`ownCopies`). */
+  /** What the room boots, checked where it is used (`ownCopies`). */
   readonly own: OwnFiles;
 }
 
 /** A file's identity on the disk: the same file, never touched since it was checked. */
-interface FileIdentity {
+export interface FileIdentity {
   readonly path: string;
   readonly dev: bigint;
   readonly ino: bigint;
@@ -543,6 +549,8 @@ export interface OwnFiles {
   readonly vfkit?: string;
   /** On Linux: the checked files, held open, kernel first; the wall is handed these very files. */
   readonly held?: readonly FileHandle[];
+  /** On Linux: the room's marks beside those files, which other rooms share (sharedImages.ts). */
+  readonly marks?: readonly string[];
   readonly identities: readonly FileIdentity[];
 }
 
@@ -565,7 +573,7 @@ export interface RoomResult {
 const WORK_DISK = "work.img";
 const COMMAND_DISK = "cmd.bin";
 const INBOX_DISK = "inbox.bin";
-/** The room's own copies, under names no list can choose. */
+/** A Mac room's own clones, under names no list can choose. */
 export const OWN_KERNEL = "kernel.bin";
 export const OWN_ROOTFS = "system.img";
 export const OWN_VFKIT = "vfkit";
@@ -578,18 +586,19 @@ function identityOf(path: string, info: BigIntStats): FileIdentity {
   return { path, dev: info.dev, ino: info.ino, size: info.size, mtimeNs: info.mtimeNs, ctimeNs: info.ctimeNs };
 }
 
-function sameIdentity(a: FileIdentity, info: BigIntStats): boolean {
+export function sameIdentity(a: FileIdentity, info: BigIntStats): boolean {
   return a.dev === info.dev && a.ino === info.ino && a.size === info.size && a.mtimeNs === info.mtimeNs && a.ctimeNs === info.ctimeNs;
 }
 
 /** Check one file through one open handle against its pin; its identity, or RoomUnavailable. */
-async function checkedThrough(handle: FileHandle, path: string, pin: { readonly bytes: number; readonly sha256: string }, what: string): Promise<FileIdentity> {
+export async function checkedThrough(handle: FileHandle, path: string, pin: { readonly bytes: number; readonly sha256: string }, what: string): Promise<FileIdentity> {
   const before = await handle.stat({ bigint: true });
   const hash = createHash("sha256");
-  for await (const chunk of handle.createReadStream({ autoClose: false, start: 0 })) hash.update(chunk as Buffer);
+  const listed = before.isFile() && before.size === BigInt(pin.bytes);
+  if (listed) for await (const chunk of handle.createReadStream({ autoClose: false, start: 0 })) hash.update(chunk as Buffer);
   const after = await handle.stat({ bigint: true });
   const identity = identityOf(path, before);
-  if (!before.isFile() || before.size !== BigInt(pin.bytes) || hash.digest("hex") !== pin.sha256 || !sameIdentity(identity, after)) {
+  if (!listed || hash.digest("hex") !== pin.sha256 || !sameIdentity(identity, after)) {
     throw new RoomImageError(`the ${what} is not the one this copy of AgenC trusts`);
   }
   return identity;
@@ -604,16 +613,18 @@ export const WALL_ROOTFS = "/room/system.img";
  * used, and kept from changing after:
  *
  * - On a Mac, a clone of the kernel, the system image and vfkit in the room's
- *   private folder (free and instant on APFS), each checked there through one
- *   open file. vfkit and Apple's machine process open them by name, so the
- *   room's folder is what they are given.
- * - On Linux, private copies of the kernel and system image. The room keeps
- *   the verified descriptors open. Bubblewrap binds them with `--ro-bind-fd`.
+ *   private folder, which on APFS writes nothing (`cloneFile`), each checked
+ *   there through one open file. vfkit and Apple's machine process open them
+ *   by name, so the room's folder is what they are given.
+ * - On Linux, the one private copy of the kernel and of the system image that
+ *   the rooms share (`openSharedImage`). Each room checks them through
+ *   descriptors of its own and keeps those open. Bubblewrap binds them with
+ *   `--ro-bind-fd`.
  *
  * Either way the identity is kept, and a file changed after its check stops
  * the next command (`ownFilesProblem`).
  */
-async function ownCopies(host: RoomHost, assets: RoomAssets, dir: string): Promise<OwnFiles> {
+async function ownCopies(host: RoomHost, assets: RoomAssets, dir: string, rooms: string): Promise<OwnFiles> {
   const system = [
     { from: join(assets.dir, assets.pin.kernel.file), to: join(dir, OWN_KERNEL), pin: assets.pin.kernel, what: "kernel", mode: 0o600 },
     { from: join(assets.dir, assets.pin.rootfs.file), to: join(dir, OWN_ROOTFS), pin: assets.pin.rootfs, what: "system image", mode: 0o600 },
@@ -622,11 +633,18 @@ async function ownCopies(host: RoomHost, assets: RoomAssets, dir: string): Promi
   const vfkit = host.kind === "vz" ? [{from:host.vfkit,to:join(dir,OWN_VFKIT),
     pin:{file:OWN_VFKIT,...VFKIT_PIN},what:"virtual machine program",mode:0o700}] : [];
   const held: FileHandle[] = [];
+  const marks: string[] = [];
   try {
     for (const file of [...system,...vfkit]) {
+      if (host.kind === "kvm") {
+        const shared = await openSharedImage(rooms, file);
+        held.push(shared.handle);
+        marks.push(shared.mark);
+        identities.push(shared.identity);
+        continue;
+      }
       try {
-        await copyFile(file.from,file.to,constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
-        await chmod(file.to,file.mode);
+        await cloneFile(file.from,file.to,file.mode);
       } catch { throw new RoomUnavailable(`the ${file.what} could not be copied into the room`); }
       const handle=await open(file.to,constants.O_RDONLY | constants.O_NOFOLLOW);
       held.push(handle);
@@ -635,10 +653,11 @@ async function ownCopies(host: RoomHost, assets: RoomAssets, dir: string): Promi
         throw new RoomImageError(`the ${file.what} is not the one this copy of AgenC trusts`);
       identities.push(identity);
     }
-    if (host.kind === "kvm") return {kernel:WALL_KERNEL,rootfs:WALL_ROOTFS,held:held.splice(0),identities};
+    if (host.kind === "kvm") return {kernel:WALL_KERNEL,rootfs:WALL_ROOTFS,held:held.splice(0),marks:marks.splice(0),identities};
     return {kernel:join(dir,OWN_KERNEL),rootfs:join(dir,OWN_ROOTFS),vfkit:join(dir,OWN_VFKIT),identities};
   } finally {
     for (const handle of held) await handle.close();
+    for (const mark of marks) await rm(mark,{recursive:true,force:true});
   }
 }
 
@@ -658,12 +677,12 @@ export function lastCheck(room: Room, signal: AbortSignal | undefined): string |
   return ownFilesProblem(room);
 }
 
-/** Why the room's own copies are not the ones it checked, or null when they are. */
+/** Why the files the room boots are not the ones it checked, or null when they are. */
 export function ownFilesProblem(room: Room): string | null {
   for (const [index, identity] of room.own.identities.entries()) {
     let info: BigIntStats;
     try {
-      // Held open (Linux): the open file itself. Copied (Mac): the copy by its name.
+      // Held open (Linux): the open file itself. Cloned (Mac): the clone by its name.
       const handle = room.own.held?.[index];
       info = handle !== undefined ? fstatSync(handle.fd, { bigint: true }) : lstatSync(identity.path, { bigint: true });
     } catch {
@@ -680,6 +699,8 @@ export async function openRoom(
   assets: RoomAssets,
   dir: string,
   limits: RoomLimits = ROOM_LIMITS,
+  /** The jobs' folder, where Linux rooms share their system files. Named when `dir` is not right in it. */
+  rooms: string = dirname(dir),
 ): Promise<Room> {
   if (!isAbsolute(dir)) throw new RangeError("a room needs an absolute folder");
   await mkdir(dir, { recursive: true, mode: 0o700 });
@@ -696,8 +717,9 @@ export async function openRoom(
   } finally {
     await disk.close();
   }
-  const own = await ownCopies(host, assets, dir);
+  const own = await ownCopies(host, assets, dir, rooms);
   if (host.kind === "vz") await prepareVzRoom(dir);
+  else reclaimSharedImages(rooms);
   return { host, assets, dir, limits, formatted: false, own };
 }
 
@@ -721,6 +743,7 @@ export async function closeJobRoom(room: Room): Promise<void> {
 /** Throw the room away: the job's disk and everything on it. */
 export async function closeRoom(room: Room): Promise<void> {
   for (const handle of room.own.held ?? []) await handle.close().catch(() => {});
+  for (const mark of room.own.marks ?? []) await rm(mark, { recursive: true, force: true }).catch(() => {});
   await emptyDir(room.dir).catch(() => {});
 }
 
@@ -788,12 +811,22 @@ async function runCommand(room: Room, command: string, timeoutSecs: number, give
     ),
   ];
 
+  const run = (readyMs: number) => runMachine(room, argv, started, timeoutSecs * 1000 + MACHINE_GRACE_MS, readyMs, signal);
+  try {
+    const result = await run(room.limits.readyMs);
+    // Stopped before "ready", so nothing of the command has run: the same disks are started once more.
+    const neverReady = result.timedOut && !result.guestReady && result.failure === null;
+    return neverReady && room.limits.readyMs > 0 ? await run(0) : result;
+  } finally {
+    if (inbox.length > 0) await rm(inboxFile, { force: true }).catch(() => {});
+  }
+}
+
+/** Start the machine once and wait until it has ended. With `readyMs`, one that has said nothing by then is stopped. */
+async function runMachine(room: Room, argv: readonly string[], started: number, limitMs: number, readyMs: number, signal?: AbortSignal): Promise<RoomResult> {
   // From here to the start there is no await (see `lastCheck`).
   const blocked = lastCheck(room, signal);
-  if (blocked !== null) {
-    if (inbox.length > 0) await rm(inboxFile, { force: true }).catch(() => {});
-    return notRun(blocked, Date.now() - started);
-  }
+  if (blocked !== null) return notRun(blocked, Date.now() - started);
   return await new Promise<RoomResult>((resolve) => {
     const child = spawn(argv[0]!, argv.slice(1), {
       // 4 and 5: the checked kernel and system image, held open, which the wall binds in.
@@ -814,10 +847,16 @@ async function runCommand(room: Room, command: string, timeoutSecs: number, give
         child.kill("SIGKILL");
       }
     };
-    const timer = setTimeout(() => {
+    const outOfTime = (): void => {
       timedOut = true;
       kill();
-    }, timeoutSecs * 1000 + MACHINE_GRACE_MS);
+    };
+    const timer = setTimeout(outOfTime, limitMs);
+    // A timer can come before what the guest has already said is read. This looks after that.
+    let look: NodeJS.Immediate | undefined;
+    const readyTimer = readyMs > 0 ? setTimeout(() => {
+      look = setImmediate(() => { if (status === "") outOfTime(); });
+    }, readyMs) : undefined;
     // Stopped from outside: the machine goes now, and this settles once it has.
     let stopped = false;
     const onStop = (): void => {
@@ -846,6 +885,8 @@ async function runCommand(room: Room, command: string, timeoutSecs: number, give
     });
     const finish = (launchError: string | null): void => {
       clearTimeout(timer);
+      clearTimeout(readyTimer);
+      clearImmediate(look);
       signal?.removeEventListener("abort", onStop);
       const exit = /^exit (\d{1,3})$/m.exec(status);
       const failed = /^failed ([a-z-]{1,60})$/m.exec(status);
@@ -863,7 +904,6 @@ async function runCommand(room: Room, command: string, timeoutSecs: number, give
       // command. Only the guest supervisor can write this status channel.
       const guestReady = !!exit || /^ready$/m.test(status);
       if (guestReady) room.formatted = true;
-      if (inbox.length > 0) rm(inboxFile, { force: true }).catch(() => {});
       const importReceipt = status.match(/^imported [0-9a-f]{64} [0-9a-f]{64} [1-9][0-9]*$/m)?.[0];
       resolve({
         output: Buffer.concat(output).toString("utf8"),

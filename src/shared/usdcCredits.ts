@@ -1,6 +1,6 @@
 import type { Money } from "../vendor/agenc-wallet/types.js";
 import type { PaymentOutcome } from "../vendor/agenc-wallet/money-operations.js";
-import { USDC_MINT } from "../vendor/agenc-wallet/format.js";
+import { exactAmount, USDC_MINT } from "../vendor/agenc-wallet/format.js";
 
 /** Optional owner methods. Older bundled clients and services lack this capability. */
 export interface UsdcCredit {
@@ -29,10 +29,8 @@ export function validCredit(amount: Money) {
 }
 
 export function creditAmount(amount: Money): string {
-  const raw = amount.units ?? amount.lamports;
-  if (amount.mint !== USDC_MINT || amount.decimals !== 6 || !/^-?\d+$/.test(raw)) return "USDC unavailable";
-  const digits = raw.replace(/^-/, "").padStart(7, "0");
-  return (raw.startsWith("-") ? "-" : "") + digits.slice(0, -6) + "." + digits.slice(-6) + " USDC";
+  const valid = amount.mint === USDC_MINT && amount.decimals === 6 && /^-?\d+$/.test(amount.units ?? amount.lamports);
+  return valid ? exactAmount(amount) : "USDC unavailable";
 }
 
 export function matchesCollection(quote: CreditQuote, result: PaymentOutcome, signature?: string) {

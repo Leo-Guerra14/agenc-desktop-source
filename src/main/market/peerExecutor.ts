@@ -180,7 +180,7 @@ export async function pinnedRoom(options: {
       );
       const dir = await mkdtemp(join(options.rooms, "paired-"));
       try {
-        const room = await openRoom(host, assets, join(dir, "room"));
+        const room = await openRoom(host, assets, join(dir, "room"), ROOM_LIMITS, options.rooms);
         try {
           const answer = await runServiceBundle(
             room,

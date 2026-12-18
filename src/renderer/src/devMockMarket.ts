@@ -103,6 +103,7 @@ type MarketApi = Pick<
   | "marketSetPaidAgent"
   | "marketSetTakeJobs"
   | "marketRetryEarning"
+  | "marketRecheckRoom"
   | "marketDownloadJobRoom"
   | "marketCancelJobRoomDownload"
   | "onMarketEarning"
@@ -1996,6 +1997,7 @@ export function createMockMarket(): MarketApi {
       switchForAMoment();
       return earningState();
     },
+    marketRecheckRoom: async () => earningState(),
     // The job room's download, where only its files are missing. It goes on by itself and is told on onMarketEarning.
     marketDownloadJobRoom: async () => {
       if (roomDownload !== null && roomDownload.phase !== "failed") return { ok: true, state: earningState() };

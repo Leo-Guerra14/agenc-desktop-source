@@ -759,6 +759,8 @@ const api = {
     ipcRenderer.invoke("agenc:market:earning:set", on),
   /** Try again to bring real money in line with the switch, after Settings said it could not. */
   marketRetryEarning: (): Promise<MarketEarningState> => ipcRenderer.invoke("agenc:market:earning:retry"),
+  /** Settings > Market was opened: an old failure of the job room is checked again; how that goes comes on onMarketEarning. */
+  marketRecheckRoom: (): Promise<MarketEarningState> => ipcRenderer.invoke("agenc:market:earning:recheck"),
   /** Download the job room's system files, where only they are missing; how it goes comes on onMarketEarning. */
   marketDownloadJobRoom: (): Promise<MarketEarningSaveResult> => ipcRenderer.invoke("agenc:market:earning:download"),
   /** Stop that download; what came is kept, and the next download goes on from there. */

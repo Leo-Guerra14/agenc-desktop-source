@@ -175,7 +175,7 @@ QEMU (`vz.ts`). Everything above holds as written; this is what differs.
   program (Apple's `dyld-support.sb`), the system's libraries and frameworks
   to load, sysctl reads, two system services (Apple's virtual machine process,
   and the one that names a program's cache folder, which the framework asks
-  for) and, by exact name, the room's files: its own copies of the kernel and
+  for) and, by exact name, the room's files: its own clones of the kernel and
   the system image and the command's disks to read, the job's disk to read
   and to write its contents (not to remove, rename or change its mode, times
   or attributes), and the three channels it was handed, by number
@@ -200,16 +200,23 @@ QEMU (`vz.ts`). Everything above holds as written; this is what differs.
 - **What boots.** A job program trusts the system files only as its build
   pinned them (`packaging/job-room/<arch>/manifest.json`, built in by
   `scripts/build-job-room.mjs`, `pins.ts`); a folder whose own list says
-  anything else is not used. Each room clones the kernel, the system image and
-  vfkit into its private folder (free on APFS), checks each clone there
-  through one open file, keeps its identity, and boots the clones; a clone
-  changed after its check stops the next command. Linux also takes a private
-  copy of the kernel and root image. It keeps both checked copies open and
-  bubblewrap mounts them read-only with `--ro-bind-fd`. Right before a machine
-  starts, with nothing in between, the room looks once more (`lastCheck`):
-  whether the job was asked to stop, and whether its files are still the ones
-  it checked. A stop asked for while a command is being prepared starts no
-  machine.
+  anything else is not used. Each room on a Mac clones the kernel, the system
+  image and vfkit into its private folder, checks each clone there through one
+  open file, keeps its identity, and boots the clones; a clone changed after
+  its check stops the next command. On APFS the clones write nothing. The
+  system's `cp -c` makes them (`cloneFile`): Node's `COPYFILE_FICLONE` is
+  Linux's call, and on a Mac it copied all 430 MB for every room until 0.1.35.
+  Most Linux disks (ext4) have no clones, so the rooms there share one private
+  copy of the kernel and of each system image, in the jobs' folder
+  (`.room-images/<sha256>/image`, `sharedImages.ts`). It is written once. Each
+  room checks it through a descriptor of its own and keeps that open, and
+  bubblewrap mounts it read-only with `--ro-bind-fd`. A copy changed after its
+  check stops the next command; one that is not the pinned file is never
+  booted, it is made again. A copy no room has used for a day is deleted.
+  Right before a machine starts, with nothing in between, the room looks once
+  more (`lastCheck`): whether the job was asked to stop, and whether its files
+  are still the ones it checked. A stop asked for while a command is being
+  prepared starts no machine.
 - **What the room assumes.** Its own files are written only by this app. A
   program of the person's own, running as the person, could still rewrite a
   checked file in place after that last look and before the machine reads it
@@ -231,13 +238,14 @@ Measured on an M4 Pro, macOS 27.2.1, with vfkit 0.6.4 and the arm64 image
 | What | Measured |
 | --- | --- |
 | One command, start to finish | 0.56 to 0.6 s (with the supervisor; 0.54 s without it) |
-| A room's first command | about 1.0 s: the first start of the room's own copy of vfkit is checked by macOS, and the job disk is formatted |
-| Opening a room (cloning and checking 420 MB) | about 0.9 s, twice a job (the self-test has a room of its own) |
+| A room's first command | about 1.0 s: the first start of the room's own clone of vfkit is checked by macOS, and the job disk is formatted |
+| Opening a room (cloning and checking 430 MB) | about 0.2 s, twice a job (the self-test has a room of its own) |
 | A command importing numpy, pandas, matplotlib and Pillow | 1.0 s |
 | The self-test (its own room, two machines and the vfkit check) | about 4 s |
 | The machine's memory while a command holds 256 MB | 550 to 670 MB at the most (the room allows 2 GB) |
 | The job's disk | 2 GB, sparse: 101 MB on the Mac after the job wrote 100 MB |
-| The system files | 367 MB (kernel 69 MB, system image 298 MB); a room's clones of them take no space |
+| The system files | 367 MB (kernel 69 MB, system image 298 MB); a room's clones of them take no space and write nothing |
+| What the self-test writes on the Mac | 1.3 MB, the job's disk |
 
 At half a second a command, a machine per command stays: keeping one machine
 for a whole job would save about 0.4 s a command, and would let one command's
@@ -367,6 +375,7 @@ goes, and a second look at Core's own connections 15 times a second.
 | --- | --- |
 | `src/main/market/jobRoom/room.ts` | The virtual computer: its exact parts, the outer wall, the limits, running one command |
 | `src/main/market/jobRoom/vz.ts` | The same on a Mac: vfkit's arguments, the Seatbelt wall, what a Mac needs, the pinned vfkit |
+| `src/main/market/jobRoom/sharedImages.ts` | On Linux, the one copy of each system file that the rooms share: made, checked for each room, deleted once unused |
 | `src/main/market/jobRoom/guest/job-init` | The first program inside the machine: mounts the job disk, runs the command as an ordinary user, reports the exit code, powers off |
 | `src/main/market/jobRoom/probe.ts` | The self-test |
 | `src/main/market/jobRoom/guest/inbox.py`, `export.py` | Inside the machine: unpack handed-in pictures, print the finished files |
@@ -402,7 +411,9 @@ The guest's job user may have at most 256 processes and 1,024 open descriptors
 per process. PID 1 remains outside those limits so it can stop the job.
 Guest temporary files are allowed, bounded by the VM's memory, and disappear
 with the command. Only `/work` persists. Reaching the output cap stops the VM
-but does not reformat the job disk on the next command.
+but does not reformat the job disk on the next command. On Linux, a machine
+that has not said it is ready after 12 seconds is stopped and started once
+more: nothing of the command has run by then.
 
 ## Setting one up
 

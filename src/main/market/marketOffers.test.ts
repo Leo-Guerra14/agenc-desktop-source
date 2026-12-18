@@ -1473,7 +1473,7 @@ describe("market_offer with the wallet's funding quote", () => {
     const { offers } = host(w, { askWaitMs: 1, callsFile: file });
     const result = await offers.run("agent_a", tokenOffer, { idempotencyKey: "token" });
     expect(result.outcome).toBe("waiting");
-    for (const text of ["1.000001 USDC", "0.300001 USDC", "0.200000 USDC", "SOL"]) expect(result.message).toContain(text);
+    for (const text of ["1.000001 USDC", "0.300001 USDC", "0.20 USDC", "SOL"]) expect(result.message).toContain(text);
     const ask = offers.asks()[0]!;
     expect(ask.quote?.offerPrice).toEqual(tokenMoney("1000001"));
     expect((await offers.decide(ask.id, true, "wrong-id")).ok).toBe(false);

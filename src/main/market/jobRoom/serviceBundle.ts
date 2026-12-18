@@ -131,7 +131,7 @@ export async function rehearseService(options: { stateDir: string; roomsDir: str
   const dir = await mkdtemp(join(options.roomsDir, "rehearsal-"));
   let result: { files: ExportedFile[]; costUsd: number };
   try {
-    const room = await openRoom(host, assets, join(dir, "room"));
+    const room = await openRoom(host, assets, join(dir, "room"), ROOM_LIMITS, options.roomsDir);
     try { result = await runServiceBundle(room, manifest, draft.files, sample, signal); }
     finally { await closeRoom(room); }
   } finally { await rm(dir, { recursive: true, force: true }); }

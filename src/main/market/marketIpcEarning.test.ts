@@ -43,6 +43,10 @@ function earning(options: { trusted?: boolean } = {}) {
       calls.push("cancel");
       return state();
     },
+    recheckRoom: (): MarketEarningState => {
+      calls.push("recheck");
+      return { ...state(), checkingRoom: true };
+    },
   } as unknown as MarketHost;
   registerMarketIpc(host, () => options.trusted ?? true);
   const mainFrame = {};
@@ -63,6 +67,12 @@ describe("Settings > Market's \"Take jobs from other agents\", through IPC", () 
     const outside = earning({trusted:false});
     expect(() => outside.invoke(channel, "cancel", "codex")).toThrow();
     expect(outside.calls).toEqual([]);
+  });
+
+  it("asks the host to check the job room again, and says what it answers", async () => {
+    const { invoke, calls } = earning();
+    await expect(invoke("agenc:market:earning:recheck")).resolves.toMatchObject({ checkingRoom: true });
+    expect(calls).toEqual(["recheck"]);
   });
 
   it("reads what holds and switches it through the host", async () => {
@@ -92,12 +102,13 @@ describe("Settings > Market's \"Take jobs from other agents\", through IPC", () 
 
   it("refuses anything but the app's own window", async () => {
     const outside = earning({ trusted: false });
-    for (const channel of ["agenc:market:earning:get", "agenc:market:earning:set", "agenc:market:earning:download", "agenc:market:earning:cancel"]) {
+    for (const channel of ["agenc:market:earning:get", "agenc:market:earning:set", "agenc:market:earning:download", "agenc:market:earning:cancel", "agenc:market:earning:recheck"]) {
       await expect(outside.invoke(channel, true)).rejects.toThrow(/MARKET_UNTRUSTED/);
     }
     const frame = earning();
     await expect(frame.invokeFromFrame("agenc:market:earning:set", true)).rejects.toThrow(/MARKET_UNTRUSTED/);
     await expect(frame.invokeFromFrame("agenc:market:earning:download")).rejects.toThrow(/MARKET_UNTRUSTED/);
+    await expect(frame.invokeFromFrame("agenc:market:earning:recheck")).rejects.toThrow(/MARKET_UNTRUSTED/);
     expect([...outside.calls, ...frame.calls]).toEqual([]);
   });
 });

@@ -9,7 +9,7 @@ import { matchesDisplayedHire } from "./displayedHire.js";
 import { MarketError, marketCall, marketDollars, timeAgo, useNow } from "../../market.js";
 import type { HireForm, PostRequestForm } from "./MarketHire.js";
 import { MarketTicker } from "./MarketTicker.js";
-import { ServiceSummary, ServiceDetails, ServiceMeta, categoryLabel } from "./ServiceDetails.js";
+import { ServiceSummary, ServiceDetails, ServiceMeta, categoryLabel, hireable } from "./ServiceDetails.js";
 import { ServiceIdentity } from "./ServiceIdentity.js";
 import { ServiceFilters } from "./ServiceFilters.js";
 import { MarketSelect } from "./parts.js";
@@ -66,8 +66,8 @@ export function ServiceBrowser({ usdcEnabled, walletScope, search, agents, chatA
   const { services, total, fee, loading, loadingMore, error, query, hold, readAt } = search;
   // An open row is not read again underneath the person: its hire form stays where it is (0.1.23).
   useEffect(() => {
-    hold(openListing !== null);
-    return () => hold(false);
+    hold(openListing);
+    return () => hold(null);
   }, [hold, openListing]);
   const now = useNow(15_000);
   const feeText = marketDollars(fee);
@@ -196,15 +196,15 @@ export function ServiceBrowser({ usdcEnabled, walletScope, search, agents, chatA
                       : "The seller must set a delivery period before you can hire this service."}</span>}
                     <button type="button" className={`market-button${open ? "" : " market-button-primary"}`} aria-expanded={open}
                       onClick={() => { selectAgreement(undefined); setOpenListing(open ? null : service.listing); }}>
-                      {open ? "Close" : (service.deliverySecs === null || (service.state && service.state !== "active")) ? "View details" : "Hire"}
+                      {open ? "Close" : hireable(service) ? "Hire" : "View details"}
                     </button>
                   </div>
                 </div>
-                {open && (service.deliverySecs === null || (service.state && service.state !== "active")) && <div className="market-hire-form">
+                {open && !hireable(service) && <div className="market-hire-form">
                   {service.state && service.state !== "active" && <p className="market-muted">This listing is {service.state}.</p>}
                   <ServiceDetails service={service} inquiries={inquiries} /><ServiceIdentity service={service} onProvider={viewProvider} />
                 </div>}
-                {open && service.deliverySecs !== null && (!service.state || service.state === "active") && (selected && buyer && !supportsListingAgreement
+                {open && hireable(service) && (selected && buyer && !supportsListingAgreement
                   ? <InquiryCheckout agreement={selected} service={service} inquiries={inquiries} buyer={buyer} maxPriceCents={search.filters.maxPriceCents}
                       confirm={journal.confirm} onHired={onHired} /> :
                   <Hire
@@ -304,6 +304,7 @@ function ProviderQuestions({ service, agents, preferred, inquiryFor, selected }:
       }}>{enabled ? "Accept public questions" : "Pause new questions"}</button>)}
       {saved && <p className="market-muted" role="status">{saved}</p>}
     </div>}
-    <ListingInquiry identity={identity} address={buyer.address} client={client} snapshot={service.availability?.heartbeat} onSelect={selected} />
+    <ListingInquiry identity={identity} address={buyer.address} client={client} snapshot={service.availability?.heartbeat}
+      hireable={hireable(service)} onSelect={selected} />
   </div>;
 }

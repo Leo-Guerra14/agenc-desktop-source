@@ -90,6 +90,11 @@ export async function walletRoomLaunch(socket: Socket, walletPid: number | null,
       probe.stdout.on("data", chunk => { out += chunk; });
       probe.on("error", reject);
       probe.on("close", code => code === 0 ? resolve(out) : reject(new Error("Unknown room.")));
+    }).finally(() => {
+      // Node stops reading a connection it lends to another process (`spawn` above). Read on: a room's next request on
+      // it got no answer (an agent that asked for a supplier waited until its job's time was over), and the room's end,
+      // which ends its lease on the login, was never seen.
+      socket.resume();
     });
     const parsed = JSON.parse(result);
     if (!Array.isArray(parsed)) return !socket.destroyed && parsed?.check === rooms ? { check: true } : null;
@@ -100,4 +105,15 @@ export async function walletRoomLaunch(socket: Socket, walletPid: number | null,
         !["own", "external"].includes(source) || typeof executor !== "string") return null;
     return { pid, agent: basename(directory), task, executor, own: source === "own", deadline };
   } catch { return null; }
+}
+
+/**
+ * `walletRoomLaunch`, and while this app checks the room itself (`MarketHost.recheckRoom`) its own child too, only ever
+ * as a check: the key door says what is wrong with a login to a check, and gives a login only to a job.
+ */
+export async function walletOrOwnRoomLaunch(socket: Socket, walletPid: number | null, checking: () => boolean, node: string, program: string | null, rooms: string): Promise<RoomLaunch | RoomCheck | null> {
+  const launch = await walletRoomLaunch(socket, walletPid, node, program, rooms);
+  if (launch !== null || !checking()) return launch;
+  const own = await walletRoomLaunch(socket, process.pid, node, program, rooms);
+  return own !== null && "check" in own ? own : null;
 }

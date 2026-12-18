@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it, vi } from "vitest";
 import { buildSync } from "esbuild";
+import { roomClaim } from "../../../../../tests/fixtures/room-agent/claim.js";
 
 it.skipIf(process.platform === "win32")(
   "cancels a count in a detached job when its wallet exits",
@@ -66,6 +67,62 @@ it.skipIf(process.platform === "win32")(
       });
       expect(readFileSync(mark, "utf8")).toBe("count");
       expect(readFileSync(stopped, "utf8")).toBe("502");
+    } finally {
+      wallet.kill();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+// The wallet reads what its job prints. With the wallet gone, the job's next line was an error nobody took: the program
+// ended there, with its agent still running and its claim marked as in use for good.
+it.skipIf(process.platform === "win32")(
+  "lets a job that still prints give up its claim when its wallet exits",
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), "wallet-gone-"));
+    const claim = roomClaim(dir, 10, 10, "core");
+    const active = join(claim.round, "../.agent-active");
+    const room = join(dir, "room.mjs");
+    const life = fileURLToPath(new URL("../walletLife.ts", import.meta.url));
+    const spend = fileURLToPath(new URL("./claimSpend.ts", import.meta.url));
+    buildSync({
+      stdin: {
+        contents: `
+    import {walletLife} from ${JSON.stringify(life)};
+    import {takeClaimReservation} from ${JSON.stringify(spend)};
+    import {setTimeout as ends} from "node:timers/promises";
+    const life=walletLife(process.env.AGENC_JOB_WALLET_PID);
+    const claim=takeClaimReservation(${JSON.stringify(claim)},10,"core");
+    life.signal.addEventListener("abort",async()=>{
+      for (const line of ["command 1: stopped","removed what Core kept of the job"]) {process.stderr.write(line+"\\n");await ends(20);}
+      claim.close();
+    });
+  `,
+        resolveDir: dir,
+      },
+      platform: "node",
+      format: "esm",
+      bundle: true,
+      outfile: room,
+    });
+    const wallet = spawn(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        'import {spawn} from "node:child_process"; const room=spawn(process.execPath,[process.argv[1]],{stdio:["ignore","pipe","pipe","pipe"],detached:true,env:{AGENC_JOB_WALLET_PID:String(process.pid)}});room.stdout.resume();room.stderr.resume();setInterval(()=>{},1000);',
+        room,
+      ],
+      { stdio: "ignore" },
+    );
+    try {
+      await vi.waitFor(() => expect(existsSync(active)).toBe(true), {
+        timeout: 3000,
+      });
+      wallet.kill("SIGKILL");
+      await vi.waitFor(() => expect(existsSync(active)).toBe(false), {
+        timeout: 3000,
+      });
     } finally {
       wallet.kill();
       rmSync(dir, { recursive: true, force: true });

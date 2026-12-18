@@ -223,10 +223,10 @@ describe("Market's line while a take goes through", { timeout: 30_000 }, () => {
     state.pending = [claim];
     await act(async () => { emit({ type: "approval", approvalId: claim.id }); });
     // The wallet emits first. The tool records the chat only once it has the answer.
-    expect(container.textContent).not.toContain("0.300000 USDC");
+    expect(container.textContent).not.toContain("0.30 USDC");
     state.chats = { [claim.id]: "oa-claude" };
     await settle(3_500);
-    for (const amount of ["1.000000 USDC", "0.950000 USDC", "0.300000 USDC", "0.000852325 SOL"]) expect(container.textContent).toContain(amount);
+    for (const amount of ["1.00 USDC", "0.95 USDC", "0.30 USDC", "0.000852325 SOL"]) expect(container.textContent).toContain(amount);
     expect(panel.text()).toContain("Take a job: Write a haiku about spring rain");
     expect(state.decides).toEqual([]);
     // A second quote, with the window covered by another app. Its mapping arrives after the wallet event.
@@ -451,7 +451,7 @@ describe("Market's line while a take goes through", { timeout: 30_000 }, () => {
     agent.earn.workDailyEmpty = true;
     const panel = await mount();
     await press("Browse open jobs");
-    expect(panel.text()).toContain("0.300000 USDC");
+    expect(panel.text()).toContain("0.30 USDC");
     state.slowQuote = true;
     await press("Review claim");
     expect(buttonNamed(dom, "Checking claim…")).toBeDefined();

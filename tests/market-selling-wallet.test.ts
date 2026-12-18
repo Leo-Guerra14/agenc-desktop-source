@@ -351,6 +351,19 @@ describe("a shortened job while it is read whole", () => {
     expect(wholeJobOf(plain, null, null)).toEqual({ job: plain, state: "whole" });
   });
 
+  it("stays whole for the rows its own read brought and for a moved refund time, and for no other change (0.1.35)", () => {
+    const at = row.updatedAt + 3_600_000;
+    const open = { ...row, role: "buying" as const, status: "waiting" as const, task: "task", canRefund: true, autoRefundAt: at };
+    // The wallet saved the job again while it read it: the answer is newer than the row it was read for.
+    const read = { key: key(open), job: { ...open, previewTruncated: false, updatedAt: open.updatedAt + 10, autoRefundAt: at + 7 } };
+    const later = (patch: Partial<JobView>): JobView => ({ ...open, updatedAt: open.updatedAt + 20, autoRefundAt: at + 7, ...patch });
+    for (const same of [later({ updatedAt: open.updatedAt + 5 }), later({ updatedAt: open.updatedAt + 10 }), later({ autoRefundAt: at + 1_900 })])
+      expect(wholeJobOf(same, read, null)).toEqual({ job: read.job, state: "whole" });
+    for (const other of [later({}), later({ autoRefundAt: at + 1_900, canRefund: false }), later({ autoRefundAt: at + 1_900, task: "other" }),
+      later({ autoRefundAt: at + 120_000 }), later({ autoRefundAt: null }), later({ updatedAt: open.updatedAt + 10, status: "starting" })])
+      expect(wholeJobOf(other, read, null)).toEqual({ job: other, state: "reading" });
+  });
+
   it("shows the reading on the ticker line, and a failure with Try again", () => {
     expect(WholeJobNote({ state: "whole", onRetry: () => {} })).toBeNull();
     expect(shown(renderToStaticMarkup(WholeJobNote({ state: "reading", onRetry: () => {} }) as ReactElement))).toContain("reading all of this job");

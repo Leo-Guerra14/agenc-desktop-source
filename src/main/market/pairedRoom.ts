@@ -184,10 +184,10 @@ export async function servePairedRoom(
         identity === pair.id ? Buffer.from(pair.secret, "base64url") : null,
     },
     async (socket) => {
-      const connectedAt = monotonicMs();
       connections.add(socket);
       socket.once("close", () => connections.delete(socket));
       try {
+        const connectedAt = monotonicMs();
         // A PSK handshake authenticates both ends. The peer never receives a wallet or shell credential.
         const input = z
           .discriminatedUnion("action", [
@@ -322,7 +322,9 @@ async function requestRoom(pair: RoomPair, input: RoomRequest, timeout: number, 
   try {
     const answer = frame(socket, timeout);
     socket.once("secureConnect", () => {
-      const remainingMs = Math.floor(cutoff - monotonicMs());
+      let remainingMs = 0;
+      // Nothing waits for this listener: an error here would end the app. An unreadable clock leaves no time.
+      try { remainingMs = Math.floor(cutoff - monotonicMs()); } catch { /* This call ends below. */ }
       if (remainingMs < 1) {
         socket.destroy(new Error("The room timed out."));
         return;

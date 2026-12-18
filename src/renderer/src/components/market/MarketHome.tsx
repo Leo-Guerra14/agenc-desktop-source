@@ -5,6 +5,7 @@ import { AccountHistory, ContestRegistrations, TransferDecision } from "./Connec
 import { ServiceNeedsMoney } from "./ServiceNeedsMoney.js";
 import { PendingTransfers } from "./TransferQuote.js";
 import { UsdcCredits } from "./UsdcCredits.js";
+import { withLastUsdc } from "./lastUsdc.js";
 import { creditAmount } from "../../../../shared/usdcCredits.js";
 import { sendingWords } from "./takeWords.js";
 /**
@@ -28,7 +29,7 @@ import type { MarketBackupInfo, MarketEarningState, MarketJobDoors, MarketJobDoo
 import { isOutsideAgentScope, receiptAmount, usdcUnits, validListingPeriod } from "../../../../shared/market.js";
 import { UNREAD_BALANCE, balanceUnread, dayText, dollarsText, marketBalanceTotal, marketCall, marketDollars, marketMessage, openTakeJobsSettings, parseDollars, serviceWords, timeAgo, type MarketData } from "../../market.js";
 import { CurrencyChoice, UsdcInput } from "./CurrencyChoice.js";
-import { exactAmount, formatUsd, parseUsdc, trimTrailingZeros, USDC_MINT } from "../../../../vendor/agenc-wallet/format.js";
+import { exactAmount, formatUsd, parseUsdc, USDC_MINT } from "../../../../vendor/agenc-wallet/format.js";
 import { ActionError, CopyButton, DollarInput, MarketSelect, Sheet, isZero, plainDollars, useAction } from "./parts.js";
 import { useOfferEditQuote } from "./offerEditQuote.js";
 import { QrCode } from "./QrCode.js";
@@ -47,9 +48,16 @@ export interface MarketProject {
 
 const ADDRESS = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 const UNREAD_USDC = "USDC unavailable";
+/** The Solana connection is paused and no earlier figure is kept (`withLastUsdc`): never a total without a word. */
+const READING_USDC = "USDC is being read";
 
 function showsUsdc(overview: WalletOverview, account: Pick<AgentView, "usdcBalance"> = overview.main): boolean {
   return overview.usdcEnabled || account.usdcBalance != null;
+}
+
+/** The wallet sent no USDC balance because its connection is paused or cannot be reached. */
+function waitsForUsdc(overview: WalletOverview, account: Pick<AgentView, "usdcBalance">): boolean {
+  return overview.offline && account.usdcBalance === null;
 }
 
 function frozen(account: { usdcBalance?: Money | null; usdcFrozen?: boolean }): boolean {
@@ -57,7 +65,7 @@ function frozen(account: { usdcBalance?: Money | null; usdcFrozen?: boolean }): 
 }
 
 /** Count each reading once for both the dollar total and its exact USDC line. */
-function usdcTotal(rows: readonly (Money | null | undefined)[]): { usdcBalance?: Money; usdcText?: string } {
+function usdcTotal(rows: readonly (Money | null | undefined)[], none = UNREAD_USDC): { usdcBalance?: Money; usdcText?: string } {
   // An older wallet omits the field entirely. A null balance was not read.
   if (rows.every(row => row === undefined)) return {};
   let sum = 0n;
@@ -67,7 +75,7 @@ function usdcTotal(rows: readonly (Money | null | undefined)[]): { usdcBalance?:
     if (units === null || units < 0n) unread++;
     else sum += units;
   }
-  if (unread === rows.length) return { usdcText: UNREAD_USDC };
+  if (unread === rows.length) return { usdcText: none };
   if (sum === 0n && !unread) return {};
   const units = String(sum);
   const usdcBalance = { mint: USDC_MINT, decimals: 6, units, lamports: units, usdCents: null };
@@ -102,11 +110,9 @@ export function transferAmount(usdc: boolean, text: string) {
 type Withdrawal = { kind: "withdraw"; to: string } &
   (NonNullable<ReturnType<typeof transferAmount>> | { asset: "SOL"; amount: "all" });
 
-/** Leave room for typing in the input. The review still shows all six places. */
+/** What a USDC input starts with: the amount as it is written everywhere, without its unit. */
 function editableUsdc(amount: Money): string {
-  const [whole, fraction] = receiptAmount(amount).split(" ")[0]!.split(".");
-  const digits = trimTrailingZeros(fraction ?? "");
-  return digits ? `${whole}.${digits}` : whole!;
+  return receiptAmount(amount).split(" ")[0]!;
 }
 
 /** Read once on "all". A previous balance must never become the amount of a new quote. */
@@ -193,9 +199,10 @@ function BalanceCard({ data, practice, fee, onWantFee, refresh }: {
   };
   // Offline, a balance that was never read reads "Unavailable", not 0; one that was read is its dollars, 0 included.
   const unread = balanceUnread(overview.main.balanceKnown);
-  const showUsdc = showsUsdc(overview);
-  const acceptsUsdc = showUsdc || overview.capabilities?.includes("usdc-transfers");
-  const balance = marketBalanceTotal(overview.main);
+  const main = withLastUsdc(overview.network, overview.main);
+  const showUsdc = showsUsdc(overview, main) || waitsForUsdc(overview, main);
+  const acceptsUsdc = showsUsdc(overview) || overview.capabilities?.includes("usdc-transfers");
+  const balance = marketBalanceTotal(main);
   const solBalance = !unread && confirming?.amount === "all" ? marketDollars(overview.main.balance) : null;
   // The full-size line fits through $9,999,999.99. Keep the cents on longer figures, too.
   const figureStyle = unread ? " market-balance-unread" : balance && balance.length > 13 ? " market-balance-long" : "";
@@ -205,16 +212,17 @@ function BalanceCard({ data, practice, fee, onWantFee, refresh }: {
       <strong className={`market-balance-figure${figureStyle}`}>
         {balance}
       </strong>
-      {(showUsdc || (!unread && overview.main.usdcBalance !== undefined)) && (
+      {(showUsdc || (!unread && main.usdcBalance !== undefined)) && (
         <small className="market-currencies">
-          {!unread && <BalanceAmount amount={overview.main.balance} />}
+          {!unread && <BalanceAmount amount={main.balance} />}
           {!unread && showUsdc && " "}
-          {overview.main.usdcBalance
-            ? <><BalanceAmount amount={overview.main.usdcBalance} />{frozen(overview.main) && " frozen"}</>
-            : showUsdc && <span className="market-currency-unavailable">{UNREAD_USDC}</span>}
+          {main.usdcBalance
+            ? <><BalanceAmount amount={main.usdcBalance} />{frozen(main) && " frozen"}</>
+            : showUsdc && <span className="market-currency-unavailable">{waitsForUsdc(overview, main) ? `${READING_USDC}, not counted yet` : UNREAD_USDC}</span>}
         </small>
       )}
-      {!unread && frozen(overview.main) && <small>Available {exactAmount(overview.main.balance)}</small>}
+      {main.usdcReadAt !== undefined && <small>USDC updated {timeAgo(main.usdcReadAt)}.</small>}
+      {!unread && frozen(main) && <small>Available {exactAmount(main.balance)}</small>}
     </div>
   );
   const feeText = marketDollars(fee);
@@ -238,13 +246,18 @@ function BalanceCard({ data, practice, fee, onWantFee, refresh }: {
       )}
     </div>
   );
-  const { main, agents } = overview;
+  const agents = overview.agents.map(agent => withLastUsdc(overview.network, agent));
+  const waits = agents.some(agent => waitsForUsdc(overview, agent));
+  const withAgents = usdcTotal(waits || agents.some(agent => showsUsdc(overview, agent)) ? agents.map(agent => agent.usdcBalance) : [],
+    waits ? `${READING_USDC}, not counted yet` : undefined);
+  const oldest = Math.min(...agents.map(agent => agent.usdcReadAt ?? Infinity));
   const groups = [
     {
       label: "With your agents", usdcLabel: "USDC with agents",
       balance: agents.map(agent => agent.balance),
       balanceKnown: agents.every(agent => !balanceUnread(agent.balanceKnown)),
-      ...usdcTotal(agents.some(agent => showsUsdc(overview, agent)) ? agents.map(agent => agent.usdcBalance) : []),
+      ...withAgents,
+      ...(withAgents.usdcText !== undefined && oldest < Infinity && { usdcText: `${withAgents.usdcText} · updated ${timeAgo(oldest)}` }),
     },
     {
       label: "Held in jobs", usdcLabel: "USDC held in jobs",
@@ -1203,15 +1216,19 @@ function AgentRow({ data, agent, usedInChats, projects, earning, earningState, k
   const working = agent.earn.enabled && (agent.earn.state === "watching" || agent.earn.state === "working");
   // A balance the wallet never read is unknown, not 0.
   const unread = balanceUnread(agent.balanceKnown);
-  const showUsdc = showsUsdc(data.overview, agent);
-  const units = usdcUnits(agent.usdcBalance);
+  const { usdcBalance, usdcFrozen, usdcReadAt } = withLastUsdc(data.overview.network, agent);
+  const waits = waitsForUsdc(data.overview, { usdcBalance });
+  const showUsdc = waits || showsUsdc(data.overview, { usdcBalance });
+  const units = usdcUnits(usdcBalance);
   const usdcKnown = units !== null && units >= 0n;
-  const balance = unread || (showUsdc && !usdcKnown) ? null : marketBalanceTotal(frozen(agent) ? { balance: agent.balance } : agent);
+  const balance = unread || (showUsdc && !usdcKnown) ? null : marketBalanceTotal({ balance: agent.balance, ...(!usdcFrozen && { usdcBalance }) });
   const spent = marketDollars(agent.spent);
   const earned = marketDollars(agent.earned);
   const amounts = [
     unread ? (showUsdc ? UNREAD_BALANCE : "balance unavailable") : balance ? `${balance} to spend` : exactAmount(agent.balance),
-    showUsdc && (agent.usdcBalance && usdcKnown ? receiptAmount(agent.usdcBalance) + (frozen(agent) ? " frozen" : "") : UNREAD_USDC),
+    showUsdc && (usdcBalance && usdcKnown
+      ? receiptAmount(usdcBalance) + (usdcFrozen ? " frozen" : "") + (usdcReadAt === undefined ? "" : `, updated ${timeAgo(usdcReadAt)}`)
+      : waits ? READING_USDC : UNREAD_USDC),
     agent.usdcHeld && !isZero(agent.usdcHeld) && `held ${receiptAmount(agent.usdcHeld)} for jobs requested by this agent`,
     agent.usdcSpent && !isZero(agent.usdcSpent) && `spent ${receiptAmount(agent.usdcSpent)} on jobs requested by this agent`,
     agent.usdcEarned && !isZero(agent.usdcEarned) && `earned ${receiptAmount(agent.usdcEarned)}`,

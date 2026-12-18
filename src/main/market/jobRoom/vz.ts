@@ -40,12 +40,13 @@
  * (`commandImage`), which job-init hands the kernel before anything runs.
  */
 
-import { spawn, spawnSync } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { accessSync, constants, createReadStream, lstatSync, realpathSync, statfsSync } from "node:fs";
-import { rm, writeFile } from "node:fs/promises";
+import { chmod, copyFile, rm, writeFile } from "node:fs/promises";
 import { release, totalmem } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import { MODEL_DISK } from "./connected/channel.js";
 import { kernelCommandLine } from "./kernelLine.js";
 import { COMMAND_STOPPED, commandImage, inboxDisk, lastCheck, notRun, RoomUnavailable, type AgentBoot, type Room, type RoomInbox, type RoomLimits, type RoomResult } from "./room.js";
@@ -158,6 +159,37 @@ export async function checkVzHost(host: VzHost, pin: { readonly bytes: number; r
   }
   if (!info.isFile() || info.size !== pin.bytes || (await sha256File(host.vfkit)) !== pin.sha256) {
     throw new RoomUnavailable("The job room's virtual machine program is not the build this app was made with.");
+  }
+}
+
+const execFileAsync = promisify(execFile);
+/** A clone takes milliseconds; a disk that has none may make cp copy every byte. */
+const CLONE_TIMEOUT_MS = 30_000;
+
+/**
+ * Put a file the room boots into its folder, as a clone: on APFS it shares
+ * the original's blocks until one of them changes, so nothing is written.
+ *
+ * Only the system's cp makes one here. Node's COPYFILE_FICLONE is Linux's
+ * call: on a Mac it is ignored without a word and every byte is written, for
+ * every room. Where there can be no clone (another kind of disk, another
+ * volume) the file is copied.
+ *
+ * A clone also keeps the attributes the original was installed with, which a
+ * copy leaves behind. A program loses them here: with a download's quarantine
+ * mark, macOS would question it before it starts.
+ */
+export async function cloneFile(from: string, to: string, mode: number): Promise<void> {
+  // cp would follow a link that is there already.
+  if (lstatSync(to, { throwIfNoEntry: false }) !== undefined) throw new Error(`${to} is already there`);
+  try {
+    await execFileAsync("/bin/cp", ["-c", "-n", from, to], { timeout: CLONE_TIMEOUT_MS, env: {} });
+    await chmod(to, mode);
+    if ((mode & 0o100) !== 0) await execFileAsync("/usr/bin/xattr", ["-c", to], { timeout: CLONE_TIMEOUT_MS, env: {} });
+  } catch {
+    await rm(to, { force: true });
+    await copyFile(from, to, constants.COPYFILE_EXCL);
+    await chmod(to, mode);
   }
 }
 

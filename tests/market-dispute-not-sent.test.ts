@@ -204,7 +204,7 @@ describe("a dispute that was not sent can be sent again", { timeout: 30_000 }, (
     const view = await mount(job, [{ name: "Writer", id: job.agentId, address: "worker", balance: usd(100),
       usdcBalance: usdc("599999"), balanceKnown: true, earn: {} }]);
     await press("Dispute this turn-down");
-    expect(view.text()).toContain("0.600000 USDC");
+    expect(view.text()).toContain("0.60 USDC");
     expect(view.text()).toContain("after the dispute is confirmed");
     expect(disabled("Yes, dispute it")).toBe(true);
     await press("Add 0.000001 USDC to Writer");

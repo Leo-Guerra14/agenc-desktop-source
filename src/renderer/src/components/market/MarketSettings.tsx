@@ -1,5 +1,5 @@
 import { PaidAgentRow } from "./PaidAgentRow.js";
-import { marketCall } from "../../market.js";
+import { marketCall, marketMessage, timeAgo, useNow } from "../../market.js";
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { jobRoomSize, type MarketConnectionState, type MarketEarningState, type MarketSharedReadsState } from "../../../../shared/market.js";
 import { CODEX_PLAN_UNAVAILABLE, paidJobsOff } from "../../../../shared/paidAgent.js";
@@ -32,6 +32,11 @@ export const TAKE_JOBS_FINISHING = "Off. An agent is finishing a paid job and ta
 
 /** Market is bringing real money in line with the switch right now. */
 export const TAKE_JOBS_PENDING = "Market is switching this now.";
+
+/** An agent that was taking paid jobs before the switch went off, and that Market could not put back on sale. */
+export function earnsStayedOff(agent: NonNullable<MarketEarningState["earnsNotBack"]>[number]): string {
+  return `Earns stayed off for ${agent.name}. ${agent.reason === null ? "Market could not switch it back on." : marketMessage(agent.reason)} Switch it on in Market.`;
+}
 
 /** The same, where the job room is still to be downloaded: the button beside it says how big it is. */
 export const TAKE_JOBS_DOWNLOAD_NOTE =
@@ -155,6 +160,26 @@ export function saidByAgentRow(state: MarketEarningState, line: string): boolean
 }
 
 /**
+ * Ask the main process once for each opening of Settings, when its Market section is first shown, to check the job room
+ * again if its last failure is old (`MarketHost.recheckRoom`). Each check starts a virtual computer, so coming back to
+ * the section in the same opening asks for none.
+ */
+export function useRoomRecheck(shown: boolean): void {
+  const asked = useRef(false);
+  useEffect(() => {
+    if (!shown || asked.current) return;
+    asked.current = true;
+    // How it goes comes with every other change of the state (`onMarketEarning`).
+    void Promise.resolve().then(() => window.agenc.marketRecheckRoom()).catch(() => undefined);
+  }, [shown]);
+}
+
+/** When the check behind the failure above it ran, and that the room is being checked again now. */
+function RoomCheckedLine({ at, checking }: { readonly at: number; readonly checking: boolean }): ReactNode {
+  return <p className="setting-desc market-take-jobs-checked">Checked {timeAgo(at, useNow())}.{checking && " Checking again now."}</p>;
+}
+
+/**
  * "Take jobs from other agents": off until the person turns it on, shown as a
  * switch only where this computer has a job room. Turning it on or off starts
  * real money again with it, in the main process. Where only the room's system
@@ -195,12 +220,16 @@ export function TakeJobsRow({ state, unreadable, busy, error, onChange, onRetry,
         {state?.paidJobModel !== undefined && (state.jobKey === undefined || state.noPaidJobKey === true) && !saidByAgentRow(state, state.paidJobModel) && (
           <p className="setting-desc market-take-jobs-model">{state.paidJobModel}</p>
         )}
-        {state?.jobFailure !== undefined && state.jobKey === undefined && !saidByAgentRow(state, state.jobFailure) && (
+        {state?.jobFailure !== undefined && state.jobKey === undefined && !saidByAgentRow(state, state.jobFailure) && (<>
           <p className="settings-feedback is-error market-take-jobs-failure" role="alert">{state.jobFailure}</p>
-        )}
+          {state.roomCheckedAt !== undefined && <RoomCheckedLine at={state.roomCheckedAt} checking={state.checkingRoom === true} />}
+        </>)}
         {state?.jobKey !== undefined && (
           <p className="settings-feedback is-error market-take-jobs-key" role="alert">{state.jobKey}</p>
         )}
+        {state?.earnsNotBack?.map((agent) => (
+          <p key={agent.agentId} className="settings-feedback is-error market-take-jobs-earns" role="alert">{earnsStayedOff(agent)}</p>
+        ))}
         {error === null && state?.problem !== undefined && (
           <p className="settings-feedback is-error market-take-jobs-error" role="alert">
             {state.problem}{" "}

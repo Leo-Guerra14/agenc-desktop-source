@@ -11,6 +11,9 @@ export function walletLife(pid: string | undefined) {
     pipe.destroy();
   };
   pipe.once("end", close).once("error", close).once("close", close);
+  // The wallet reads what this program prints. Without it every line is an error, which must not end the program
+  // before it stops its agent and gives up its claim (`.agent-active`).
+  for (const out of [process.stdout, process.stderr]) out.on("error", close);
   pipe.resume();
   return {
     signal: stop.signal,

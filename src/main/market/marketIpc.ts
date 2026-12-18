@@ -483,6 +483,12 @@ export function registerMarketIpc(host: MarketHost, isTrustedShellDocument: Trus
     return host.retryEarning();
   });
 
+  // Settings > Market was opened: an old failure of the job room is checked again (`recheckRoom` decides).
+  ipcMain.handle("agenc:market:earning:recheck", async (event): Promise<MarketEarningState> => {
+    guard(event);
+    return host.recheckRoom();
+  });
+
   // Where only the job room's system files are missing, Settings downloads them
   // once in their place. The download runs here, checked against the files this
   // app pins (jobRoomFiles.ts); how it goes comes on MARKET_EARNING_CHANNEL.

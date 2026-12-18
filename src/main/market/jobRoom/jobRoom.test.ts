@@ -39,6 +39,7 @@ import {
   runInRoom,
   wallArgs,
 } from "./room.js";
+import { SHARED_IMAGES } from "./sharedImages.js";
 import { describeResult, ROOM_TOOL_DISPATCH_NAME } from "./toolServer.js";
 import { testRoom } from "./testRoom.js";
 import { checkVzHost } from "./vz.js";
@@ -218,7 +219,7 @@ describe("the wall around the virtual computer", () => {
     expect(binds).toEqual([
       ["--ro-bind", "/usr", "/usr"],
       ["--dev-bind", "/dev/kvm", "/dev/kvm"],
-      // The room boots its own checked copies, in its folder: the system files' folder is not let in.
+      // The system files' folder is not let in, nor is the folder of the checked copies: see the descriptors below.
       ["--ro-bind", "/data/jobs/agent_1", "/job"],
       ["--bind", "/data/jobs/agent_1/work.img", "/job/work.img"],
     ]);
@@ -328,12 +329,13 @@ describe("the system files a room boots from", () => {
       await room.own.held![1]!.read(copy,0,copy.length,0);
       expect(copy.toString()).toBe("system image bytes");
       expect(ownFilesProblem(room)).toBeNull();
-      writeFileSync(join(dir,"system.img"),"system image bytez");
+      writeFileSync(join(dir,"..",SHARED_IMAGES,pin.rootfs.sha256,"image"),"system image bytez");
       expect(ownFilesProblem(room)).toMatch(/changed/);
     } finally {await closeRoom(room);}
     expect(readdirSync(dir)).toEqual([]);
     const changed=place(good,true,["kernel bytez","system image bytes"]);
-    await expect(openRoom(linux,await loadRoomAssets(changed,"x86_64",pin),dir)).rejects.toThrow(/kernel is not the one/);
+    const elsewhere=join(mkdtempSync(join(tmpdir(),"room-snapshot-")),"room");
+    await expect(openRoom(linux,await loadRoomAssets(changed,"x86_64",pin),elsewhere)).rejects.toThrow(/kernel is not the one/);
   });
 
   it("stops nothing it never started, when asked to stop first", async () => {

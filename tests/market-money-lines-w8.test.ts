@@ -42,7 +42,7 @@ describe("money lines that add up to what moves", () => {
     expect(lines).toContainEqual({ label: "USDC account rent", amount: "$0.20" });
     expect(sumOf(lines)).toBe(448);
     const text = renderToStaticMarkup(createElement(FundingFigures, { quote: quoted })).replace(/<[^>]+>/g, " ");
-    expect(text).toContain("0.600000 USDC");
+    expect(text).toContain("0.60 USDC");
     expect(text).toMatch(/Setup rent\s+0\.009 SOL/);
     expect(text).toMatch(/Rent held in the agent.*?USDC account\s+0\.00204 SOL/);
     expect(text).toMatch(/Listing rent consumed.*?0\.006 SOL/);

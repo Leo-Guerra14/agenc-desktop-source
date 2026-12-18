@@ -26,6 +26,11 @@ type Job = "busy" | "idle" | "unreadable" | "silent";
 
 const PIN_031 = "05084d786762f042edbafb260b2b5e546393b7d1de18a752d0e5ed0df81f8c1e";
 const PIN_025 = "9bc296b9314117c3d9d35359fbe36bd7f6db1eab6d8d6ad123966ffa5fcfd361";
+/** The wallet programs released since, newest first (marketHost.ts). */
+const PIN_034 = "c94358e7503c9ecf1d08ed4eaf61b049495e87d74bfc11878d2d904b9029dce0";
+const PIN_033 = "b608bcd894587bc13842fcdab99595ebe755f0e27f881641f5800e0223b365fa";
+const PIN_032 = "8e6a4f0cf7f9b82059828dd37f4dcbd0ae642568e4e3161ac90983a50648cfcb";
+const RELEASED = [PIN_034, PIN_033, PIN_032, PIN_031];
 const ROTATED = "-12345678-1234-1234-1234-123456789abc";
 type Fault = "locked" | "bad hello" | "bad proof" | "wrong socket" | "wrong owner";
 
@@ -433,11 +438,15 @@ wallets("a change of wallet pin", () => {
   });
 
   it.each([
-    { name: "original", suffix: "", table: undefined },
-    { name: "rotated", suffix: ROTATED, table: "A".repeat(43) },
-  ])("drains an open 0.1.31 wallet on its $name registration", async ({ suffix, table }) => {
+    { release: "0.1.31", digest: PIN_031, name: "original", suffix: "", table: undefined },
+    { release: "0.1.31", digest: PIN_031, name: "rotated", suffix: ROTATED, table: "A".repeat(43) },
+    { release: "0.1.32", digest: PIN_032, name: "rotated", suffix: ROTATED, table: "A".repeat(43) },
+    { release: "0.1.33", digest: PIN_033, name: "rotated", suffix: ROTATED, table: "A".repeat(43) },
+    { release: "0.1.34", digest: PIN_034, name: "original", suffix: "", table: "A".repeat(43) },
+    { release: "0.1.34", digest: PIN_034, name: "rotated", suffix: ROTATED, table: "A".repeat(43) },
+  ])("drains an open $release wallet on its $name registration", async ({ digest, suffix, table }) => {
     let job: Job = "busy";
-    const test = await profile(() => job, { resident: { digest: PIN_031 }, suffix, mainnetUsdcTable: table });
+    const test = await profile(() => job, { resident: { digest }, suffix, mainnetUsdcTable: table });
     const old = test.builds[0]!;
     const data = dirname(test.claims.lock);
     const prior = paidClaims(data);
@@ -562,7 +571,7 @@ wallets("a change of wallet pin", () => {
     const opening = vi.spyOn(unlock, "openBackgroundWallet");
     const path = (pin: string) => unlockSocketPath(test.socketPath, pin);
     const selected = path(entry.sha256 + suffix);
-    const previous = practice ? [] : [path(PIN_031 + suffix), ...(suffix ? [] : [path(PIN_025), path("")])];
+    const previous = practice ? [] : [...RELEASED.map(pin => path(pin + suffix)), ...(suffix ? [] : [path(PIN_025), path("")])];
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
       const start = practice ? host.stopLeftovers() : host.ensureStarted();

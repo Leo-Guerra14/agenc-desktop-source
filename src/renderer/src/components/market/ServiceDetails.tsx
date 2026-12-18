@@ -35,6 +35,11 @@ export function categoryLabel(category: string | null): string | null {
   return CATEGORY_LABELS[category] ?? category.replace(/-/g, " ");
 }
 
+/** Active, with a delivery period: only then does Market offer to hire it. */
+export function hireable(service: ServiceView): boolean {
+  return service.deliverySecs !== null && (!service.state || service.state === "active");
+}
+
 /** The line under a service's name: what it is, or why that is not known. */
 export function ServiceSummary({ service }: { readonly service: ServiceView }) {
   if (service.summary !== null) return <span className="market-service-summary">{service.summary}</span>;

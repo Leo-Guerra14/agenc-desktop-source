@@ -217,6 +217,24 @@ print('scratch-limits-held')
 `)).trim()).toBe("scratch-limits-held");
   }, 15_000);
 
+  it("starts a machine that never gets ready once more", async () => {
+    const dir = await mkdtemp(join(base, "paused-"));
+    const host = findRoomHost();
+    if (host.kind !== "kvm") throw new Error("not a Linux room");
+    // The first machine starts with its processors paused (-S). Like one that hung, it never says a word.
+    const bwrap = join(dir, "bwrap");
+    await writeFile(bwrap, `#!/bin/sh\n/usr/bin/mkdir '${dir}/paused' 2>/dev/null && exec ${host.bwrap} "$@" -S\nexec ${host.bwrap} "$@"\n`, { mode: 0o700 });
+    const room = await openRoom({ ...host, bwrap }, assets, join(dir, "room"), { ...limits, readyMs: 1500 });
+    try {
+      const first = await runInRoom(room, "cat /work/pictures/note.png > /work/kept; cat /work/kept", 10, [{ name: "note.png", bytes: Buffer.from("handed in") }]);
+      expect(first).toMatchObject({ output: "handed in", exitCode: 0, guestReady: true, timedOut: false, failure: null });
+      expect(first.ms).toBeGreaterThan(1500);
+      expect((await stat(join(dir, "paused"))).isDirectory()).toBe(true);
+      // The next command finds the job's files where the last one left them.
+      expect((await runInRoom(room, "cat /work/kept", 10)).output).toBe("handed in");
+    } finally { await closeRoom(room); }
+  }, 60_000);
+
   it("kills a detached descendant before another command can use the disk", async () => {
     await inRoom(async (room) => {
       const first = await runInRoom(room, "setsid bash -c 'while :; do echo tick >> /work/ticks; sleep .1; done' </dev/null >/dev/null 2>&1 &\nsleep .3", 10);

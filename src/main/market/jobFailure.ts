@@ -204,14 +204,9 @@ export function keepRoomCheckResult(roomsDir: string, attempt: RoomCheckAttempt,
  * minute ahead is not believed. While the ChatGPT plan takes paid jobs, a newest result that says the plan takes none
  * (`CODEX_PLAN_UNAVAILABLE`) is a check of a build with the plan off, 0.1.24 or older, kept for a login an update kept:
  * it says nothing about this build's room, so it is no result until the next check replaces it (review of 0.1.25).
+ * `started`: when that check started, as Settings says it beside a failure.
  */
-export function readRoomCheck(roomsDir: string, scope: string, now = Date.now()): { readonly ok: boolean; readonly said: string | null } | null {
-  const latest = newestRoomCheck(roomsDir, scope, now);
-  return latest === null ? null : { ok: latest.ok, said: latest.said };
-}
-
-/** `readRoomCheck` with when that check started. */
-function newestRoomCheck(roomsDir: string, scope: string, now: number): { readonly ok: boolean; readonly said: string | null; readonly started: number } | null {
+export function readRoomCheck(roomsDir: string, scope: string, now = Date.now()): { readonly ok: boolean; readonly said: string | null; readonly started: number } | null {
   try {
     const dir = join(roomsDir, ROOM_CHECKS);
     const info = lstatSync(dir);
@@ -245,7 +240,7 @@ export const ROOM_CHECK_CLOCK_SLACK_MS = 2_000;
  * reason (review of 0.1.24). Market says it only in its own words (`roomCheckWords`).
  */
 export function readRoomCheckFailure(roomsDir: string, scope: string, since?: number): string | null {
-  const latest = newestRoomCheck(roomsDir, scope, Date.now());
+  const latest = readRoomCheck(roomsDir, scope);
   if (latest === null || latest.ok || (since !== undefined && latest.started < since - ROOM_CHECK_CLOCK_SLACK_MS)) return null;
   return latest.said;
 }

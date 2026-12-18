@@ -5,6 +5,30 @@ import type { ServiceView } from "../../../../vendor/agenc-wallet/types.js";
 export const SERVICES_PAGE = 50;
 type Read = (params: DiscoveryQuery) => Promise<DiscoveryPage>;
 
+/** The seller's record, as a whole. */
+const recordOf = ({ record, offeredBy, rating, ratingCount, jobsDone, paid, paidUsdc, buyers }: ServiceView) =>
+  ({ record, offeredBy, rating, ratingCount, jobsDone, paid, paidUsdc, buyers });
+/** What the provider wrote about the service, as a whole. */
+const wordsOf = ({ details, summary, description, tags, inputs, outputs, terms, supplier }: ServiceView & { readonly supplier?: unknown }) =>
+  ({ details, summary, description, tags, inputs, outputs, terms, supplier });
+
+/**
+ * `service` with its seller's record, and the words it commits to, from the first of `views` that has read them
+ * (0.1.35). A list read and a quote may each read both afresh: what was read stays on screen until it is read again,
+ * never back to "Reading…".
+ */
+export function withRead(service: ServiceView, ...views: readonly ServiceView[]): ServiceView {
+  const seller = views.find((view) => view.record === "ready" && view.provider === service.provider);
+  const words = views.find((view) => view.details === "ready" && view.specHashHex === service.specHashHex);
+  return { ...service, ...(seller && recordOf(seller)), ...(words && wordsOf(words)) };
+}
+
+/** An answer read under an open row: it only fills in what that row still lacks, so nothing moves under its form. */
+export function fillServiceRow(shown: readonly ServiceView[], fresh: readonly ServiceView[], listing: string) {
+  const read = fresh.find((row) => row.listing === listing);
+  return shown.map((row) => (read && row.listing === listing ? withRead(row, row, read) : row));
+}
+
 /** Reconcile this snapshot's eligible rows with the positions already on screen. */
 export function refreshServiceRows(shown: readonly ServiceView[], fresh: readonly ServiceView[]) {
   if (shown.length === 0) return [...fresh];
@@ -13,8 +37,9 @@ export function refreshServiceRows(shown: readonly ServiceView[], fresh: readonl
   const additions = fresh.filter((row) => !shownIds.has(row.listing)).values();
   const services: ServiceView[] = [];
   for (const row of shown) {
-    const updated = byId.get(row.listing) ?? additions.next().value;
-    if (updated) services.push(updated);
+    const updated = byId.get(row.listing);
+    const next = updated ? withRead(updated, updated, row) : additions.next().value;
+    if (next) services.push(next);
   }
   return [...services, ...additions];
 }

@@ -6,11 +6,11 @@
   "ship": true,
   "source": {
     "repository": "tetsuo-ai/agenc-protocol",
-    "commit": "b7a4b4e5a4350b179836cf049bb70e8cc70c2fe3"
+    "commit": "b042204690f6ebd3227768b8acc47d09e3b46cc0"
   },
   "bundle": {
-    "sha256": "c94358e7503c9ecf1d08ed4eaf61b049495e87d74bfc11878d2d904b9029dce0",
-    "bytes": 7010571
+    "sha256": "f47af632e5d6b4e73677577e21f35ba458bcfa6c4839b84ed3e7c01d5353a7fb",
+    "bytes": 7015318
   },
   "client": {
     "business-manifest.ts": "73121e99854e841c5d593e2f18048f360ae0e2df2e7eac4632bb8979293c8117",
@@ -22,7 +22,7 @@
     "discovery-tool.ts": "05b6c078c471db689d7613236b317317f4f9d9249abd29e7c397537acd788f9a",
     "discovery.ts": "7187d085f8cf73c602f4555269eff2aa486fc39e8539b2089706b6730216b4bd",
     "exchange-methods.ts": "ccb4f64c6b3675007f2359449f9ab12df7028f6454893c35530ff92582c2b888",
-    "format.ts": "a5324e00e593c9db373444d64f47287a5eefb496a6491661c2db5b2115201163",
+    "format.ts": "30c12cf8e6ff2d0d56dba8fc93946d737853c776d01775ce6199049f92154e83",
     "hello-proof.ts": "66f68170d4f08d3ff449954ee9663d27787db9b59a81144804277e634081f5d4",
     "hire-quote.ts": "562473f5454f59dbb5f39f2537e26be342cfec52388654c3009ad9ec19d1dd21",
     "index.ts": "e6ac5d0eb519ec38c0b85a91d7fe4fb82fd792187337da3ad8c451088328da0f",

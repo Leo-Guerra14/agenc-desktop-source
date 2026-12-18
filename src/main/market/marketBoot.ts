@@ -105,7 +105,7 @@ import { pairedExecutorConfig, readPairedSeller, verifyPairedSeller } from "./pa
 import { peerProfile } from "./peerExecutor.js";
 import { marketJobRoomsDir } from "./marketRooms.js";
 import { verifyRoomProvider } from "./verifyRoomProvider.js";
-import { walletRoomLaunch } from "./roomLaunch.js";
+import { walletOrOwnRoomLaunch } from "./roomLaunch.js";
 import { readRoomClaim, ROOM_HOST_SOCKET, serveChildRooms } from "./childRoomHost.js";
 import { roomProcessingFor } from "./jobRoom/job.js";
 import {
@@ -1245,8 +1245,8 @@ export function createMarketHost(options: {
       if (!answer.ok) throw Object.assign(new Error(answer.error.message), { code: answer.error.code });
       return answer.result;
     };
-    const readLaunch = async (socket: import("node:net").Socket) => walletRoomLaunch(socket, await host.roomWalletPid(),
-      resolveMarketNode(), jobRoomProgram(roomOptions()), rooms);
+    const readLaunch = async (socket: import("node:net").Socket) => walletOrOwnRoomLaunch(socket, await host.roomWalletPid(),
+      () => host.checkingRoom, resolveMarketNode(), jobRoomProgram(roomOptions()), rooms);
     void app.whenReady().then(() => serveChildRooms({
       readLaunch,
       path: join(marketJobRoomsDir(userDataPath), ROOM_HOST_SOCKET),

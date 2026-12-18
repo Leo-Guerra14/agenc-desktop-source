@@ -28,6 +28,8 @@ interface InquiryProps {
   address?: string;
   client: InquiryClient;
   snapshot?: ListingHeartbeat | null;
+  /** The service can be hired where this is shown. Questions being off must never read as "cannot be hired". */
+  hireable?: boolean;
   onSelect?: (agreement: ListingAgreement | undefined) => void;
 }
 
@@ -36,7 +38,7 @@ export function ListingInquiry(props: InquiryProps) {
   return <InquiryForm key={[identity.listing, identity.version, identity.provider, address].join("/")} {...props} />;
 }
 
-function InquiryForm({ identity, client, address, snapshot, onSelect }: InquiryProps) {
+function InquiryForm({ identity, client, address, snapshot, hireable, onSelect }: InquiryProps) {
   const [view, setView] = useState<ListingExchangeView>();
   const [question, setQuestion] = useState("");
   const [reply, setReply] = useState("");
@@ -69,7 +71,8 @@ function InquiryForm({ identity, client, address, snapshot, onSelect }: InquiryP
     <ProviderStatus state={!view && snapshot ? availabilityView(snapshot, now) : availability} />
     <div className="market-inline">
       <button type="button" className="market-button" onClick={() => reload(n => n + 1)} disabled={busy}>Refresh provider replies</button>
-      {availability.status === "available" && !availability.inquiries && <span className="market-muted">The provider is not taking new inquiries.</span>}
+      {availability.status === "available" && !availability.inquiries &&
+        <span className="market-muted">Public questions are off.{hireable && !isSeller && " You can still hire."}</span>}
     </div>
     {error && <p className="market-error" role="alert">{error}</p>}
     {availability.inquiries && !isSeller && <div className="market-inquiry-form">

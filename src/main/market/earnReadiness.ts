@@ -27,6 +27,7 @@
  */
 
 import { abandonedJobRoom } from "./jobRoom/jobOwner.js";
+import { reclaimSharedImages } from "./jobRoom/sharedImages.js";
 import { PAID_AGENT_FILE, ROOM_AGENT_ONLY } from "./paidAgent.js";
 import { lstatSync, readdirSync, rmSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
@@ -115,6 +116,7 @@ export function reclaimAbandonedChecks(roomsDir: string, now: number = Date.now(
       // Gone already, or not ours to remove.
     }
   }
+  reclaimSharedImages(roomsDir, now);
   return reclaimed;
 }
 

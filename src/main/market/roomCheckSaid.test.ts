@@ -147,12 +147,12 @@ describe("one result per check: the newest check of the login chosen now wins", 
     const at = rooms();
     keepRoomCheckResult(at, { started: t(2), scope: SCOPE }, { ok: false, said: LOGIN });
     keepRoomCheckResult(at, { started: t(1), scope: SCOPE }, { ok: true });
-    expect(readRoomCheck(at, SCOPE)).toEqual({ ok: false, said: LOGIN });
+    expect(readRoomCheck(at, SCOPE)).toMatchObject({ ok: false, said: LOGIN });
     keepRoomCheckResult(at, { started: t(3), scope: SCOPE }, { ok: true });
-    expect(readRoomCheck(at, SCOPE)).toEqual({ ok: true, said: null });
+    expect(readRoomCheck(at, SCOPE)).toMatchObject({ ok: true, said: null });
     keepRoomCheckResult(at, { started: t(5), scope: SCOPE }, { ok: false, said: roomLoginRecord({ code: "wait", agent: "claude-code" }) });
     keepRoomCheckResult(at, { started: t(4), scope: SCOPE }, { ok: false, said: "An older check's sentence." });
-    expect(readRoomCheck(at, SCOPE)).toEqual({ ok: false, said: "room-login wait claude-code" });
+    expect(readRoomCheck(at, SCOPE)).toMatchObject({ ok: false, said: "room-login wait claude-code" });
   });
 
   it.runIf(CODEX_PLAN_PAID_JOBS)("an off build's kept plan line, for a login an update kept, is no result while the plan takes paid jobs", () => {
@@ -170,7 +170,7 @@ describe("one result per check: the newest check of the login chosen now wins", 
     expect(child.earningState().jobFailure).not.toBe(CODEX_PLAN_UNAVAILABLE);
     // The next check of this build replaces it, as any newer result does.
     keepRoomCheckResult(at, { started: t(2), scope: PLAN }, { ok: false, said: LOGIN });
-    expect(readRoomCheck(at, PLAN)).toEqual({ ok: false, said: LOGIN });
+    expect(readRoomCheck(at, PLAN)).toMatchObject({ ok: false, said: LOGIN });
   });
 
   it("a failure with nothing to say is kept with its time, so an older pass never becomes the newest", () => {
@@ -178,10 +178,10 @@ describe("one result per check: the newest check of the login chosen now wins", 
     const at = rooms();
     keepRoomCheckResult(at, { started: t(1), scope: SCOPE }, { ok: true });
     keepRoomCheckResult(at, { started: t(2), scope: SCOPE }, { ok: false });
-    expect(readRoomCheck(at, SCOPE)).toEqual({ ok: false, said: null });
+    expect(readRoomCheck(at, SCOPE)).toMatchObject({ ok: false, said: null });
     // One of another login says nothing of this one.
     keepRoomCheckResult(at, { started: t(3), scope: "codex-api:" + "b".repeat(64) }, { ok: false, said: LOGIN });
-    expect(readRoomCheck(at, SCOPE)).toEqual({ ok: false, said: null });
+    expect(readRoomCheck(at, SCOPE)).toMatchObject({ ok: false, said: null });
   });
 
   it("a planted pass, even with the right login and a likely time, never keeps a later failure from being kept", () => {
@@ -189,13 +189,13 @@ describe("one result per check: the newest check of the login chosen now wins", 
     const at = rooms();
     keepRoomCheckResult(at, { started: t(2), scope: SCOPE }, { ok: false, said: LOGIN });
     plant(at, t(4), "ok", SCOPE + "\n");
-    expect(readRoomCheck(at, SCOPE)).toEqual({ ok: true, said: null });
+    expect(readRoomCheck(at, SCOPE)).toMatchObject({ ok: true, said: null });
     keepRoomCheckResult(at, { started: t(5), scope: SCOPE }, { ok: false, said: LOGIN });
-    expect(readRoomCheck(at, SCOPE)).toEqual({ ok: false, said: LOGIN });
+    expect(readRoomCheck(at, SCOPE)).toMatchObject({ ok: false, said: LOGIN });
     // One dated ahead is not believed, and one for no login says nothing.
     plant(at, Date.now() + 3_600_000, "ok", SCOPE + "\n");
     plant(at, t(6), "ok", "\n");
-    expect(readRoomCheck(at, SCOPE)).toEqual({ ok: false, said: LOGIN });
+    expect(readRoomCheck(at, SCOPE)).toMatchObject({ ok: false, said: LOGIN });
   });
 
   it("never blocks on a named pipe where a result would be", () => {
@@ -204,7 +204,7 @@ describe("one result per check: the newest check of the login chosen now wins", 
     keepRoomCheckResult(at, { started: t(1), scope: SCOPE }, { ok: false, said: LOGIN });
     const pipe = join(at, ROOM_CHECKS, `${t(2)}-${"d".repeat(16)}.ok`);
     expect(spawnSync("mkfifo", [pipe]).status).toBe(0);
-    expect(readRoomCheck(at, SCOPE)).toEqual({ ok: false, said: LOGIN });
+    expect(readRoomCheck(at, SCOPE)).toMatchObject({ ok: false, said: LOGIN });
     expect(readRoomCheckFailure(at, SCOPE)).toBe(LOGIN);
   }, 5_000);
 
@@ -238,7 +238,7 @@ describe("the checks of one choice say nothing of another's", () => {
     const store = paidAgentStore(folder, plainSealer);
     const first = paidRoomScope(folder);
     keepRoomCheckResult(folder, { started: Date.now() - 2_000, scope: first }, { ok: false, said: LOGIN });
-    expect(readRoomCheck(folder, first)).toEqual({ ok: false, said: LOGIN });
+    expect(readRoomCheck(folder, first)).toMatchObject({ ok: false, said: LOGIN });
     await store.save("codex-api", "test-openai-key-for-a-room");
     expect(paidRoomScope(folder)).toMatch(/^codex-api:[0-9a-f]{64}$/);
     await store.save("core", undefined);
@@ -248,7 +248,7 @@ describe("the checks of one choice say nothing of another's", () => {
     expect(readRoomCheck(folder, again)).toBeNull();
     // Any choice also forgets every check so far (`forgetRoomCheck` in marketBoot.ts), the same one again included.
     keepRoomCheckResult(folder, { started: Date.now() - 1_000, scope: again }, { ok: true });
-    expect(readRoomCheck(folder, again)).toEqual({ ok: true, said: null });
+    expect(readRoomCheck(folder, again)).toMatchObject({ ok: true, said: null });
     forgetRoomChecks(folder);
     expect(readRoomCheck(folder, again)).toBeNull();
   });
@@ -426,7 +426,7 @@ describe.skipIf(process.platform === "win32")("a check cut short keeps no result
       { cwd: base, env: { HOME: base, TMPDIR: base, PATH: process.env.PATH ?? "/usr/bin:/bin" }, encoding: "utf8", timeout: 60_000 });
     // Its claim's deadline (the boot clock's first millisecond) passed before it ran: whatever it finds, it keeps nothing.
     expect(check("boot:1").status).not.toBe(0);
-    expect(readRoomCheck(rooms, scope)).toEqual({ ok: true, said: null });
+    expect(readRoomCheck(rooms, scope)).toMatchObject({ ok: true, said: null });
     // The same check in time keeps how it failed (this computer runs no room for it here).
     expect(check().status).not.toBe(0);
     expect(readRoomCheck(rooms, scope)).toMatchObject({ ok: false });
@@ -447,7 +447,7 @@ describe.skipIf(process.platform === "win32")("a check cut short keeps no result
       cwd: base, env: { HOME: base, TMPDIR: base, PATH: process.env.PATH ?? "/usr/bin:/bin", AGENC_JOB_WALLET_PID: "1" }, encoding: "utf8", timeout: 60_000,
     });
     expect(check.status).not.toBe(0);
-    expect(readRoomCheck(rooms, scope)).toEqual({ ok: true, said: null });
+    expect(readRoomCheck(rooms, scope)).toMatchObject({ ok: true, said: null });
   }, 120_000);
 });
 

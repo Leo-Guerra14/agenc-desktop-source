@@ -16,6 +16,8 @@ it.each([false,true])("only retries a timeout before the guest starts (ready %s)
     const count=guestReady ? 1 : 2;
     expect(run).toHaveBeenCalledTimes(count);
     expect(new Set(open.mock.calls.map(call=>call[2])).size).toBe(count);
+    // Only the first try may start a silent machine again: 12 + 50 + 50 seconds at the worst, within the wallet's 120.
+    expect(open.mock.calls.map(call=>call[3]?.readyMs)).toEqual([machine.ROOM_LIMITS.readyMs,0].slice(0,count));
     expect(report.failure).toMatch(/start|time/i);
   } finally {vi.restoreAllMocks();rmSync(scratch,{recursive:true,force:true});}
 });

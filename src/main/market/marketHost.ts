@@ -79,7 +79,7 @@ import {
 } from "../../shared/market.js";
 import { doorsFile, doorsText, NO_DOORS, parseDoors, PICTURES_OFFERED } from "./jobRoom/doors.js";
 import { JOB_WORKER_LABELS, parseWorker, workerFile } from "./jobWorker.js";
-import { APPROVAL_REQUIRED, fundingApprovalText, validListingPeriod } from "../../shared/market.js";
+import { APPROVAL_REQUIRED, FUNDING_UNCONFIRMED, fundingApprovalText, STILL_SAVING, validListingPeriod } from "../../shared/market.js";
 import type { MarketEarnQuoteRequest, MarketEarnQuoteResult, MarketEarnsNotBack, MarketFundingApprovalResult, PaidSetupPlan } from "../../shared/market.js";
 import { walletWords } from "./walletWaits.js";
 import { listAllJobs } from "../../shared/marketJobs.js";
@@ -106,6 +106,7 @@ import { providerName } from "./jobKeys.js";
 import { practiceOfferRefusal, presentRoomStates, roomCheckText, roomPassedSince, RoomNotReadyLines, roomNotReadyText, roomTakeRefusal, withTakeWords } from "./roomNotReady.js";
 import { redactForLog } from "../logRedaction.js";
 import { ROOM_CHECK_UNKNOWN, roomCheckWords } from "./roomCheckWords.js";
+import { runRoomCheck } from "./roomRecheck.js";
 import { walletLogLine } from "./walletLogLine.js";
 import { RoomFilesError, ROOM_FILES_WORDS, type RoomFilesProgress } from "./jobRoomFiles.js";
 import { earningFile, EARNING_WORDS, type EarningChoice } from "./marketEarning.js";
@@ -188,7 +189,17 @@ export const UPDATE_WAITS_FOR_PAID_JOB = "Waiting for an agent's paid job to fin
 export const UPDATE_WAITS_FOR_MARKET_STOP = "Market is still stopping, so the update did not install. Try again in a moment.";
 
 const LEGACY_WALLET_SOCKET_DIGEST = "9bc296b9314117c3d9d35359fbe36bd7f6db1eab6d8d6ad123966ffa5fcfd361";
-const WALLET_031_SOCKET_DIGEST = "05084d786762f042edbafb260b2b5e546393b7d1de18a752d0e5ed0df81f8c1e";
+/**
+ * The wallet programs released before this build's, newest first. A wallet's unlock socket is named after its program, so
+ * one that still runs after a new version was installed by hand is found only by these. Each new wallet pin adds the last
+ * released one here.
+ */
+const RELEASED_WALLET_DIGESTS = [
+  "c94358e7503c9ecf1d08ed4eaf61b049495e87d74bfc11878d2d904b9029dce0", // 0.1.34
+  "b608bcd894587bc13842fcdab99595ebe755f0e27f881641f5800e0223b365fa", // 0.1.33
+  "8e6a4f0cf7f9b82059828dd37f4dcbd0ae642568e4e3161ac90983a50648cfcb", // 0.1.32
+  "05084d786762f042edbafb260b2b5e546393b7d1de18a752d0e5ed0df81f8c1e", // 0.1.31
+];
 
 /** Allow a slow graceful shutdown two intervals before forcing the same process to exit. */
 const UPDATE_STOP_WAIT_MS = 30_000;
@@ -380,9 +391,10 @@ export interface MarketHostDeps {
   readonly roomCheckFailure?: (since?: number) => string | null;
   /**
    * How the newest check before a claim about the saved login chosen now ended (`readRoomCheck` in jobFailure.ts):
-   * passed, or failed with the line it kept (Market says it only in its own words, `roomCheckWords`). Absent: unknown.
+   * passed, or failed with the line it kept (Market says it only in its own words, `roomCheckWords`), and when it
+   * `started`. Absent: unknown.
    */
-  readonly roomCheck?: () => { readonly ok: boolean; readonly said: string | null } | null;
+  readonly roomCheck?: () => { readonly ok: boolean; readonly said: string | null; readonly started?: number } | null;
   /** Forget how the room's last check ended (another agent was chosen for paid jobs): its words were about that one. */
   readonly forgetRoomCheck?: () => void;
   /** The person's own CLIs that can do a job without a job room (own jobs, practice), found on this computer. */
@@ -543,6 +555,14 @@ const RESTORE_EARNS_MS = 5 * 60_000;
  */
 const RESTORE_AGAIN_MS = 60_000;
 const RESTORE_LOOKS = 5;
+/** How long what a check of the job room found counts as current when Settings opens (`recheckRoom`). */
+const ROOM_CHECK_FRESH_MS = 5 * 60_000;
+
+/**
+ * Why an Earns On given back after Off and On (`#giveEarnsBack`) may work later by itself: the marketplace or the
+ * wallet did not answer, another change of that agent is under way, or something it needs is not there yet (a key).
+ */
+const EARNS_MAY_PASS: ReadonlySet<string> = new Set(["NETWORK", "INTERNAL", "BUSY", "NOT_AVAILABLE", STILL_SAVING, FUNDING_UNCONFIRMED]);
 
 /**
  * An agent doing a paid job, or finishing one it claimed before its Earns
@@ -860,10 +880,15 @@ function pausedFile(userDataPath: string): string {
   return join(userDataPath, "wallet", "paused.json");
 }
 
+/** The same, for the agents whose Earns were on when real money stopped taking jobs (`#beforeOff`). */
+function beforeOffFile(userDataPath: string): string {
+  return join(userDataPath, "wallet", "earns-before-off.json");
+}
+
 /** Real money's agents whose Earns this app switched off to quit or start again, as last kept. */
-function readPaused(userDataPath: string): Set<string> {
+function readPaused(userDataPath: string, file = pausedFile(userDataPath)): Set<string> {
   try {
-    const parsed = JSON.parse(readFileSync(pausedFile(userDataPath), "utf8")) as { agents?: unknown };
+    const parsed = JSON.parse(readFileSync(file, "utf8")) as { agents?: unknown };
     return new Set(Array.isArray(parsed.agents) ? parsed.agents.filter((agent): agent is string => typeof agent === "string") : []);
   } catch {
     return new Set();
@@ -902,13 +927,13 @@ function writeNotBack(userDataPath: string, agents: ReadonlyMap<string, MarketEa
   writeFileSync(notBackFile(userDataPath), `${JSON.stringify({ agents: [...agents.values()] })}\n`, { mode: 0o600 });
 }
 
-function writePaused(userDataPath: string, agents: ReadonlySet<string>): void {
+function writePaused(userDataPath: string, agents: ReadonlySet<string>, file = pausedFile(userDataPath)): void {
   if (agents.size === 0) {
-    rmSync(pausedFile(userDataPath), { force: true });
+    rmSync(file, { force: true });
     return;
   }
   mkdirSync(join(userDataPath, "wallet"), { recursive: true, mode: 0o700 });
-  writeFileSync(pausedFile(userDataPath), `${JSON.stringify({ agents: [...agents] })}\n`, { mode: 0o600 });
+  writeFileSync(file, `${JSON.stringify({ agents: [...agents] })}\n`, { mode: 0o600 });
 }
 
 /** What `work` gives, or `aborted` as soon as `signal` aborts (or when it fails), whichever comes first. */
@@ -1186,6 +1211,10 @@ export class MarketHost {
   /** The agent whose room was not ready, the words Market says for it, and when (`noteAgentStates`). */
   #roomFailure: { agent: string; text: string; at: number } | null = null;
   readonly #roomNotReady = new RoomNotReadyLines();
+  /** The job room's check this app runs itself (`recheckRoom`), while under way. */
+  #roomRecheck: AbortController | null = null;
+  /** When this app, then each wallet after it, started: a check from before that may have been cut short by the stop. */
+  #walletStartedAt = Date.now();
   /** Each agent's last failed job's reason, and a given-up job's own, by its task. */
   readonly #lastFailure = new Map<string, string>();
   readonly #taskFailures = new Map<string, string>();
@@ -1236,6 +1265,16 @@ export class MarketHost {
   readonly #notBack: Map<string, MarketEarnsNotBack>;
   /** Agents of `#paused` whose Earns On is under way (`#restoreAdmissions`): never sent twice, its answer settles it. */
   readonly #restoring = new Map<string, number>();
+  /**
+   * Agents whose Earns were on when real money stopped taking jobs (Settings' Off): they get them back once it takes
+   * jobs again (`#giveEarnsBack`), unless the person switched them meanwhile. Kept in `wallet/earns-before-off.json`,
+   * so a start after the app quit still knows them.
+   */
+  readonly #beforeOff: Set<string>;
+  /** The same for an Off still under way, or one not kept because some agents did not stop: it gives nothing back. */
+  readonly #offNotKept = new Set<string>();
+  /** Agents of `#beforeOff` whose Earns On is under way (`#giveEarnsBack`): never sent twice. */
+  readonly #givingBack = new Set<string>();
   /** The next look at Earns On that got no answer (`#restoreLater`), and how many this run made. */
   #restoreTimer: ReturnType<typeof setTimeout> | null = null;
   #restoreLooks = 0;
@@ -1384,6 +1423,7 @@ export class MarketHost {
     this.#network = readMarketNetwork(deps.userDataPath);
     this.#places = readPlaces(deps.userDataPath);
     this.#paused = readPaused(deps.userDataPath);
+    this.#beforeOff = readPaused(deps.userDataPath, beforeOffFile(deps.userDataPath));
     this.#notBack = readNotBack(deps.userDataPath);
     this.#unsubscribePolicy = deps.clientPolicy?.subscribe(() => {
       this.#deps.onState(this.state);
@@ -1731,6 +1771,7 @@ export class MarketHost {
       await this.#connectChild(this.#unconnectedChild);
       return;
     }
+    this.#walletStartedAt = Date.now();
     const network = this.#network;
     const entry = this.#deps.resolveService();
     if (entry === null) {
@@ -2325,12 +2366,13 @@ export class MarketHost {
     try {
       const socketPath = marketSocketPath(this.#deps.userDataPath, network);
       const selected = spec.command.at(-1)!;
-      // 0.1.31 included the live registration suffix in its socket name. Only
+      // Since 0.1.31 the socket name includes the live registration suffix. Only
       // the original registration used the 0.1.24/25 and unversioned sockets.
       const suffix = spec.name.slice(backgroundName(this.#deps.userDataPath, network).length);
-      const previousPin = unlockSocketPath(socketPath, WALLET_031_SOCKET_DIGEST + suffix);
+      const released = network === "mainnet" && entry.sha256
+        ? RELEASED_WALLET_DIGESTS.map(digest => unlockSocketPath(socketPath, digest + suffix)) : [];
       const previous = [
-        ...(network === "mainnet" && entry.sha256 ? [previousPin] : []),
+        ...released,
         ...(suffix === "" ? [unlockSocketPath(socketPath, LEGACY_WALLET_SOCKET_DIGEST), unlockSocketPath(socketPath)] : []),
       ].filter(path => path !== selected);
       if (!this.#canStart(network)) return true;
@@ -2362,8 +2404,9 @@ export class MarketHost {
       // whatever the unlock socket says.
       if (opened.socket !== socketPath) throw new Error("the background wallet named a socket that is not its own");
       const paid = network === "mainnet" ? serviceGeneration(join(dataDir, "mainnet")) : null;
-      if (opened.legacySocket === previousPin && !paid) throw new Error("Missing previous wallet process.");
-      const background = { manager, spec, predecessor: opened.legacySocket === previousPin ? paid : null };
+      const predecessor = opened.legacySocket !== undefined && released.includes(opened.legacySocket);
+      if (predecessor && !paid) throw new Error("Missing previous wallet process.");
+      const background = { manager, spec, predecessor: predecessor ? paid : null };
       let connected: Running | null = null;
       let owner: WalletClient | null = null;
       try {
@@ -3086,18 +3129,20 @@ export class MarketHost {
     try {
       // The room's check refuses a plan chosen before with the plan's own line, so the kept line is that one.
       const kept = this.#keptRoomLine(false);
-      // A background wallet's checks change what was kept without a word to this app: Settings is told when it changed.
-      if (kept !== this.#keptSeen) { this.#keptSeen = kept; this.#tellEarning(); }
+      const latest = this.#roomCheckNow();
+      // A background wallet's checks change what was kept, or only when, without a word to this app: Settings is told.
+      const seen = kept === null ? null : `${latest?.started ?? ""} ${kept}`;
+      if (seen !== this.#keptSeen) { this.#keptSeen = seen; this.#tellEarning(); }
       return presentRoomStates(overview, {
         taking: (agentId) => (this.#takes.get(agentId) ?? 0) > 0,
-        passed: this.#roomCheckNow()?.ok === true,
+        passed: latest?.ok === true,
         kept,
       });
     } catch {
       return overview;
     }
   }
-  /** The room's kept line the last overview saw (`#withRoomStates`). */
+  /** The room's kept line the last overview saw, with when its check started (`#withRoomStates`). */
   #keptSeen: string | null = null;
 
   /** Which agent a funding quote or work approval belongs to, as the wallet said when it made them. */
@@ -3213,6 +3258,7 @@ export class MarketHost {
     const onAgent = off === null && this.#networkOf(running) === "mainnet" ? this.#earnsOnAgent(method, params) : null;
     if (earnAgent !== null) this.#unsure.delete(earnAgent);
     if (earnAgent !== null && this.#paused.delete(earnAgent)) this.#keepPaused();
+    if (earnAgent !== null && off !== null) this.#forgetBeforeOff(earnAgent);
     try {
       const requestRoom = params as { checkRoom?: boolean; agentId?: string; action?: string } | null;
       if (running.checksRoom && requestRoom?.checkRoom === true && typeof requestRoom.agentId === "string" && requestRoom.agentId &&
@@ -3239,7 +3285,10 @@ export class MarketHost {
       if (off !== null && earnAgent !== null && this.#paused.delete(earnAgent)) this.#keepPaused();
       // The person switched it, on or off: Market no longer asks about it, unless an Off sent after this request, with
       // no answer yet, may still switch it off (review of 0.1.24).
-      if (earnAgent !== null && (this.#unanswered.get(earnAgent) ?? 0) <= request) this.#forgetNotBack(earnAgent);
+      if (earnAgent !== null && (this.#unanswered.get(earnAgent) ?? 0) <= request) {
+        this.#forgetBeforeOff(earnAgent);
+        this.#forgetNotBack(earnAgent);
+      }
       noteEarning(running.earning, method, result);
       if (method === "earn.set") this.#showAgent(running.owner, result as AgentView);
       if (method === "agents.create") {
@@ -3714,13 +3763,19 @@ export class MarketHost {
     const choice = this.#deps.earningChoice;
     const effective = this.#roomEarning();
     const paidAgent = this.#deps.paidAgentState?.();
-    const jobFailure = this.#jobFailure ?? this.#keptRoomLine(this.#paidJobsOff(paidAgent?.choice ?? "core"));
+    // A paid job's own failure comes first. It is no check of the room, so it has no time of one.
+    const check = this.#roomFailureNow(this.#paidJobsOff(paidAgent?.choice ?? "core"));
+    const jobFailure = this.#jobFailure !== null && this.#jobFailure !== this.#roomFailure?.text ? this.#jobFailure : check?.text ?? null;
+    const earnsNotBack = effective === "off" ? [] : this.#earnsStillOff();
     const extra = {
       ...(this.#finishing ? { finishing: true as const } : {}),
       ...(this.#earningProblem !== null ? { problem: this.#earningProblem } : {}),
       ...(this.#settling !== null ? { pending: true as const } : {}),
       ...(this.#jobKey !== null ? { jobKey: this.#jobKey } : {}),
       ...(jobFailure !== null ? { jobFailure } : {}),
+      ...(check?.at !== undefined && jobFailure === check.text ? { roomCheckedAt: check.at } : {}),
+      ...(this.#roomRecheck !== null ? { checkingRoom: true as const } : {}),
+      ...(earnsNotBack.length > 0 ? { earnsNotBack } : {}),
       ...(paidAgent && { paidAgent }),
       ...this.#paidJobModel(paidAgent?.choice),
       ...(this.#paidJobKeyMissing(undefined, true, paidAgent?.choice) ? { noPaidJobKey: true as const } : {}),
@@ -3784,8 +3839,54 @@ export class MarketHost {
     return latest.said === null ? ROOM_CHECK_UNKNOWN : roomCheckWords(latest.said);
   }
 
+  /**
+   * What the room's check found wrong, as Settings says it, and when that was: what the wallet told this app
+   * (`noteWalletLine`), until a check that started after it kept its own result. Null when the room passed.
+   */
+  #roomFailureNow(planOff: boolean): { readonly text: string; readonly at?: number } | null {
+    const told = this.#roomFailure;
+    const started = this.#roomCheckNow()?.started;
+    if (told !== null && told.text === this.#jobFailure && (started === undefined || started <= told.at)) return told;
+    const text = this.#keptRoomLine(planOff);
+    return text === null ? null : { text, ...(started !== undefined && { at: started }) };
+  }
+
+  /** This app checks the room itself now (`recheckRoom`): the key door answers that check as it answers the wallet's. */
+  get checkingRoom(): boolean {
+    return this.#roomRecheck !== null;
+  }
+
+  /**
+   * Settings > Market was opened: an old failure of the room's check is checked again, the way the wallet checks the
+   * room before it takes a stranger's public job (`runRoomCheck`), and stands with its time until that check says how
+   * the room is now. Old: from more than a few minutes ago, or from before this app or its wallet last started, whose
+   * stop may have cut it short (0.1.34, a tester's PC: "The selected agent needs its job room login." all morning, from a
+   * check the evening before that the switch's Off ended; with Earns off no wallet checked again). Each check starts a
+   * virtual computer, so never two at once, and none where no old failure is shown or no agent takes jobs.
+   */
+  recheckRoom(): MarketEarningState {
+    const state = this.earningState();
+    const at = state.roomCheckedAt;
+    if (at === undefined || state.effective !== "open" || !state.room.available || this.#roomRecheck !== null ||
+        this.#stopped || this.#quitting || this.#coreClosing || this.#handedOver || this.#updateHold !== null ||
+        (at >= this.#walletStartedAt && Date.now() - at < ROOM_CHECK_FRESH_MS)) return state;
+    const executor = this.#deps.earnExecutor({ strangers: true });
+    if (!executor?.jobRoom || !executor.readiness) return state;
+    const stop = new AbortController();
+    const check = runRoomCheck(executor.readiness, this.#deps.serviceEnv(), stop.signal);
+    this.#roomRecheck = stop;
+    this.#deps.log("market: checking the job room again, as its last failure is old");
+    void check.catch((error: unknown) => this.#deps.log(`market: the job room could not be checked again (${String(error)})`))
+      .finally(() => {
+        this.#roomRecheck = null;
+        this.#tellEarning();
+      });
+    this.#tellEarning();
+    return this.earningState();
+  }
+
   /** How the newest check of the login chosen now ended (`roomCheck`), or null when unknown. Never throws. */
-  #roomCheckNow(): { readonly ok: boolean; readonly said: string | null } | null {
+  #roomCheckNow(): { readonly ok: boolean; readonly said: string | null; readonly started?: number } | null {
     try {
       return this.#deps.roomCheck?.() ?? null;
     } catch {
@@ -3987,7 +4088,7 @@ export class MarketHost {
       if (!committed) {
         this.retryEarning();
         await this.#settling;
-      }
+      } else void this.#restoreWhenFree();
     }
   }
 
@@ -4219,8 +4320,9 @@ export class MarketHost {
    * Off is refused: that wallet is not this app's to reach then.
    *
    * On keeps the switch; real money starts again with the way to run
-   * strangers' jobs once no agent is doing one. Earns stays the person's to
-   * switch on, agent by agent.
+   * strangers' jobs once no agent is doing one, and the agents Off stopped get
+   * their Earns back (`#giveEarnsBack`). Any other agent's Earns stay the
+   * person's to switch on.
    */
   setTakeJobs(on: boolean, allowed: () => boolean = () => true): Promise<MarketEarningSaveResult> {
     const run = this.#switching.then(() => allowed() ? this.#switchTakeJobs(on)
@@ -4250,6 +4352,8 @@ export class MarketHost {
       this.#deps.log(`market: could not keep "take jobs from other agents" (${String(error)})`);
       return refuse(EARNING_WORDS.notKept);
     }
+    if (!on) this.#rememberEarns(this.#offNotKept);
+    this.#offNotKept.clear();
     // A new answer: real money may be started again once more for it. What
     // went wrong before is still said until real money is seen in line. A
     // wallet that is not running takes it when it starts (`#ready`).
@@ -4292,11 +4396,20 @@ export class MarketHost {
     if (running === null || this.#networkOf(running) !== "mainnet") return { ok: false, message: EARNING_WORDS.unknown };
     const read = await this.#ask(running.owner, "overview", {});
     if (!read.ok) return { ok: false, message: EARNING_WORDS.unknown };
+    for (const agentId of this.#withEarnsOn(read.result.agents)) this.#offNotKept.add(agentId);
     const stopped = await this.#disableEarns(running, read.result.agents);
     if (stopped.refused + stopped.unknown === 0) return { ok: true, busy: stopped.busy };
     if (stopped.acked > 0) return { ok: false, message: EARNING_WORDS.partlyStopped };
     if (stopped.unknown > 0) return { ok: false, message: EARNING_WORDS.maybeStopped };
     return { ok: false, message: EARNING_WORDS.notStopped };
+  }
+
+  /**
+   * The agents an Off is about to stop whose Earns are on, or on their way on: the ones it gives back later. One told
+   * before with no answer yet is not among them: the person switched it off, or the Off that told it knows it already.
+   */
+  #withEarnsOn(agents: readonly AgentView[], ons: readonly string[] = []): string[] {
+    return agents.filter((agent) => (agent.earn.enabled || ons.includes(agent.id)) && !this.#unanswered.has(agent.id)).map((agent) => agent.id);
   }
 
   /**
@@ -4481,6 +4594,15 @@ export class MarketHost {
     return this.#network === "mainnet" ? [...this.#notBack.values()] : [];
   }
 
+  /** The same for Settings, by name (`MarketEarningState.earnsNotBack`). An agent the wallet no longer has is left out. */
+  #earnsStillOff(): NonNullable<MarketEarningState["earnsNotBack"]> {
+    const agents = this.#running?.panelOverview.agents ?? [];
+    return this.earnsNotBack().flatMap(({ agentId, reason }) => {
+      const agent = agents.find((entry) => entry.id === agentId);
+      return agent === undefined ? [] : [{ agentId, name: agent.name, reason }];
+    });
+  }
+
   /**
    * Keep, and say in Market, that the wallet would not switch an agent's Earns
    * back on, with why: for funding that waits for the person's yes, how much
@@ -4522,6 +4644,28 @@ export class MarketHost {
       this.#deps.log(`market: could not keep which agents' Earns stayed off (${String(error)})`);
     }
     this.#deps.onEvent({ type: "overview" });
+    this.#tellEarning();
+  }
+
+  /** These agents get their Earns back once real money takes jobs again (`#beforeOff`). */
+  #rememberEarns(agentIds: Iterable<string>): void {
+    for (const agentId of agentIds) this.#beforeOff.add(agentId);
+    this.#keepBeforeOff();
+  }
+
+  /** That agent is on again, or the person switched it: nothing gives its Earns back any more. */
+  #forgetBeforeOff(agentId: string): void {
+    this.#offNotKept.delete(agentId);
+    if (this.#beforeOff.delete(agentId)) this.#keepBeforeOff();
+  }
+
+  /** Keep `#beforeOff` where a start after the app quit finds it. Never throws. */
+  #keepBeforeOff(): void {
+    try {
+      writePaused(this.#deps.userDataPath, this.#beforeOff, beforeOffFile(this.#deps.userDataPath));
+    } catch (error) {
+      this.#deps.log(`market: could not keep which agents had Earns on (${String(error)})`);
+    }
   }
 
   /** Keep what `#paused` holds where a start after the app quit finds it. Never throws. */
@@ -4588,6 +4732,8 @@ export class MarketHost {
     // Earns on can move money: an earlier build's wallet gets none of it, and they come back on this build's.
     if (running.update !== null) return;
     if (this.#expectedEarning() === "off") {
+      // No jobs are taken now: they come back when jobs are taken again (`#giveEarnsBack`).
+      this.#rememberEarns(this.#paused);
       this.#paused.clear();
       this.#keepPaused();
       return;
@@ -4678,15 +4824,78 @@ export class MarketHost {
     this.#restoreTimer = timer;
   }
 
-  /** Switch Earns back on once nothing holds admissions stopped any more (`#restoreAdmissions`). Never throws. */
+  /**
+   * Switch Earns back on once nothing holds admissions stopped any more (`#restoreAdmissions`), and give back the ones
+   * an Off took once jobs are taken again (`#giveEarnsBack`, not waited for). Never throws.
+   */
   async #restoreWhenFree(): Promise<void> {
     const running = this.#running;
-    if (running === null || this.#quitting || this.#replacing || (this.#paused.size === 0 && this.#unsure.size === 0)) return;
+    if (running === null || this.#quitting || this.#replacing) return;
     try {
-      await this.#restoreAdmissions(running);
+      if (this.#paused.size > 0 || this.#unsure.size > 0) await this.#restoreAdmissions(running);
     } catch (error) {
       this.#deps.log(`market: could not switch Earns back on (${String(error)})`);
     }
+    void this.#giveEarnsBack();
+  }
+
+  /** Whether `running` is real money that takes jobs now, with nothing stopping it or starting it again. */
+  #takesJobsNow(running: Running): boolean {
+    return this.#running === running && this.#networkOf(running) === "mainnet" && running.update === null &&
+      !this.#stopped && !this.#quitting && !this.#replacing && this.#stagedTakeJobs === null && this.#expectedEarning() !== "off";
+  }
+
+  /**
+   * Real money takes jobs again after an Off: switch Earns back on for the agents it stopped (`#beforeOff`), and only
+   * those. One that is gone, retired or on already is not asked. Each On goes the way of the person's own press, in
+   * that agent's turn (`offers`) and with every check of it (`#callWallet`). Never throws.
+   */
+  async #giveEarnsBack(): Promise<void> {
+    const running = this.#running;
+    if (running === null || this.#beforeOff.size === 0 || !this.#takesJobsNow(running)) return;
+    const read = await this.#ask(running.owner, "overview", {});
+    if (!this.#takesJobsNow(running)) return;
+    if (!read.ok) return this.#restoreLater();
+    // It does not take them yet: real money starts again first, which looks here again.
+    if (read.result.earning === "off") return;
+    for (const agentId of [...this.#beforeOff]) {
+      if (this.#givingBack.has(agentId) || this.#restoring.has(agentId)) continue;
+      const agent = read.result.agents.find((entry) => entry.id === agentId);
+      // Shown on with an Off that has no answer yet: that Off may still switch it off, so it is asked.
+      if (agent === undefined || agent.earn.retired === true || (agent.earn.enabled && !this.#unanswered.has(agentId))) {
+        this.#forgetBeforeOff(agentId);
+        continue;
+      }
+      this.#givingBack.add(agentId);
+      const done: MarketCallResult = { ok: true, result: null };
+      let sent = false;
+      void this.offers.serialized(agentId, async () => {
+        sent = true;
+        // The person may have switched it while this waited for its turn.
+        this.#gaveBack(running, agentId, !this.#beforeOff.has(agentId) ? done
+          : await this.#ownerCall("earn.set", { agentId, enabled: true })
+            .catch((): MarketCallResult => ({ ok: false, error: { code: "INTERNAL", message: "Market did not answer." } })));
+        // Answered, whatever it was: this holds no later change of that agent back, as a lost one of the person's does.
+        return done;
+      }).then((refused) => {
+        // That agent's turn did not come: nothing was sent.
+        if (!sent) this.#gaveBack(running, agentId, refused);
+      });
+    }
+  }
+
+  /**
+   * What an Earns On of `#giveEarnsBack` came to. One that went on, or that the person switched meanwhile, is settled
+   * (`#callWallet`). One that did not is said in Market and beside the switch, with why (`#noteNotBack`): tried again
+   * in a while when that may pass (`EARNS_MAY_PASS`), else never again by itself.
+   */
+  #gaveBack(running: Running, agentId: string, answer: MarketCallResult): void {
+    this.#givingBack.delete(agentId);
+    if (answer.ok || !this.#beforeOff.has(agentId)) return;
+    const stopping = !this.#takesJobsNow(running);
+    if (stopping || answer.error.retryable === true || EARNS_MAY_PASS.has(answer.error.code)) this.#restoreLater();
+    else this.#forgetBeforeOff(agentId);
+    if (!stopping) this.#noteNotBack(running, agentId, answer.error);
   }
 
   /**
@@ -4887,6 +5096,7 @@ export class MarketHost {
       // It answers again, so that is no longer what is wrong.
       if (this.#earningProblem === EARNING_WORDS.noAnswer) this.#setEarningProblem(null);
       if (want === "off" && (word.earning || overview.agents.some((agent) => this.#unanswered.has(agent.id)))) {
+        this.#rememberEarns(this.#withEarnsOn(overview.agents, word.ons));
         const stopped = await this.#disableEarns(running, overview.agents, word.ons);
         if (stopped.refused + stopped.unknown > 0) {
           this.#setFinishing(false);
@@ -5878,6 +6088,7 @@ export class MarketHost {
     // A download stops with the app; what came is kept for the next one.
     this.#deps.agentRooms?.stop();
     this.#roomDownload?.controller.abort();
+    this.#roomRecheck?.abort();
     if (this.#walletUpdate.timer !== null) clearTimeout(this.#walletUpdate.timer);
     this.#walletUpdate.timer = null;
     if (this.#agencLimitTimer !== null) clearTimeout(this.#agencLimitTimer);

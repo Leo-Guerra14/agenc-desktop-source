@@ -5,6 +5,9 @@
  * exact rules, the empty initramfs, what makes a Mac unfit, and that the vfkit
  * pinned here is the one packaging/vfkit.json names.
  *
+ * What opening a room writes, on any Mac with Apple's developer tools: the
+ * files it boots are clones, where Node's own clone flag makes whole copies.
+ *
  * The second wall for real, on any Mac (it needs only sandbox-exec): its rules
  * around a stand-in program, which may read the room's files and open the job
  * disk and nothing else, starts no program and has no network.
@@ -15,17 +18,18 @@
  * with the reason in the test's name where there is no room.
  */
 
-import { spawn, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { closeRoom, COMMAND_STOPPED, findRoomHost, loadRoomAssets, openRoom, ROOM_LIMITS, roomArch, RoomUnavailable, runInRoom, type Room, type RoomAssets } from "./room.js";
 import { GUEST_HARDENING } from "./kernelLine.js";
-import { testRoom } from "./testRoom.js";
+import { canAskOwnBytes, ownBytes, testRoom } from "./testRoom.js";
 import {
   checkVzHost,
+  cloneFile,
   emptyInitramfs,
   findVzHost,
   VFKIT_PIN,
@@ -280,6 +284,91 @@ function inWall(profile: string, script: string): { code: number | null; err: st
 function outsideWall(script: string): number | null {
   return spawnSync("/bin/bash", ["-c", script], { encoding: "utf8", timeout: 20_000, env: {} }).status;
 }
+
+describe.skipIf(!canAskOwnBytes)("a Mac room's own clones", () => {
+  const SIZE = 32 * 1024 * 1024;
+  let base: string;
+  let original: string;
+  beforeAll(() => {
+    base = realpathSync(mkdtempSync(join(tmpdir(), "agenc-room-clones-")));
+    original = join(base, "original");
+    writeFileSync(original, randomBytes(SIZE));
+    // As a program of an app that came as a download is, where nobody may write to it.
+    execFileSync("/usr/bin/xattr", ["-w", "com.apple.quarantine", "0081;00000000;AgenC;", original]);
+    chmodSync(original, 0o555);
+  });
+  afterAll(() => rmSync(base, { recursive: true, force: true }));
+  const quarantined = (path: string) => execFileSync("/usr/bin/xattr", [path], { encoding: "utf8" }).includes("com.apple.quarantine");
+
+  it("write nothing, where Node's own clone flag writes the whole file", async () => {
+    // Should this one fail, Node has learned to clone on a Mac, and cloneFile may not be needed.
+    const copied = join(base, "copied");
+    copyFileSync(original, copied, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
+    expect(ownBytes(copied)).toBe(SIZE);
+
+    const cloned = join(base, "cloned");
+    await cloneFile(original, cloned, 0o600);
+    expect(ownBytes(cloned)).toBe(0);
+    expect(readFileSync(cloned).equals(readFileSync(original))).toBe(true);
+  });
+
+  it("are what opening a room puts in its folder", async () => {
+    const assets = join(base, "assets");
+    mkdirSync(assets);
+    const file = (name: string, bytes: Buffer) => {
+      writeFileSync(join(assets, name), bytes);
+      return { file: name, bytes: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") };
+    };
+    const pin = { version: 3, arch: "aarch64" as const, kernel: file("Image", randomBytes(SIZE / 4)), rootfs: file("rootfs.squashfs", randomBytes(SIZE)) };
+    const host = { kind: "vz" as const, vfkit: original, sandboxExec: "/usr/bin/sandbox-exec", arch: "aarch64" as const };
+    const dir = join(base, "room");
+    // The stand-in is not the pinned vfkit, so the room does not open: that is found once all three files are in place.
+    await expect(openRoom(host, { dir: assets, kernel: "Image", rootfs: "rootfs.squashfs", version: 3, pin }, dir, { ...ROOM_LIMITS, diskBytes: 1024 * 1024 }))
+      .rejects.toThrow("the virtual machine program is not the one this copy of AgenC trusts");
+    const names = ["kernel.bin", "system.img", "vfkit"];
+    expect(names.map((name) => ownBytes(join(dir, name)))).toEqual([0, 0, 0]);
+    expect(names.map((name) => statSync(join(dir, name)).mode & 0o777)).toEqual([0o600, 0o600, 0o700]);
+    // macOS would question a program with a download's mark before it starts.
+    expect(quarantined(original)).toBe(true);
+    expect(quarantined(join(dir, "vfkit"))).toBe(false);
+  });
+
+  it("are copies where there can be no clone", async () => {
+    const copied = join(base, "ls");
+    // The system's own files are on another volume: some versions of cp copy those by themselves, others refuse.
+    await cloneFile("/bin/ls", copied, 0o700);
+    expect(readFileSync(copied).equals(readFileSync("/bin/ls"))).toBe(true);
+    expect(ownBytes(copied)).toBeGreaterThan(0);
+
+    // A cp that refuses.
+    vi.resetModules();
+    vi.doMock("node:child_process", async (actual) => ({
+      ...await actual<typeof import("node:child_process")>(),
+      execFile: (_file: string, _args: string[], _options: object, done: (error: Error) => void) => done(new Error("Operation not supported")),
+    }));
+    try {
+      const refused = join(base, "refused");
+      await (await import("./vz.js")).cloneFile(original, refused, 0o700);
+      expect(readFileSync(refused).equals(readFileSync(original))).toBe(true);
+      expect(statSync(refused).mode & 0o777).toBe(0o700);
+      expect(quarantined(refused)).toBe(false);
+    } finally {
+      vi.doUnmock("node:child_process");
+      vi.resetModules();
+    }
+  });
+
+  it("never take the place of what is there already, and follow no link", async () => {
+    const there = join(base, "there");
+    writeFileSync(there, "mine");
+    await expect(cloneFile(original, there, 0o600)).rejects.toThrow(/already there/);
+    expect(readFileSync(there, "utf8")).toBe("mine");
+    const link = join(base, "link");
+    symlinkSync(join(base, "nowhere"), link);
+    await expect(cloneFile(original, link, 0o600)).rejects.toThrow(/already there/);
+    expect(existsSync(join(base, "nowhere"))).toBe(false);
+  });
+});
 
 describe.skipIf(process.platform !== "darwin")("the second wall on this Mac, around a stand-in program", () => {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "agenc-wall-")));
@@ -594,8 +683,9 @@ describe.skipIf(real.skip !== null || process.platform !== "darwin")(
       try {
         expect(room.own.kernel).toBe(join(room.dir, "kernel.bin"));
         expect(room.own.vfkit).toBe(join(room.dir, "vfkit"));
-        // A clone: the system files take no new space on the Mac.
         expect((await runInRoom(room, "echo booted", 30)).output).toBe("booted\n");
+        // Clones, also after a start: the system files take no new space on the Mac.
+        if (canAskOwnBytes) for (const name of ["kernel.bin", "system.img", "vfkit"]) expect([name, ownBytes(join(room.dir, name))]).toEqual([name, 0]);
         const { appendFileSync } = await import("node:fs");
         appendFileSync(join(room.dir, "system.img"), "x");
         const refused = await runInRoom(room, "echo booted", 30);

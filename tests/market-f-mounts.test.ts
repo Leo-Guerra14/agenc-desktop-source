@@ -66,7 +66,7 @@ describe("supplier hire card", () => {
     const html = renderToStaticMarkup(createElement(ChildHireCard, {
       view: { ...view, parentSellerNet }, decide: async () => {}, refresh: async () => {}, openJob() {},
     }));
-    expect(html).toContain("Parent seller net</dt><dd>23.750000 USDC</dd>");
+    expect(html).toContain("Parent seller net</dt><dd>23.75 USDC</dd>");
     expect(html).not.toContain("0.02375 SOL");
     expect(html).toContain("Parent spending cap</dt><dd>$0.50 (0.005 SOL)");
   });

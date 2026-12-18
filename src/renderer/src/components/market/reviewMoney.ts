@@ -1,5 +1,5 @@
 import { usdcUnits } from "../../../../shared/market.js";
-import { exactAmount } from "../../../../vendor/agenc-wallet/format.js";
+import { exactAmount, USDC_MINT } from "../../../../vendor/agenc-wallet/format.js";
 import type { ReviewAction, ReviewQuote } from "../../../../vendor/agenc-wallet/reviews.js";
 import type { Money, WalletOverview } from "../../../../vendor/agenc-wallet/types.js";
 import { marketDollars } from "../../market.js";
@@ -58,8 +58,7 @@ export function reviewTotal(action: ReviewAction, quote: Pick<ReviewQuote, "reje
 }
 
 export function usdcText(units: bigint): string {
-  if (units < 0n) return "-" + usdcText(-units);
-  return `${units / 1_000_000n}.${String(units % 1_000_000n).padStart(6, "0")} USDC`;
+  return exactAmount({ mint: USDC_MINT, decimals: 6, lamports: String(units), usdCents: null });
 }
 
 export function reviewMoneyText(amount: Money | null): string | null {

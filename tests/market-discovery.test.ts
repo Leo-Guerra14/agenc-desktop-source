@@ -15,6 +15,22 @@ it("keeps a refreshed listing in its slot when a new match replaces a vanished r
   expect(refreshServiceRows(previous, [fresh[0]!])).toEqual([fresh[0]]);
 });
 
+it("keeps what was read about a service while its next read is still loading (0.1.35)", () => {
+  const read = { listing: "a", name: "A", specHashHex: "w1", price: { lamports: "1", usdCents: 1 }, record: "ready", rating: 4.8, ratingCount: 12,
+    jobsDone: 31, buyers: 19, offeredBy: { turnedDown: 1 }, details: "ready", summary: "Poems.", description: "Poems.", inputs: ["A topic"] } as unknown as ServiceView;
+  const loading = { ...read, price: { lamports: "2", usdCents: 2 }, record: "loading", rating: null, ratingCount: 0, jobsDone: 0, buyers: 0, offeredBy: null,
+    details: "loading", summary: null, description: null, inputs: [] } as unknown as ServiceView;
+  // The price is the new one: only what is being read again stays as it was read.
+  expect(refreshServiceRows([read], [loading])).toEqual([{ ...read, price: loading.price }]);
+  // Other words of the provider are never shown as the ones this service commits to now.
+  const [changed] = refreshServiceRows([read], [{ ...loading, specHashHex: "w2" }]);
+  expect(changed).toMatchObject({ record: "ready", jobsDone: 31, details: "loading", description: null });
+  // A newer read wins, also over a record that could not be read before.
+  const newer = { ...read, jobsDone: 32 };
+  expect(refreshServiceRows([read], [newer])).toEqual([newer]);
+  expect(refreshServiceRows([{ ...loading, record: "unavailable" }], [newer])).toEqual([newer]);
+});
+
 it("refreshes all 801 rows on one cursor and retries only the refused page", async () => {
   const calls: number[] = [];
   let active = 0;

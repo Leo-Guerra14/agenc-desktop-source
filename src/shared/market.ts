@@ -51,7 +51,7 @@ export function minimumPayText(cents: number): string {
   return `Minimum for open jobs is ${formatUsd(cents)} in SOL or ${usdc}.`;
 }
 
-/** Keep the same six places for quotes, history and credit collections. */
+/** Quotes, history and credit collections write USDC one way (`exactAmount`): two to six decimals, never rounded. */
 export function receiptAmount(amount: Money): string {
   return amount.mint === USDC_MINT && amount.decimals === 6 ? creditAmount(amount) : exactAmount(amount);
 }
@@ -433,6 +433,15 @@ export interface MarketEarningState {
   readonly jobKey?: string;
   /** Why the last paid job could not run, in one plain sentence, from its program's own last lines (`jobFailure.ts`). */
   readonly jobFailure?: string;
+  /** When the job room was checked, where `jobFailure` is what that check found wrong: Settings says it beside it. */
+  readonly roomCheckedAt?: number;
+  /** The job room is being checked again now (`MarketHost.recheckRoom`). Absent otherwise. */
+  readonly checkingRoom?: true;
+  /**
+   * The agents whose Earns Market could not switch back on (`MarketEarnsNotBack`), by name and with why, while real
+   * money takes jobs: Settings says each beside the switch. Absent when there is none.
+   */
+  readonly earnsNotBack?: readonly { readonly agentId: string; readonly name: string; readonly reason: string | null }[];
   /**
    * Which AI provider and model the agents' paid jobs run on, one plain
    * sentence (`paidJobModelLine`): a provider the seller has a key for.
@@ -521,11 +530,12 @@ export const APPROVAL_REQUIRED = "APPROVAL_REQUIRED";
 
 /**
  * An agent of real money whose Earns were on before Market stopped (a quit,
- * an update, real money starting again) and that the wallet would not switch
- * back on by itself: Earns On may need the person's yes for the money it
- * moves (0.1.22 H2). Market says so above every place until the person
- * switches that agent's Earns on or off, or it is on again. Nothing switches
- * it on without the person.
+ * an update, real money starting again) or before "Take jobs from other
+ * agents" was switched off, and that Market could not switch back on: Earns
+ * On may need the person's yes for the money it moves (0.1.22 H2). Market
+ * says so above every place, and Settings beside the switch, until the person
+ * switches that agent's Earns on or off, or it is on again. One the wallet
+ * refused is never switched on without the person.
  */
 export interface MarketEarnsNotBack {
   readonly agentId: string;

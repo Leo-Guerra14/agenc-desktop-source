@@ -17,7 +17,7 @@ const price = money("3000000", 30);
 
 const usdc = (units: string) => ({ mint: USDC_MINT, decimals: 6, units, lamports: units, usdCents: null });
 it("names the two open work floors without converting USDC through SOL", () => {
-  expect(minimumPayText(123)).toBe("Minimum for open jobs is $1.23 in SOL or 1.230000 USDC.");
+  expect(minimumPayText(123)).toBe("Minimum for open jobs is $1.23 in SOL or 1.23 USDC.");
 });
 
 it("offers only removal of older supplier terms on USDC and keeps their cap in SOL", () => {
@@ -47,7 +47,7 @@ it("shows the seller the same USDC price, deposits, available amount and SOL cos
   } as EarnFundingQuote;
   const chat = shortOfferCard({ quote } as never);
   const answer = offerFigures(quote)!;
-  for (const text of ["1.000001 USDC", "0.300001 USDC", "0.200000 USDC", "0.003 SOL"]) {
+  for (const text of ["1.000001 USDC", "0.300001 USDC", "0.20 USDC", "0.003 SOL"]) {
     expect(answer.words).toContain(text);
     expect(JSON.stringify([chat.price, chat.total, chat.lines])).toContain(text);
   }

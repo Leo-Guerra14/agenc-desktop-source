@@ -10,7 +10,7 @@ import { reviewMoneyText, reviewPayerWords, type ReviewPayer } from "./reviewMon
 import { unsentDecision, unsentWords } from "./unsentDecision.js";
 
 const date = (ms: number) => whenWords(ms);
-/** Keep all six USDC places. Native fees fall back to SOL without a dollar rate. */
+/** USDC is never rounded. Native fees fall back to SOL without a dollar rate. */
 export const reviewAmount = (value: Money | null) => value === null ? "Unavailable" : reviewMoneyText(value) ?? formatSol(value.lamports);
 const title = { approve: "Buyer’s payment", change: "Change request", reject: "Buyer’s reason", dispute: "Seller’s evidence" };
 

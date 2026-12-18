@@ -38,6 +38,7 @@ import { defaultHirePayer, hireButtonLabel, hirePayerOptions, postButtonLabel } 
 
 import { ServiceBrowser, type ServiceBrowserProps } from "./ServiceBrowser.js";
 import { ServiceDetails, ProviderFacts } from "./ServiceDetails.js";
+import { withRead } from "./discoveryPages.js";
 export { categoryLabel } from "./ServiceDetails.js";
 export { SERVICES_PAGE } from "./discoveryPages.js";
 export { useServices, type ServiceSearch } from "./useServices.js";
@@ -89,6 +90,12 @@ export function HireForm({ confirm, service, inquiries, maxPriceCents, listingAg
     if (!canHire || !quote) return;
     void action.run(async () => onHired(await confirm(quote.id)));
   };
+  // The price and terms are the quote's. The seller's record and the description stay as they were read: the quote
+  // reads the service afresh in the wallet, and its own copy of both is often still loading (0.1.35).
+  const offer = quote?.service ?? service;
+  const known = useRef(service);
+  const displayed = withRead(offer, service, offer, known.current);
+  known.current = displayed;
 
   if (payers.length === 0) {
     return (
@@ -103,7 +110,6 @@ export function HireForm({ confirm, service, inquiries, maxPriceCents, listingAg
       </div>
     );
   }
-  const displayed = quote?.service ?? service;
   const asksFor = displayed.inputs.join(", ");
   return (
     <div className="market-hire-form">

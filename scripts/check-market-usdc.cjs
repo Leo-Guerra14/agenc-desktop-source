@@ -97,7 +97,7 @@ async function check() {
   assert.match(text.post, /Rent kept by the marketplace\s+[\d.]+ SOL/);
   assert.match(text.post, /little SOL/);
   assert.match(text.seller, /1\.000001 USDC/);
-  assert.match(text.seller, /0\.3 USDC/);
+  assert.match(text.seller, /0\.30 USDC/);
   assert.match(text.seller, /little SOL/);
   function checkSol(label, ...parts) {
     for (const part of parts) assert.equal(part.mint, null);
