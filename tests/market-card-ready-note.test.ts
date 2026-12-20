@@ -6,6 +6,7 @@ import { measureInLook } from "./helpers/look-page";
 
 type Decided = Array<[string, boolean]>;
 interface Result {
+  readonly fileActionsVisible: boolean;
   readonly justShown: boolean; readonly settledNote: boolean;
   readonly heldClick: { decided: Decided; note: boolean }; readonly afterHold: { note: boolean; decided: Decided };
 }
@@ -17,6 +18,8 @@ beforeAll(async () => {
     import { createRoot } from "react-dom/client";
     import { flushSync } from "react-dom";
     import "./src/renderer/market.css";
+    import { MarketApprovalToast } from "./src/renderer/src/components/market/MarketApprovalToast";
+    import { outputAgreementCriterion } from "./src/vendor/agenc-wallet/job-exchange";
     import { ApprovalCard } from "./src/renderer/src/components/market/parts";
     window.measure = async () => {
       const usd = n => ({ lamports: String(n * 100000), usdCents: n });
@@ -39,12 +42,28 @@ beforeAll(async () => {
       out.heldClick = { decided: [...decided], note: notes()[1] };
       await sleep(900);
       out.afterHold = { note: notes().some(Boolean), decided: [...decided] };
+      const acceptance = [outputAgreementCriterion({ requiredFiles: ["notes.txt"], allowTextOnly: false })];
+      flushSync(() => root.render(<MarketApprovalToast approvals={[{ ...approval("file"), acceptance }]}
+        onDecide={async () => {}} onOpenMarket={() => {}} />));
+      await sleep(900);
+      const toast = document.querySelector(".market-toast");
+      const bounds = toast.getBoundingClientRect();
+      out.fileActionsVisible = ["Approve", "No thanks"].every(label => {
+        const button = [...toast.querySelectorAll("button")].find(b => b.textContent.trim() === label);
+        const box = button.getBoundingClientRect();
+        return !button.disabled && box.top >= bounds.top && box.bottom <= Math.min(innerHeight, bounds.bottom)
+          && box.left >= 0 && box.right <= innerWidth && document.elementFromPoint(box.x + box.width/2, box.y + box.height/2) === button;
+      });
       root.unmount();
       return out;
     };
   `, { dark: "theme-dark" });
   result = dark!;
 }, 120000);
+
+it("keeps both decisions for a required file visible without scrolling at 900 by 700", () => {
+  expect(result.fileActionsVisible).toBe(true);
+});
 
 it("says Ready in a moment while a card that has only just appeared holds its buttons", () => {
   expect(result.justShown).toBe(true);

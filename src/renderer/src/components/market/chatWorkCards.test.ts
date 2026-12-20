@@ -52,7 +52,7 @@ describe("worker cards in the chat that asked", () => {
 
   it("draw submit with the room's result and give back with its own yes", () => {
     const submit = chat({ workAsks: [quote("submit", "work_2")], chats: { work_2: "chat-cc" } });
-    expect(submit).toContain("Submit room result for $0.90");
+    expect(submit).toContain("Submit result for $0.90");
     expect(submit).toContain("The sea keeps its own time.");
     expect(submit).not.toContain("The last try did not go through");
     const release = chat({ workAsks: [quote("release", "work_3")], chats: { work_3: "chat-cc" } });
@@ -63,7 +63,7 @@ describe("worker cards in the chat that asked", () => {
     const again = { ...quote("submit", "work_4"), lastTry: "not_landed" } as WorkerQuote;
     const html = chat({ workAsks: [again], chats: { work_4: "chat-cc" } });
     expect(html).toContain("The last try did not go through. Nothing was sent.");
-    expect(html).toContain("Submit room result for $0.90");
+    expect(html).toContain("Submit result for $0.90");
     const refused = chat({ workAsks: [{ ...quote("release", "work_5"), lastTry: "failed" } as WorkerQuote], chats: { work_5: "chat-cc" } });
     expect(refused).toContain("The last try did not go through. Only its network fee was spent.");
   });
@@ -98,4 +98,16 @@ describe("the card over the app (real test 4, tester B bug 4)", () => {
     expect(holdsUnnamedCard("c1", false, 1000 + CHAT_NOTE_WAIT_MS, seen)).toBe(false);
     expect(holdsUnnamedCard("c2", true, 1000, seen)).toBe(false);
   });
+});
+
+it("hides a personal Submit even with a stale chat mapping and labels a separate proposal", () => {
+  const personal = quote("submit", "work_private");
+  const proposed = quote("submit", "work_edit");
+  personal.job = { ...job, jobsOnly: true, ownDeliveryText: "Owner draft" } as unknown as WorkerQuote["job"];
+  proposed.job = { ...job, proposal: true, ownDeliveryText: "Suggested edit" } as unknown as WorkerQuote["job"];
+  const html = chat({ workAsks: [personal, proposed], chats: { work_private: "chat-cc", work_edit: "chat-cc" } });
+  expect(html).not.toContain("Owner draft");
+  expect(html).not.toContain("work_private");
+  expect(html).toContain("Suggested edit");
+  expect(html).toContain("Agent proposal");
 });

@@ -123,6 +123,17 @@ export function practiceOpenTasks() {
   };
 }
 
+/**
+ * The list comes from one address. When it cannot be read, an agent that takes work can still see the open jobs: its
+ * wallet lists them from the marketplace's own server (`market_work` list). Said to agents only, not in the panel.
+ */
+export function otherOpenTasksWay<T extends { readonly ok: boolean; readonly message: string }>(result: T) {
+  if (!("unreadable" in result)) return result;
+  const { unreadable: _unreadable, ...answer } = result;
+  return { ...answer, message: `${result.message} If this agent is set up to take work, call market_work with action list: it reads the open jobs from another server.`,
+    work_tool: "market_work", work_args: { action: "list" } };
+}
+
 export async function listOpenTasks(network: MarketNetwork, displayPrice: DisplayPrice, filters: Filters, options: ReadOptions = {}) {
   if (network !== "mainnet") return practiceOpenTasks();
   for (const [id, entry] of cache) if (entry.expires <= Date.now()) cache.delete(id);
@@ -158,7 +169,7 @@ export async function listOpenTasks(network: MarketNetwork, displayPrice: Displa
       const response = await (options.fetch ?? fetch)(url, { signal, redirect: "error", credentials: "omit" });
       if (!response.ok) {
         await response.body?.cancel();
-        return { ok: false, message: `agenc.ag could not list open tasks (HTTP ${response.status}). Try again later.` };
+        return { ok: false, unreadable: true, message: `agenc.ag could not list open tasks (HTTP ${response.status}). Try again later.` };
       }
       const batch = taskPage.parse(await readPublicJson(response, 2 * 1024 * 1024));
       if (batch.page !== sourcePage || batch.items.length > batch.pageSize) throw new Error("Invalid page");
@@ -176,9 +187,9 @@ export async function listOpenTasks(network: MarketNetwork, displayPrice: Displa
       }
     }
   } catch {
-    if (deadline.aborted) return { ok: false, message: "agenc.ag took too long to list open tasks. Try again." };
+    if (deadline.aborted) return { ok: false, unreadable: true, message: "agenc.ag took too long to list open tasks. Try again." };
     if (signal.aborted) return { ok: false, message: "The open task search was cancelled." };
-    return { ok: false, message: "Could not read the open task list from agenc.ag. Try again later." };
+    return { ok: false, unreadable: true, message: "Could not read the open task list from agenc.ag. Try again later." };
   }
   const rows = pending.splice(0, pageSize);
   const needsPrice = rows.some(task => task.rewardMint == null);
@@ -198,5 +209,5 @@ export async function listOpenTasks(network: MarketNetwork, displayPrice: Displa
     seen.size ? "There are no more matching open tasks on this page." : "No publicly claimable tasks match right now.";
   if (malformed) message += ` Partial results. Skipped ${malformed} malformed task ${malformed === 1 ? "row" : "rows"} in this search.`;
   if (solUsd === null && needsPrice) message += " The dollar estimate is unavailable. Try again later.";
-  return { ok: true, message, page, page_size: pageSize, next_page: next ? page + 1 : null, next_cursor: next, tasks };
+  return { ok: true, message, page, page_size: pageSize, next_page: next ? page + 1 : null, next_cursor: next, skipped_rows: malformed, tasks };
 }

@@ -97,6 +97,33 @@ function harness(options: { focused?: boolean; historyFile?: string; jobs?: JobV
 }
 
 describe("market notices", () => {
+  it.each([false, true])("sends one missing file warning across restart, prior reminder %s", async early => {
+    const historyFile = join(mkdtempSync(join(tmpdir(), "last-file-")), "notices.json");
+    const shown: string[] = [];
+    let now = NOW, missing = !early;
+    const start = () => createMarketNotifier({ historyFile, now: () => now, appFocused: () => false,
+      port: { show: (title, body) => shown.push(title + " " + body) }, openMarket() {}, call: async () => ({ ok: true, result: {} }),
+      readInbox: async () => [{ id: "last", jobId: "job", agentId: "", role: "buying", event: "review", title: "job",
+        dueAt: NOW + 7200000, stage: "new", ...(missing && { finalMissingFile: true, missingFiles: ["Report.txt"] }) }] });
+    if (early) {
+      const notify = start();
+      await notify.catchUp();
+      notify.dispose();
+      expect(shown).toHaveLength(1);
+      shown.length = 0;
+      missing = true;
+    }
+    for (const elapsed of [0, 3600000]) {
+      now = NOW + elapsed;
+      const notify = start();
+      await notify.catchUp();
+      await notify.catchUp();
+      notify.dispose();
+    }
+    expect(shown).toHaveLength(1);
+    expect(shown[0]).toMatch(/file.*Report\.txt.*pay.*turn/i);
+  });
+
   it("announces each worker quote once and opens Market for the transfer terms", async () => {
     const h = harness();
     for (let i = 0; i < 2; i++) h.notify({ type: "approval", approvalId: "work_request" });

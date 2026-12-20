@@ -30,13 +30,14 @@ describe("chat cards", () => {
     expect(cards.sessionOf("ap_x")).toBeUndefined();
   });
 
-  it("announces a worker card after a new chat mapping is readable, including a reused quote", () => {
+  it("keeps a reused worker quote in its original chat", () => {
     const seen: string[] = [];
     const cards = new ChatCards(id => { seen.push(`${id}:${cards.sessionOf(id)}`); });
     cards.note("work_1", "oa-claude");
     cards.note("work_1", "oa-claude");
     cards.note("work_1", "oa-codex");
-    expect(seen).toEqual(["work_1:oa-claude", "work_1:oa-codex"]);
+    expect(seen).toEqual(["work_1:oa-claude"]);
+    expect(cards.sessionOf("work_1")).toBe("oa-claude");
   });
 
   it("notes the cards a chat's connection raises, and passes every call through unchanged", async () => {
@@ -59,4 +60,13 @@ describe("chat cards", () => {
     // Without a chat nothing is wrapped.
     expect(notingChatCards(client, undefined, cards)).toBe(client);
   });
+});
+
+it("does not adopt a reused card after the chat map is lost or through an approval lookup", async () => {
+  const cards = new ChatCards();
+  const old = { id: "work_old", agentId: "a1", action: "submit", job: { task: "t1" }, reused: true };
+  const chat = notingChatCards({ role: "agent", agentId: "a1", close() {}, call: (async () => old) as never }, "other", cards);
+  await chat.call("work.quote", { agentId: "a1", action: "submit", task: "t1" });
+  await chat.call("approvals.get", { approvalId: "work_old" });
+  expect(cards.sessionOf(old.id)).toBeUndefined();
 });

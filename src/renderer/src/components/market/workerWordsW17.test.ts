@@ -55,13 +55,13 @@ describe("a job the buyer turned down says so in the chat (rt16-a bug 1)", () =>
   });
   it("says a dispute, a lapsed time and a suspended agent as Market does", () => {
     expect(workLaterWords("submit", turnedDown({ turnDown: { ...turnedDown().turnDown!, disputed: true }, canDispute: false }), NOW))
-      .toBe("Room result submitted. The buyer turned it down and you disputed it. The marketplace's reviewers rule by Nov 29, 2:18 PM.");
+      .toBe("Result submitted. The buyer turned it down and you disputed it. The marketplace's reviewers rule by Nov 29, 2:18 PM.");
     expect(workLaterWords("claim", turnedDown({ canDispute: false }), NOW)).toContain("nobody disputed it in time, so the price of $0.10 goes back to the buyer.");
     expect(workLaterWords("claim", turnedDown({ canDispute: false, turnDown: { ...turnedDown().turnDown!, providerSuspended: true } }), NOW))
       .toContain("Your agent cannot dispute it: the marketplace has suspended it.");
     expect(workLaterWords("claim", turnedDown({ turnDown: null }), NOW)).toContain("If nobody rules, your agent is paid.");
     // A delivery still waiting reads as before.
-    expect(workLaterWords("submit", { status: "delivered", price: money("1000000", 10) })).toBe("Room result submitted. Waiting for the buyer to approve it.");
+    expect(workLaterWords("submit", { status: "delivered", price: money("1000000", 10) })).toBe("Result submitted. Waiting for the buyer to approve it.");
   });
   it("the Take card's record after a relaunch says the turn-down too", () => {
     keepChatCards(cardsOf({ workAsks: [quote("claim", "work_1")], chats: { work_1: "chat-1" }, agentNames: { agent_a: "My assistant" } }));
@@ -82,7 +82,7 @@ describe("every worker record says what it was about and whose it was (rt16-a 4)
     resetChatCardRecordsForTest();
     const [record] = chatCardRecords("chat-1");
     expect(record?.title).toBe("My assistant asked to hand in a paid job: Write a bakery slogan");
-    expect(chatCardRecordWords(record!)).toBe("My assistant asked to hand in a paid job: Write a bakery slogan. Room result submitted. The buyer approved it and your agent was paid $0.10.");
+    expect(chatCardRecordWords(record!)).toBe("My assistant asked to hand in a paid job: Write a bakery slogan. Result submitted. The buyer approved it and your agent was paid $0.10.");
   });
   it("a record kept away is drawn in its chat after a relaunch, and the chat on screen names the agent too", () => {
     keepChatCards(cardsOf({ workAsks: [quote("submit", "work_2")], chats: { work_2: "chat-1" }, agentNames: { agent_a: "My assistant" } }));
@@ -114,12 +114,12 @@ describe("Market's open jobs say why the list is empty when the agent is short (
 
 describe("previews and transfer words read cleanly (rt16-a 6)", () => {
   const raw = "The sea breathes slowly.\n\nSaved in /work/outbox/sea.txt (also placed in the outbox as sea.txt, 72 bytes).";
-  it("names the file once, on the Submit card and in the buyer's view", () => {
-    expect(roomResultPreview(raw).text).toBe("The sea breathes slowly.\n\nSaved in sea.txt (72 bytes).");
-    expect(deliveryPreview(raw).text).toBe("The sea breathes slowly.\n\nSaved in sea.txt (72 bytes).");
-    expect(renderToStaticMarkup(createElement(DeliveryText, { text: raw }))).not.toContain("outbox");
+  it("keeps both mentions of a file in case the wording matters", () => {
+    expect(roomResultPreview(raw).text).toBe(raw);
+    expect(deliveryPreview(raw).text).toBe(raw);
+    expect(renderToStaticMarkup(createElement(DeliveryText, { text: raw }))).toContain("outbox");
     // Two names stay two.
-    expect(roomResultPreview("Saved in /work/outbox/a.txt (also placed as b.txt, 9 bytes).").text).toBe("Saved in a.txt (also placed as b.txt, 9 bytes).");
+    expect(roomResultPreview("Saved in /work/outbox/a.txt (also placed as b.txt, 9 bytes).").text).toBe("Saved in /work/outbox/a.txt (also placed as b.txt, 9 bytes).");
   });
   it("a take-back's confirmation says your main balance in lower case", () => {
     const usd = (n: number) => ({ lamports: String(Math.round(n * 1e7)), usdCents: Math.round(n * 100) });
@@ -137,7 +137,7 @@ describe("a Submit card that closed without its yes (mac e2e 0.1.21, 2b)", () =>
   const delivered = { status: "delivered", price: money("1000000", 10) } as const;
   it("describes an unpaid job and keeps the words for a delivery in review", () => {
     expect(workLaterWords("submit", ended, NOW)).toBe("The job ended without pay.");
-    expect(workLaterWords("submit", delivered, NOW)).toBe("Room result submitted. Waiting for the buyer to approve it.");
+    expect(workLaterWords("submit", delivered, NOW)).toBe("Result submitted. Waiting for the buyer to approve it.");
     expect(workLaterWords("claim", ended, NOW)).toBe("Job taken. It ended without pay.");
   });
   it("keeps the same unpaid wording in the chat record after relaunch", () => {

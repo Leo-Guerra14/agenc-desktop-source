@@ -1,6 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
+import { BriefFields } from "./JobTerms.js";
 import { ReviewTimeLeft, reviewRowWarning } from "./MarketJobs.js";
 
 it("shows the buyer countdown and warns only under twelve hours", () => {
@@ -23,4 +24,16 @@ it("tints only live buyer rows strictly inside the warning window", () => {
   expect(reviewRowWarning(job, job.autoApproveAt)).toBe(false);
   expect(reviewRowWarning({ ...job, role: "working" }, 1)).toBe(false);
   expect(reviewRowWarning({ ...job, status: "paid" }, 1)).toBe(false);
+});
+
+it("warns before a short review can send a replacement back on the first check", () => {
+  const form = (review: string, contest = false) => renderToStaticMarkup(createElement(BriefFields, {
+    fields: { review, criteria: "", date: "", problem: null } as ReturnType<typeof import("./JobTerms.js").useBriefFields>,
+    busy: false, contest,
+  }));
+  expect(form("3600")).toContain("immediately");
+  expect(form("10800")).toContain("immediately");
+  expect(form("10801")).not.toContain("immediately");
+  expect(form("120")).toContain("too short");
+  expect(form("3600", true)).not.toContain("immediately");
 });

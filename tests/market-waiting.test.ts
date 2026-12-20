@@ -99,7 +99,10 @@ describe("what waits for the person in Market", () => {
       id: `work_${action}`, agentId: "agent_1", action, expiresAt: 60_000, flows: [], balances: [],
       charge: usd(0), dailyRemaining: usd(0), job: { title: "A sea sentence", cleanup: false, reward: usd(10) },
     }) as unknown as WorkerQuote;
-    const list = rows(data({ workAsks: [work("submit"), work("claim")] }));
+    const draft = work("submit");
+    const proposal = { ...draft, id: "proposal", job: { ...draft.job, proposal: true, ownDeliveryText: "Alternative" } };
+    const list = rows(data({ workAsks: [draft, work("claim"), proposal] }));
+    expect(list.find(row => row.key === "work:proposal")?.note).toMatch(/agent proposal/i);
     expect(list.find((row) => row.key === "work:work_submit")?.note).toBe("The room's result is ready.");
     expect(list.find((row) => row.key === "work:work_claim")?.note).toBeNull();
   });

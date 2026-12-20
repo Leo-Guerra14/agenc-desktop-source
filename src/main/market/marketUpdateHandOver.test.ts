@@ -1,6 +1,8 @@
 import { hasShippedSource, shippedMarketHost } from "../../../tests/fixtures/shipped-025/marketHost.js";
 import walletPin from "../../../packaging/wallet-service.json";
 import { walletHello } from "../../../tests/helpers/wallet-hello.mjs";
+import { USDC_MINT } from "../../vendor/agenc-wallet/format.js";
+import { runMarketTool } from "../../vendor/agenc-wallet/tools.js";
 import type { WalletProcessTarget } from "./walletProcess.js";
 import { unlockServerProof } from "../../vendor/agenc-wallet/unlock.js";
 import * as unlock from "../../vendor/agenc-wallet/unlock.js";
@@ -21,17 +23,19 @@ const node = findOnPath("node", process.env);
 /** Everything this build's wallet names: it is this build's, so the host sends it everything. */
 const CAPABILITIES = [EARN_FINISHING, "job-terms", "job-spend-quotes", "contests", "service-discovery-v1", "chosen-work",
   "delivery-review-v4", "room-acp-admission-v2"];
+const MAIN = "A".repeat(43);
 
 type Job = "busy" | "idle" | "unreadable" | "silent";
 
 const PIN_031 = "05084d786762f042edbafb260b2b5e546393b7d1de18a752d0e5ed0df81f8c1e";
 const PIN_025 = "9bc296b9314117c3d9d35359fbe36bd7f6db1eab6d8d6ad123966ffa5fcfd361";
 /** The wallet programs released since, newest first (marketHost.ts). */
+const PIN_036 = "b3012ae6dd9ec304ca298df7dba6dc6003d180a7cec8a42bb2b0aaa18e2b8526";
 const PIN_035 = "f47af632e5d6b4e73677577e21f35ba458bcfa6c4839b84ed3e7c01d5353a7fb";
 const PIN_034 = "c94358e7503c9ecf1d08ed4eaf61b049495e87d74bfc11878d2d904b9029dce0";
 const PIN_033 = "b608bcd894587bc13842fcdab99595ebe755f0e27f881641f5800e0223b365fa";
 const PIN_032 = "8e6a4f0cf7f9b82059828dd37f4dcbd0ae642568e4e3161ac90983a50648cfcb";
-const RELEASED = [PIN_035, PIN_034, PIN_033, PIN_032, PIN_031];
+const RELEASED = [PIN_036, PIN_035, PIN_034, PIN_033, PIN_032, PIN_031];
 const ROTATED = "-12345678-1234-1234-1234-123456789abc";
 type Fault = "locked" | "bad hello" | "bad proof" | "wrong socket" | "wrong owner";
 
@@ -40,6 +44,11 @@ interface Wallet {
   readonly frames: string[];
   readonly usdcLookupTable: unknown;
   close(): Promise<void>;
+}
+
+interface Replies {
+  capabilities?: string[];
+  answer?(method: string, params: Record<string, unknown>, agent: string | null, send: (result: unknown) => void, drop: () => void, refuse: () => void): boolean;
 }
 
 function lines(socket: Socket, onLine: (message: Record<string, unknown>) => void): void {
@@ -64,7 +73,7 @@ async function listen(server: Server, path: string): Promise<void> {
  * This build's wallet in the background, with one agent that takes jobs. `job` says what that agent is doing.
  * Whether its Earns are on is kept in the profile (`earns`), as the wallet keeps it in its store across starts.
  */
-async function wallet(socketPath: string, job: () => Job, earns: { enabled: boolean }, options: {
+async function wallet(socketPath: string, job: () => Job, earns: { enabled: boolean }, options: Replies & {
   enableDelayMs?: number;
   unlockPath?: string;
   stallHandshake?: boolean;
@@ -127,9 +136,11 @@ async function wallet(socketPath: string, job: () => Job, earns: { enabled: bool
     track(socket);
     const authenticate = walletHello();
     let hello = false;
+    let actAs: string | null = null;
     lines(socket, (message) => {
       const reply = (value: unknown): void => void socket.write(`${JSON.stringify(value)}\n`);
       if (!hello) {
+        if (typeof message.actAs === "string") actAs = message.actAs;
         if (stallHandshake) { calls.push(["handshake", {}]); return; }
         if (shipped) {
           hello = true;
@@ -145,9 +156,12 @@ async function wallet(socketPath: string, job: () => Job, earns: { enabled: bool
           // The socket stays open and never answers.
           return;
         }
-        reply({ id, ok: true, result: { agents: [agent()], earning: shipped ? "own-jobs" : "open", capabilities: CAPABILITIES } });
+        reply({ id, ok: true, result: { agents: [agent()], earning: shipped ? "own-jobs" : "open",
+          network: "mainnet", main: { address: MAIN }, capabilities: options.capabilities ?? CAPABILITIES } });
         return;
       }
+      if (options.answer?.(method, params, actAs, result => reply({ id, ok: true, result }), () => socket.destroy(),
+        () => reply({ id, ok: false, error: { code: "NETWORK", message: "Prices unavailable. Review the quote later." } }))) return;
       if (method === "earn.set") {
         // An On is carried out, and answered, only once its funding quote and the agent's start are done.
         const on = params.enabled === true;
@@ -161,6 +175,14 @@ async function wallet(socketPath: string, job: () => Job, earns: { enabled: bool
       }
       if (method === "work.pending") {
         reply({ id, ok: true, result: ["claim", "submit", "release"].map(action => ({ id: action, action, agentId: "agent_1" })) });
+        return;
+      }
+      if (method === "jobs.get") {
+        reply({ id, ok: true, result: { job: { id: params.jobId, acceptance: [] } } });
+        return;
+      }
+      if (method === "jobs.contestQuote") {
+        reply({ id, ok: true, result: { quote: { id: params.quoteId, action: "winner" } } });
         return;
       }
       if (method === "jobs.list") {
@@ -197,7 +219,7 @@ async function until(check: () => boolean, what: string): Promise<void> {
  * A profile with real money in the background under a stand-in service manager, and a way to open the app on
  * it (`open`): the app before the update, then the relaunched one. `stops` says whether the manager's stop works.
  */
-async function profile(job: () => Job, options: {
+async function profile(job: () => Job, options: Replies & {
   readonly mainnetUsdcTable?: string;
   readonly service?: string;
   readonly suffix?: string;
@@ -286,6 +308,7 @@ async function profile(job: () => Job, options: {
       current = await wallet(socketPath, job, earns, {
         unlockPath: spec.command.at(-1), enableDelayMs: options.enableDelayMs, stallHandshake: options.stallHandshake,
         unlockError: options.unlockError, auth: { key, secret, open: false },
+        answer: options.answer,
       });
       builds.push(current);
     },
@@ -317,6 +340,7 @@ async function profile(job: () => Job, options: {
     if (auth) writeFileSync(unlock.unlockServerKeyFile(join(userDataPath, "wallet")), key);
     current = await wallet(socketPath, job, earns, {
       enableDelayMs: options.enableDelayMs, unlockPath: unlockSocketPath(socketPath, digest + (resident?.suffix ?? activeSuffix)), auth,
+      capabilities: options.capabilities, answer: options.answer,
     });
     builds.push(current);
   };
@@ -404,6 +428,273 @@ async function profile(job: () => Job, options: {
 
 const wallets = node === null || process.platform === "win32" ? describe.skip : describe;
 
+const CREDIT = { task: "B".repeat(43), recipient: MAIN, units: "1000000" };
+const SOL = { lamports: "0" };
+const COLLECTION = {
+  ...CREDIT, kind: "collect", asset: "USDC", network: "mainnet", id: "collect_1", payer: MAIN,
+  credit: { mint: USDC_MINT, decimals: 6, units: CREDIT.units, lamports: CREDIT.units },
+  rentRefund: SOL, retainedSol: SOL, fee: { lamports: "5000" }, rent: SOL, maximumDebit: { lamports: "5000" },
+  createRecipientAccount: false,
+};
+
+async function previous(options: Replies & { stop?: () => Promise<void | false> } = {}) {
+  const test = await profile(() => "busy", { resident: { digest: PIN_036 }, ...options });
+  test.claims.job("decision");
+  const entry = test.bundle("successor");
+  const host = await test.open(true, entry);
+  await until(() => test.claims.held() && host.state.message === HANDOVER_WORDS.decision, "chosen job");
+  return { ...test, entry, host, old: test.builds[0]! };
+}
+
+wallets("decisions while the previous wallet finishes work", () => {
+  it("holds unnamed file payouts on both connections, even for an old quote, and keeps rejection", async () => {
+    const jobId = "buyer", quoteId = "q", entryId = "entry";
+    let action = "release";
+    const { host, old } = await previous({ answer(method, params, _actor, send) {
+      if (method === "jobs.get") send({ job: { id: jobId, acceptance: ["Agreed outputs v1: at least one file; no required files"] } });
+      else if (method === "jobs.reviewRecord") send({ quote: { id: quoteId, canPay: true, actions: ["reject", "change"] } });
+      else if (method === "jobs.contestQuote") send({ quote: { id: params.quoteId, action } });
+      else return false;
+      return true;
+    } });
+    const { client } = await host.agentConnection();
+    const held = { ok: false, error: { message: expect.stringMatching(/file.*opens again when the update is finished/i) } };
+    expect.soft(await host.call("jobs.reviewRecord", { jobId })).toMatchObject({ ok: true,
+      result: { quote: { canPay: false, actions: ["reject", "change"] } } });
+    expect.soft(await host.call("jobs.approve", { jobId, quoteId })).toMatchObject(held);
+    await expect.soft(client.call("jobs.approve", { jobId, quoteId })).rejects.toThrow(/file/i);
+    for (const choice of ["release", "winner"] as const) {
+      action = choice;
+      expect.soft(await host.call("jobs.quoteContest", { jobId, entryId, action: choice })).toMatchObject(held);
+      expect.soft(await host.call("jobs.decideContest", { jobId, quoteId, approve: true })).toMatchObject(held);
+    }
+    expect.soft(old.calls.filter(([m]) => ["jobs.approve", "jobs.quoteContest", "jobs.decideContest"].includes(m))).toHaveLength(0);
+    action = "reject";
+    expect((await host.call("jobs.quoteContest", { jobId, entryId, action, reason: "Missing." })).ok).toBe(true);
+    expect((await host.call("jobs.decideContest", { jobId, quoteId, approve: true })).ok).toBe(true);
+    expect((await host.call("jobs.refund", { jobId })).ok).toBe(true);
+  });
+
+  it("keeps reviews, cancellations, contests and disputes on the authenticated wallet", async () => {
+    const { host, old } = await previous();
+    expect(host.supportsOwnDelivery()).toBe(false);
+    const jobId = "buyer";
+    const quoteId = "a".repeat(64);
+    for (const [method, params] of [
+      ["jobs.reviewRecord", { jobId, termsOnly: true }], ["jobs.approve", { jobId, quoteId }],
+      ["jobs.askChanges", { jobId, note: "Check the total." }], ["jobs.refund", { jobId }],
+      ["jobs.dispute", { jobId }], ["jobs.quoteContest", { jobId, action: "winner", entryId: "entry" }],
+      ["jobs.decideContest", { jobId, quoteId, approve: true }],
+      ...["change", "reject", "dispute"].map(action =>
+        ["jobs.confirmReview", { jobId, review: { action, quoteId, note: "Check the total.", attachments: [] } }] as const),
+    ] as const) {
+      expect(await host.call(method, params), method).toMatchObject({ ok: true });
+      expect(old.calls).toContainEqual([method, params]);
+    }
+    for (const [method, params] of [
+      ["market.post", {}], ["wallet.quotePost", {}], ["market.hire", {}], ["market.postContest", {}],
+      ["approvals.decide", { approve: true }], ["work.quote", { action: "claim" }], ["work.decide", { id: "claim", approve: true }],
+      ["earn.offer", { offer: {} }], ["agents.fund", {}], ["wallet.transferQuote", {}], ["agents.setBudget", {}],
+    ] as const) {
+      expect(await host.call(method, params), method).toMatchObject({ ok: false, error: { message: expect.stringMatching(/update.*Jobs/i) } });
+      expect(old.calls.map(([name]) => name)).not.toContain(method);
+    }
+  });
+
+  it("runs market_review as the agent and keeps owner confirmations out of chat", async () => {
+    const actors: (string | null)[] = [];
+    const { host, old } = await previous({ answer(method, params, agent, send) {
+      if (!method.startsWith("jobs.") || method === "jobs.get") return false;
+      actors.push(agent);
+      send({ job: { id: params.jobId, status: "paid", price: SOL } });
+      return true;
+    } });
+    const { client, agentId } = await host.agentConnection();
+    for (const action of ["approve", "refund", "ask_changes", "draft_rejection", "draft_dispute", "winner"]) {
+      expect(await runMarketTool(client, agentId, "market_review", {
+        job_id: "buyer", action, quote_id: "a".repeat(64), note: "Check it.", entry_id: "entry",
+      }), action).toMatchObject({ ok: true });
+    }
+    expect(actors).toEqual(Array(6).fill(agentId));
+    await expect(client.call("jobs.confirmReview", {} as never)).rejects.toMatchObject({ code: "NOT_ALLOWED" });
+    await expect(client.call("market.post", {} as never)).rejects.toMatchObject({ code: "NOT_AVAILABLE" });
+    expect(old.calls.map(([method]) => method)).not.toContain("market.post");
+  });
+
+  it("only lets the owner confirm a verified USDC collection from this wallet", async () => {
+    let bad = true;
+    const { host, old } = await previous({
+      capabilities: [...CAPABILITIES, "money-operations", "usdc-credits"],
+      answer(method, _params, _agent, send) {
+        if (method !== "wallet.creditQuote") return false;
+        send({ ...COLLECTION, expiresAt: Date.now() + 120_000, ...(bad && { recipient: "C".repeat(43) }) });
+        return true;
+      },
+    });
+    const { id } = COLLECTION;
+    expect((await host.call("wallet.creditQuote", CREDIT)).ok).toBe(false);
+    expect((await host.call("wallet.confirmTransfer", { id })).ok).toBe(false);
+    bad = false;
+    expect(await host.call("wallet.creditQuote", CREDIT)).toMatchObject({ ok: true, result: { id } });
+    expect((await host.call("wallet.confirmTransfer", { id: "withdraw", kind: "collect" })).ok).toBe(false);
+    const { client } = await host.agentConnection();
+    await expect(client.call("wallet.confirmTransfer", { id })).rejects.toMatchObject({ code: "NOT_ALLOWED" });
+    expect((await host.call("wallet.confirmTransfer", { id })).ok).toBe(true);
+    expect(old.calls.filter(([name]) => name === "wallet.confirmTransfer")).toEqual([["wallet.confirmTransfer", { id }]]);
+  });
+
+  it("explains missing capabilities to both callers without sending a decision", async () => {
+    const { host, old } = await previous({ capabilities: [EARN_FINISHING, "chosen-work"] });
+    const { client } = await host.agentConnection();
+    const message = expect.stringMatching(/previous wallet.*(after|once).*update/i);
+    for (const method of ["jobs.reviewRecord", "jobs.confirmReview", "jobs.quoteContest", "jobs.decideContest", "wallet.creditQuote"] as const) {
+      expect(await host.call(method, { jobId: "buyer", approve: true })).toMatchObject({ ok: false, error: { message } });
+    }
+    await expect(client.call("jobs.draftReview", {} as never)).rejects.toMatchObject({ message });
+    expect(old.calls.map(([name]) => name)).toEqual(["overview", "polls.set"]);
+  });
+
+  it("waits for the panel and an interrupted chat, even after the worker finishes", async () => {
+    const replies = new Map<string, () => void>();
+    const test = await previous({ answer(method, _params, _agent, send) {
+      if (!["jobs.approve", "jobs.refund"].includes(method)) return false;
+      replies.set(method, () => send({}));
+      return true;
+    } });
+    const { host, claims } = test;
+    const { client } = await host.agentConnection();
+    const abort = new AbortController();
+    const pay = host.call("jobs.approve", { jobId: "one", quoteId: "quote" });
+    const refund = client.call("jobs.refund", { jobId: "two" }, { signal: abort.signal }).catch(() => undefined);
+    await Promise.race([until(() => replies.size === 2, "both decisions reached the previous wallet"), pay, refund]);
+    expect(replies.size).toBe(2);
+    abort.abort();
+    claims.job(null);
+    await until(() => host.state.message === HANDOVER_WORDS.deciding, "decisions still in progress");
+    replies.get("jobs.approve")!();
+    expect((await pay).ok).toBe(true);
+    await new Promise(resolve => setTimeout(resolve, 120));
+    expect(test.stops()).toBe(0);
+    replies.get("jobs.refund")!();
+    await refund;
+    await until(() => test.builds.length === 2 && host.state.status === "ready", "wallet replacement");
+    expect(test.steps).toEqual(["bind", "stop idle generation", "start"]);
+    expect(test.builds[1]!.calls.map(([name]) => name)).not.toContain("jobs.refund");
+  });
+
+  it("finishes a terms read with the previous wallet after the worker finishes", async () => {
+    let finish: (() => void) | undefined;
+    const test = await previous({ answer(method, _params, _agent, send) {
+      if (method !== "jobs.reviewRecord") return false;
+      finish = () => send({ termsAvailable: true });
+      return true;
+    } });
+    const terms = test.host.call("jobs.reviewRecord", { jobId: "buyer", termsOnly: true });
+    await until(() => !!finish, "terms requested");
+    test.claims.job(null);
+    await until(() => test.host.state.message !== HANDOVER_WORDS.decision, "worker finished");
+    expect(test.stops()).toBe(0);
+    finish!();
+    expect(await terms).toMatchObject({ ok: true, result: { termsAvailable: true } });
+    await until(() => test.stops() === 1, "read finished");
+  });
+
+  it("waits for a decision already on its way at install and pauses new spending in an open chat", async () => {
+    let finish: (() => void) | undefined;
+    const test = await profile(() => "idle", { answer(method, _params, _agent, send) {
+      if (method !== "jobs.refund") return false;
+      finish = () => send({});
+      return true;
+    } });
+    const host = await test.open();
+    const { client } = await host.agentConnection();
+    const refund = host.call("jobs.refund", { jobId: "buyer" });
+    await until(() => !!finish, "refund received");
+    const installing = host.handOverForUpdate();
+    await until(() => test.claims.held() || test.stops() > 0, "install started");
+    await expect(client.call("market.post", {} as never)).rejects.toMatchObject({ code: "NOT_AVAILABLE" });
+    expect(test.stops()).toBe(0);
+    finish!();
+    expect((await refund).ok).toBe(true);
+    expect(await installing).toEqual({ ok: true });
+    expect(test.steps).toEqual(["start", "bind", "stop idle generation"]);
+  });
+
+  it("distinguishes a wallet refusal from a lost socket", async () => {
+    const test = await previous({ answer(method, _params, _agent, _send, _drop, refuse) {
+      if (method !== "jobs.quoteContest") return false;
+      refuse();
+      return true;
+    } });
+    const jobId = "buyer";
+    const reply = await test.host.call("jobs.quoteContest", { jobId, action: "winner", entryId: "entry" });
+    expect(reply).toMatchObject({ ok: false, error: { message: expect.stringContaining("Review the quote") } });
+    expect((await test.host.call("jobs.refund", { jobId })).ok).toBe(true);
+    test.claims.job(null);
+    await until(() => test.stops() === 1, "wallet released");
+  });
+
+  it("leaves a payment with the old wallet when the app closes before its answer", async () => {
+    const test = await previous({ answer: method => method === "jobs.approve" });
+    const job = { jobId: "buyer", quoteId: "terms" };
+    const pay = test.host.call("jobs.approve", job);
+    const sends = () => test.old.calls.filter(([name]) => name === "jobs.approve");
+    await Promise.race([pay, until(() => sends().length > 0, "wallet has the payment")]);
+    expect(sends()).toHaveLength(1);
+    await test.host.stop();
+    expect(await pay).toMatchObject({ ok: false, error: { code: "NETWORK" } });
+    clearPreviousHolds(dirname(test.claims.lock));
+    const again = await test.open(true, test.entry);
+    expect((await again.call("jobs.approve", job)).ok).toBe(false);
+    expect((await again.call("jobs.refund", { jobId: "other" })).ok).toBe(true);
+    test.claims.job(null);
+    await until(() => again.state.message === HANDOVER_WORDS.deciding, "payment still outstanding");
+    expect(sends()).toHaveLength(1);
+    expect(test.stops()).toBe(0);
+  });
+
+  it("keeps an unanswered decision fenced after Desktop closes and reopens", async () => {
+    const test = await previous({ answer(method, _params, _agent, _send, drop) {
+      if (method !== "jobs.refund") return false;
+      drop();
+      return true;
+    } });
+    const { client } = await test.host.agentConnection();
+    await expect(client.call("jobs.refund", { jobId: "buyer" })).rejects.toMatchObject({ code: "NETWORK", message: expect.stringContaining("Jobs") });
+    await test.host.stop();
+    clearPreviousHolds(dirname(test.claims.lock));
+    test.claims.job(null);
+    const again = await test.open(true, test.entry);
+    await until(() => again.state.message === HANDOVER_WORDS.deciding, "lost reply");
+    expect((await again.call("jobs.refund", { jobId: "buyer" })).ok).toBe(false);
+    expect(test.old.calls.filter(([name]) => name === "jobs.refund")).toHaveLength(1);
+    expect(test.stops()).toBe(0);
+    await test.restartResident();
+    await again.retry();
+    await until(() => test.stops() === 1, "the next generation can retire");
+  });
+
+  it("refuses a decision at the stop boundary, including through an already open chat", async () => {
+    let finish!: () => void;
+    const test = await previous({ stop: () => new Promise<void>(resolve => { finish = resolve; }) });
+    const { host, old } = test;
+    const { client } = await host.agentConnection();
+    test.claims.job(null);
+    await until(() => test.stops() === 1, "stop dispatched");
+    const error = { code: "NOT_AVAILABLE", message: expect.stringMatching(/nothing was sent.*try again/i) };
+    const request = { jobId: "buyer" };
+    expect(await host.call("jobs.refund", request)).toMatchObject({ ok: false, error });
+    await expect(client.call("jobs.refund", request)).rejects.toMatchObject(error);
+    await expect(host.agentConnection()).rejects.toMatchObject(error);
+    finish();
+    await until(() => test.builds.length === 2 && host.state.status === "ready", "wallet replacement");
+    await expect(client.call("jobs.refund", request)).rejects.toMatchObject(error);
+    expect((await host.call("jobs.refund", request)).ok).toBe(true);
+    expect(old.calls.map(([name]) => name)).not.toContain("jobs.refund");
+    expect(test.builds[1]!.calls.filter(([name]) => name === "jobs.refund")).toHaveLength(1);
+  });
+});
+
 wallets("a change of wallet pin", () => {
   it("drains before installation and starts only the selected digest on relaunch", async () => {
     let job: Job = "idle";
@@ -447,6 +738,8 @@ wallets("a change of wallet pin", () => {
     { release: "0.1.34", digest: PIN_034, name: "rotated", suffix: ROTATED, table: "A".repeat(43) },
     { release: "0.1.35", digest: PIN_035, name: "original", suffix: "", table: "A".repeat(43) },
     { release: "0.1.35", digest: PIN_035, name: "rotated", suffix: ROTATED, table: "A".repeat(43) },
+    { release: "0.1.36", digest: PIN_036, name: "original", suffix: "", table: "A".repeat(43) },
+    { release: "0.1.36", digest: PIN_036, name: "rotated", suffix: ROTATED, table: "A".repeat(43) },
   ])("drains an open $release wallet on its $name registration", async ({ digest, suffix, table }) => {
     let job: Job = "busy";
     const test = await profile(() => job, { resident: { digest }, suffix, mainnetUsdcTable: table });

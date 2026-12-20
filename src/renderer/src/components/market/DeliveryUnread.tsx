@@ -28,7 +28,7 @@ export function deliveryUnreadLines(
   if (why === undefined) return ["This delivery has not been read here yet. Market looks for it again by itself.", ...paidBy];
   // Maybe later: it is read first, as any delivery (the job offers Try again).
   if (why === "unreachable") return [DELIVERY_UNREAD_WORDS[why], ...paidBy];
-  return [DELIVERY_UNREAD_WORDS[why], unreadDecisionWords({ turnDown: job.canRefund, askChanges: job.canAskChanges }), ...paidBy];
+  return [DELIVERY_UNREAD_WORDS[why], unreadDecisionWords({ turnDown: job.canRefund, askChanges: job.canAskChanges, mismatch: why === "mismatch" }), ...paidBy];
 }
 
 /**

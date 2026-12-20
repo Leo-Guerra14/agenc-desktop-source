@@ -1,6 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
+import { outputAgreementCriterion } from "../src/vendor/agenc-wallet/job-exchange.js";
 import { ApprovalCard } from "../src/renderer/src/components/market/parts.js";
 import { matchesDisplayedHire } from "../src/renderer/src/components/market/displayedHire.js";
 import type { ApprovalView, ServiceView } from "../src/vendor/agenc-wallet/types.js";
@@ -22,6 +23,20 @@ it.each([false, true])("shows the exact hire and both possible payouts with comp
   const html = renderToStaticMarkup(createElement(ApprovalCard, { approval, compact, onDecide: async () => {} }));
   for (const value of ["Listing version", "14", "data-lamports=\"3000999\"", operator, "1.23%", "0.000036912 SOL",
     "Maximum marketplace fee (5%)", "0.000150049 SOL", "0.002814038 SOL", "0.00285095 SOL", "The operator receives zero"]) expect(html).toContain(value);
+});
+
+it("reserves file terms for agreed files and keeps the floating card to one short warning", () => {
+  const criterion = outputAgreementCriterion({ requiredFiles: ["notes.txt"], allowTextOnly: false });
+  const card = (acceptance: string[], compact: boolean) => renderToStaticMarkup(createElement(ApprovalCard, {
+    approval: { ...approval, acceptance }, compact, onDecide: async () => {},
+  }));
+  for (const compact of [false, true]) {
+    expect(card(["Edit this."], compact)).not.toMatch(/Change requests|Keep the app open|automatic requests/i);
+  }
+  expect(card([criterion], false)).toContain("Change requests");
+  const toast = card([criterion], true);
+  expect(toast).not.toMatch(/Change requests|Keep the app open/);
+  expect(toast).toContain("Up to 2 requests. Auto requests may cost fees.");
 });
 
 it("compares the selected catalog row with the quote before confirmation", () => {

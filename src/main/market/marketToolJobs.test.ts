@@ -265,7 +265,7 @@ describe("market_status and market_review read jobs whole", () => {
     const said = wallet([unreadable], { "jobs.get": () => ({ job: unreadable }), "jobs.reviewRecord": record });
     const answer = textOf(await (await session(said.host)).callTool({ name: "market_status", arguments: { job_id: "w1" } }));
     expect(answer.job.delivery_warning).toMatch(/^This delivery can't be read\. Turn it down before .+ or it is paid automatically\.$/);
-    expect(answer.job.turns_down_itself).toContain("turns this delivery down by itself");
+    expect(answer.job.turns_down_itself).toContain("can turn this delivery down");
     expect(answer.job.asks_changes_itself).toBeUndefined();
     const shortJob = job("w3", "delivered", { task: "Task1111111111111111111111111111111", autoApproveAt: endsAt,
       deliveryRead: { state: "unreadable", checkedAt: 1, autoTurnDown: false, asksChanges: true } });

@@ -1,8 +1,18 @@
 import { usdcReleaseTerms, usdcWork, workAmount } from "../../shared/usdcWork.js";
 import { receiptAmount } from "../../shared/market.js";
 import { exactAmount, formatMoney } from "../../vendor/agenc-wallet/format.js";
-import type { Money, WorkerJobView, WorkerQuote } from "../../vendor/agenc-wallet/types.js";
+import type { JobView, Money, WorkerJobView, WorkerQuote } from "../../vendor/agenc-wallet/types.js";
 import { namedParties, partyName } from "./workFigures.js";
+
+/** Jobs distinguishes a result waiting for Submit from work still in progress. */
+export function workStatusForChat(job: JobView): JobView {
+  if (job.role !== "working" || job.sending) return job;
+  if (job.status === "working" && job.resultReady && (job.marketplaceDeadline === undefined || job.marketplaceDeadline <= 0 || Date.now() <= job.marketplaceDeadline * 1000))
+    return { ...job, statusText: "The result is ready for the owner to review and submit in Market." };
+  if (job.status === "delivered" && job.terms?.contest)
+    return { ...job, statusText: "Contest entry submitted. Waiting for settlement." };
+  return job;
+}
 
 /**
  * Buyer words are data. Chat can request a quote using only the returned task address.
@@ -14,19 +24,20 @@ export function workForChat(job: WorkerJobView) {
     task: job.task, title: job.title, reward: amount(job.reward),
     after_fees: amount(job.payout), deposit_at_risk: amount(job.deposit),
     request: job.request, acceptance: job.criteria, verified_brief: job.brief,
-    ...(job.direct && { settlement: job.reward.mint ? "Complete the job with the room result." : "Complete and collect the payout with the room result." }),
+    ...(job.direct && !job.cleanup && { settlement: job.reward.mint ? "Complete the job with the room result." : "Complete and collect the payout with the room result." }),
     ...(job.reward.mint && {
       ...(job.ledgerGrowth && { ledger_growth: exactAmount(job.ledgerGrowth) }),
       ...(job.ledgerRentReturned && { ledger_rent_returned: exactAmount(job.ledgerRentReturned) }),
       ...(job.ledgerRentDeferred && { ledger_rent_deferred: exactAmount(job.ledgerRentDeferred) }),
       ...(job.depositDeferred !== undefined && { deposit_deferred: job.depositDeferred }),
     }),
-    ...(job.contest && { settlement: "If selected, the worker receives the prize after fees. Unselected eligible entries may share an unclaimed prize. Settlement returns the entry deposit. A no-show pays the treasury. An entry cannot be released early.",
+    ...(job.contest && !job.cleanup && { settlement: "If selected, the worker receives the prize after fees. Unselected eligible entries may share an unclaimed prize. Settlement returns the entry deposit. A no-show pays the treasury. An entry cannot be released early.",
       selection_deadline: job.selectionDeadline ? new Date(job.selectionDeadline * 1000).toISOString() : null }),
     model_cost_threshold_cents: job.modelBudgetCents, model_cost_terms: "The room stops after reported cost crosses the threshold. The final call can cost more.",
     deliver_by: job.deadline > 0 ? new Date(job.deadline * 1000).toISOString() : null,
+    ...(job.expiresAt != null && job.expiresAt > 0 && { claim_expires_at: new Date(job.expiresAt * 1000).toISOString() }),
     review_seconds: job.reviewSeconds, can_submit: job.canSubmit, can_release: job.canRelease,
-    room_result_preview: job.preview,
+    room_result_preview: (job as WorkerJobView & { roomResult?: boolean }).roomResult === true ? job.preview : null,
     ...(job.resultHash ? { result_sha256: job.resultHash, result_bytes: job.resultBytes } : {}),
     ...(job.ownerDecision && { owner_decision_required: true }),
     ...(job.cleanup && { claim_expired: true, cleanup_action: "release", cleanup_rent_goes_to: partyName(job.worker, job),

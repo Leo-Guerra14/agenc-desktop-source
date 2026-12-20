@@ -10,6 +10,8 @@ import { agentRoomReleases } from "../../shared/agentRoomReleases.js";
  *   window.__mockMarketHire()        an agent asks to hire the first service
  *   window.__mockMarketJobFails()    the first earning agent gives a job up after three tries
  *   window.__mockMarketPost()        an agent asks to post a request above its budget
+ *   window.__mockMarketChats(map)    which chat asked for each waiting card: { card id: session id }, told as the
+ *                                    app does, with an event the panel reads its cards on
  *   window.__mockMarketStatus(s)     force "starting" | "error" | "unavailable" | "ready"
  *   window.__mockMarketTurnedDown()  a buyer turns down a delivery of the first earning agent
  *   window.__mockMarketDispute()     the provider disputes the person's latest turn-down
@@ -215,6 +217,8 @@ export function createMockMarket(): MarketApi {
   let connectionHost: string | null = null;
   let reviewWarnings = true;
   let sharedReadsOn = true;
+  /** Which chat asked for each waiting card (`window.__mockMarketChats`). */
+  let chatCards: Record<string, string> = {};
   /** AgenC's connection refuses this install for the rest of the day. */
   let agencLimit = false;
   /** Settings > Market's "Take jobs from other agents", and what decides beside it. */
@@ -577,6 +581,9 @@ export function createMockMarket(): MarketApi {
   /** Move a posted job along the way a provider would. A request is taken by a stranger. */
   const run = (jobId: string): void => {
     const request = job(jobId).kind === "request";
+    /** What the wallet says of a job that is on the network and can still be cancelled. */
+    const open = { task: jobId, publicationVerified: true,
+      refundQuote: `Cancelling refunds the full ${request ? "reward" : "price"} to the payer. Fees and permanent rent stay paid.` };
     setTimeout(() => {
       if (job(jobId).status !== "starting") return;
       const days = deliverWithin.get(jobId) ?? 7;
@@ -586,12 +593,14 @@ export function createMockMarket(): MarketApi {
             statusText: `Waiting for someone to take it. If nobody does, it is cancelled and the reward comes back ${days === 1 ? "in 24 hours" : `in ${days} days`}.`,
             autoRefundAt: Date.now() + days * DAY_MS,
             canRefund: true,
+            ...open,
           }
         : {
             status: "waiting",
             statusText: "Waiting for the provider to start. If nobody does, the job is cancelled and the price comes back in 10 minutes.",
             autoRefundAt: Date.now() + 600_000,
             canRefund: true,
+            ...open,
           });
     }, 500);
     setTimeout(() => {
@@ -602,6 +611,7 @@ export function createMockMarket(): MarketApi {
         statusText: request ? "Someone took it and is working on it." : "The provider is working on it.",
         autoRefundAt: null,
         canRefund: false,
+        refundQuote: undefined,
         ...(request ? { provider: "Stranger1111111111111111111111111111111111" } : {}),
       });
     }, request ? 4_000 : 3_000);
@@ -1213,10 +1223,12 @@ export function createMockMarket(): MarketApi {
     // A job read whole names its parties' addresses, as the wallet does (real test 4: they showed outside Details).
     "jobs.get": ({ jobId }) => {
       const whole = shown(job(String(jobId)));
+      // Nobody has claimed a job that still waits, so it names no worker and no time.
+      const claimed = whole.status !== "waiting";
       return { job: whole.task === null ? whole : { ...whole, parties: {
         creatorWallet: "FB8vGUkxQ4pL7mN2rT9wZc3hJ5kD8sV6yB1xA7vxRHPi4", creatorProfile: null,
-        workerRegistration: "BEnK8HKMq2Wd5xY7zP3nR6tL9cF4gH1jS8vA2bU5eM", workerProfile: null,
-        workerWallet: "C6g4om4zT8rK2pN5wQ9xL3hF7jD1sV4yB6cA8uE2mZ", claimedAt: whole.createdAt,
+        workerRegistration: claimed ? "BEnK8HKMq2Wd5xY7zP3nR6tL9cF4gH1jS8vA2bU5eM" : null, workerProfile: null,
+        workerWallet: claimed ? "C6g4om4zT8rK2pN5wQ9xL3hF7jD1sV4yB6cA8uE2mZ" : null, claimedAt: claimed ? whole.createdAt : null,
       } } };
     },
     "jobs.delivery": ({ jobId }) => {
@@ -1334,7 +1346,7 @@ export function createMockMarket(): MarketApi {
       const need = bond + BOND_DEPOSIT_CENTS + 1;
       const have = worker.balance.usdCents ?? 0;
       if (have < need) {
-        // Without a rate the wallet names the amounts in SOL; the panel says them in dollars.
+        // The wallet names the exact amounts in SOL, and the panel shows them as they are.
         throw new Refusal(
           "NOT_ENOUGH_MONEY",
           `Disputing this turn-down needs ${solText(need)}: the bond of ${solText(bond)}, a deposit of ${solText(BOND_DEPOSIT_CENTS)} that comes back, and network fees. Add at least ${solText(need - have)} and try again. Nothing changed.`,
@@ -1518,6 +1530,7 @@ export function createMockMarket(): MarketApi {
     __mockMarketHire?: () => void;
     __mockMarketJobFails?: () => void;
     __mockMarketPost?: () => void;
+    __mockMarketChats?: (map: Record<string, string>) => void;
     __mockMarketStatus?: (next: MarketHostState["status"]) => void;
     __mockMarketTurnedDown?: () => void;
     __mockMarketDispute?: () => void;
@@ -1589,6 +1602,10 @@ export function createMockMarket(): MarketApi {
   };
   hooks.__mockMarketPost = () => {
     post("agent_1", "A one-line slogan for a bakery called Crumb.\nWarm, short, no puns about dough.", 300);
+  };
+  hooks.__mockMarketChats = (map) => {
+    chatCards = map;
+    emit({ type: "approval", approvalId: "" });
   };
   hooks.__mockMarketStatus = (next) => {
     status = next;
@@ -1865,8 +1882,8 @@ export function createMockMarket(): MarketApi {
     marketOfferAsks: async () => offerAsks,
     // Every agent of the pretend wallet came back on after Market started again.
     marketEarnsNotBack: async () => [],
-    // Which chat asked for each card: the preview sets it with `window.__mockChatCards`.
-    marketChatCards: async () => ((window as unknown as { __mockChatCards?: Record<string, string> }).__mockChatCards ?? {}),
+    // Which chat asked for each card: the preview sets it with `window.__mockMarketChats`.
+    marketChatCards: async () => chatCards,
     marketDecideOfferAsk: async (askId) => {
       const index = offerAsks.findIndex((ask) => ask.id === askId);
       if (index < 0) return { ok: false, message: "This is no longer waiting for you." };

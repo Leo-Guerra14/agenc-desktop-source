@@ -76,6 +76,12 @@ export function focusChatCard(id: string, tries = 30): void {
 /** How each card's yes ended, kept across the chat being closed and opened again. */
 const finished = new Map<string, { readonly ok: boolean; readonly words: string }>();
 
+/** A stale chat map can outlive the host. A Jobs draft never belongs in it. */
+function chatWork(quote: WorkerQuote): boolean {
+  const job = quote.job as WorkerQuote["job"] & { jobsOnly?: boolean; proposal?: boolean; ownDeliveryText?: string };
+  return quote.action !== "submit" || (!job.jobsOnly && (job.ownDeliveryText === undefined || job.proposal === true));
+}
+
 /** A card's ids, in the order the chat shows them. */
 export function chatCardIds(cards: MarketChatCards, sessionId: string): {
   readonly approvals: readonly ApprovalView[];
@@ -87,7 +93,7 @@ export function chatCardIds(cards: MarketChatCards, sessionId: string): {
     setup: (cards.workerSetup ?? []).filter((card) => chatOfCard(workerSetupChatId(card.agentId), cards.chats) === sessionId),
     approvals: cards.approvals.filter((approval) => chatOfCard(approval.id, cards.chats) === sessionId),
     offers: cards.offerAsks.filter((ask) => chatOfCard(ask.id, cards.chats, ask) === sessionId),
-    work: cards.workAsks.filter((quote) => chatOfCard(quote.id, cards.chats) === sessionId),
+    work: cards.workAsks.filter((quote) => chatWork(quote) && chatOfCard(quote.id, cards.chats) === sessionId),
   };
 }
 
@@ -104,6 +110,7 @@ export function keepChatCards(cards: MarketChatCards): void {
   // rt16-a 4: a worker card is recorded for its chat even when that chat is not on screen while it waits, with
   // the job's title and the agent's name, so its record says what it was about and whose it was.
   for (const quote of cards.workAsks) {
+    if (!chatWork(quote)) continue;
     const session = chatOfCard(quote.id, cards.chats);
     if (session === undefined) continue;
     noteChatCardAway(session, { id: quote.id, title: recordTitle({ kind: "work", quote, agentName: cards.agentNames?.[quote.agentId] }),

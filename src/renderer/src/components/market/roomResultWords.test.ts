@@ -6,6 +6,10 @@ const job = { role: "working", task: "task1", agentId: "a1" } as JobView;
 const submit = { action: "submit", agentId: "a1", job: { task: "task1" } } as WorkerQuote;
 
 describe("a held job says its room result is ready (rt14-a bug 1)", () => {
+  it("keeps the saved submission in Jobs when only a proposal waits", () => {
+    const proposal = { ...submit, job: { ...submit.job, ownDeliveryText: "Alternative", proposal: true } };
+    expect(workingJobText(job, [proposal], "Working")).toMatch(/agent proposal.*Review submission in Jobs/i);
+  });
   it("reads ready while its Submit card waits, and the wallet's words otherwise", () => {
     expect(workingJobText(job, [submit], "Your agent is working on this job.")).toBe(ROOM_RESULT_READY);
     expect(workingJobText(job, [], "Your agent is working on this job.")).toBe("Your agent is working on this job.");

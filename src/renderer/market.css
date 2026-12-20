@@ -188,6 +188,16 @@ html:root .market-workspace :is(.market-field input, .market-field textarea, .ma
 .market-setting > .market-inline:not(:first-child),
 .market-setting > .market-extras > .market-inline:first-child > .market-switch { min-height: var(--market-control-h); }
 .market-setting > div:first-child { flex: 1 1 220px; min-width: 0; }
+/* A transfer under review takes the full row below; its amount stays beside the title. */
+.market-transfer:has(> section) { display: grid; gap: 8px; justify-items: start; flex: 1 1 100%; min-width: 0; }
+.market-transfer > section { display: grid; gap: 8px; justify-items: start; width: 100%; }
+.market-transfer > section > .market-costs { width: 100%; }
+details > .market-transfer:has(> section) { margin-top: 8px; }
+.market-actions:has(> .market-transfer > section) { flex-wrap: wrap; }
+.market-setting:has(> .market-inline .market-transfer > section) { column-gap: 8px; }
+.market-setting > .market-inline:has(.market-transfer > section) { display: contents; }
+.market-setting > .market-inline:has(.market-transfer > section) > :not(.market-transfer, details) { margin-top: calc((var(--market-setting-line) - var(--market-control-h)) / 2); }
+.market-setting > .market-inline > details:has(.market-transfer > section) { flex: 1 1 100%; min-width: 0; }
 .market-setting small { display: block; margin-top: 3px; color: var(--text-secondary); font-size: 11px; line-height: 1.5; }
 .market-toggle { appearance: none; width: 30px; height: 18px; flex: 0 0 auto; margin: 0; border: 1px solid var(--border); border-radius: 10px; background: var(--hover); position: relative; cursor: pointer; transition: background-color 160ms ease, border-color 160ms ease; }
 .market-toggle::after { content: ""; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: var(--text-secondary); transition: transform 160ms ease; }
@@ -291,6 +301,9 @@ html:root .market-workspace .market-search input:focus { outline: none; }
 .market-status-bad { color: var(--err); background: var(--err-soft); }
 .market-job-panel h4 { color: var(--text-secondary); font-size: 11px; font-weight: 400; }
 .market-job-when { font-size: 12px; }
+.market-open-job { display: flex; align-items: center; gap: 12px; padding: 11px 14px; }
+.market-open-job > a { flex: 0 0 auto; color: var(--text-secondary); font-size: 12px; }
+.market-open-job > a:hover { color: var(--text); }
 .market-steps { display: flex; margin: 4px 0 2px; padding: 0; list-style: none; }
 .market-step { position: relative; display: flex; flex-direction: column; align-items: center; gap: 5px; flex: 1; color: var(--text-secondary); font-size: 11px; text-align: center; }
 .market-step::before { content: ""; position: absolute; top: 4px; right: 50%; width: 100%; height: 2px; background: var(--border); }
@@ -374,8 +387,9 @@ html:has(.tl-ask-panel) .market-toast { max-height: max(64px, calc(50vh - 88px))
   .market-balance { padding: 16px; }
   .market-balance-figure { font-size: 32px; }
   .market-status { flex: 0 0 auto; width: auto; }
-  .market-job-row { flex-wrap: wrap; }
-  .market-job-main { flex: 1 1 100%; order: 3; }
+  .market-job-row, .market-open-job { flex-wrap: wrap; }
+  .market-job-row .market-job-main { flex: 1 1 100%; order: 3; }
+  .market-open-job .market-job-main { flex: 1 1 100%; }
   .market-job-price { margin-left: auto; }
   .market-agent-row { flex-wrap: wrap; }
   .market-agent-main { flex: 1 1 140px; }
@@ -604,7 +618,9 @@ html:has(.tl-ask-panel) .market-toast { max-height: max(64px, calc(50vh - 88px))
 
 .market-job-terms { display: grid; gap: 3px; margin: 0; }
 .market-job-terms > div { display: flex; justify-content: space-between; gap: 12px; }
+.market-job-terms dt { min-width: min-content; overflow-wrap: normal; word-break: normal; }
 .market-job-terms dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
+.market-own-delivery { display: grid; gap: 9px; padding-top: 4px; }
 
 .market-contest ul { list-style: none; margin: 0; padding: 0; }
 .market-contest code { overflow-wrap: anywhere; }

@@ -196,7 +196,7 @@ describe("Market after a Submit whose transaction was not confirmed", { timeout:
     const shown = () => calls.mock.calls.filter(([method]) => method === "work.visibleSubmits").map(([, ids]) => ids);
     state.pending[0]!.expiresAt = Date.now() + 2_000;
     const view = await mount();
-    const submit = () => buttonNamed(dom, "Submit room result for $0.13");
+    const submit = () => buttonNamed(dom, "Submit result for $0.13");
     try {
       expect(shown()).toEqual([]);
       await press("Review");
@@ -229,7 +229,7 @@ describe("Market after a Submit whose transaction was not confirmed", { timeout:
       await act(async () => intersect(true));
       expect(shown().at(-1)).toEqual(["work_1"]);
       expect(submit()?.hasAttribute("disabled")).toBe(true);
-      await press("Submit room result for $0.13");
+      await press("Submit result for $0.13");
       expect(state.decides).toEqual([]);
       await act(async () => intersect(false));
       expect(shown().at(-1)).toEqual([]);
@@ -238,7 +238,7 @@ describe("Market after a Submit whose transaction was not confirmed", { timeout:
       await settle(21_000);
       await press("Review");
       expect(submit()?.hasAttribute("disabled")).toBe(false);
-      await press("Submit room result for $0.13");
+      await press("Submit result for $0.13");
       expect(state.decides).toEqual(["work_2"]);
       state.answer!({ ok: false, error: { code: "NETWORK", message: PENDING } });
       await settle(100);
@@ -259,9 +259,14 @@ describe("Market after a Submit whose transaction was not confirmed", { timeout:
       ? createElement(ChatWorkCard, { key: quote.id, quote, waiting: true, onOpenMarket() {} })
       : createElement(WorkApproval, { key: quote.id, quote, name: "Codex", refresh() {}, onNotice() {} })));
     try {
+      const label = "Submit result for $0.13";
+      await draw({ ...quote, job: { ...quote.job, resultBytes: 24000 } });
+      await settle(1_000);
+      expect(buttonNamed(dom, label)?.hasAttribute("disabled")).toBe(true);
+      expect(buttonNamed(dom, "Decline")?.hasAttribute("disabled")).toBe(false);
+      expect(buttonNamed(dom, place === "chat" ? "Open job" : "Inspect full result")).toBeTruthy();
       await draw(quote);
       await settle(1_000);
-      const label = "Submit room result for $0.13";
       expect(buttonNamed(dom, label)?.hasAttribute("disabled")).toBe(false);
       vi.setSystemTime(quote.expiresAt);
       await press(label);
@@ -317,7 +322,7 @@ describe("Market after a Submit whose transaction was not confirmed", { timeout:
     const { state } = wallet();
     let view = await mount();
     await press("Review");
-    await press("Submit room result for $0.13");
+    await press("Submit result for $0.13");
     await settle(11_000);
     expect(view.banner()).toContain(SUBMITTING);
     // The original pane's callback must also update a pane opened before the answer.
@@ -327,11 +332,11 @@ describe("Market after a Submit whose transaction was not confirmed", { timeout:
     state.job = heldJob({ status: "paid", statusText: "Paid.", resultReady: undefined });
     state.answer!({ ok: true, result: { approved: true } });
     await settle(500);
-    expect(view.banner()).toContain("Room result submitted.");
+    expect(view.banner()).toContain("Result submitted.");
     await view.unmount();
     await settle(5_000);
     view = await mount();
-    expect(view.banner()).toContain("Room result submitted.");
+    expect(view.banner()).toContain("Result submitted.");
     await settle(3_000);
     expect(view.banner()).toBeNull();
     await view.unmount();
@@ -345,15 +350,15 @@ describe("Market after a Submit whose transaction was not confirmed", { timeout:
     const { state, emit } = wallet();
     const view = await mount();
     await press("Review");
-    await press("Submit room result for $0.13");
+    await press("Submit result for $0.13");
     state.answer!({ ok: true, result: { approved: true } });
     await settle(500);
-    expect(view.banner()).toContain("Room result submitted.");
+    expect(view.banner()).toContain("Result submitted.");
     state.pending = [submitQuote("work_2")];
     emit();
     await settle(2_000);
     await press("Review");
-    await press("Submit room result for $0.13");
+    await press("Submit result for $0.13");
     state.answer!({ ok: false, error: { code: "NETWORK", message: PENDING } });
     await settle(11_000);
     expect(view.banner()).toContain(PENDING);
@@ -366,7 +371,7 @@ describe("Market after a Submit whose transaction was not confirmed", { timeout:
     expect(view.text()).toContain("Submit finished work: Write a haiku about autumn leaves");
     expect(view.text()).toContain(ROOM_RESULT_READY);
     await press("Review");
-    await press("Submit room result for $0.13");
+    await press("Submit result for $0.13");
     expect(state.decides).toEqual(["work_1"]);
     // The wallet answers about a minute later. Meanwhile Market reads again: the card is gone, and the job's row says
     // the Submit waits for the network, where it said "Your agent is working on this job."
@@ -419,7 +424,7 @@ describe("Market after a Submit whose transaction was not confirmed", { timeout:
     const { state, emit } = wallet();
     const view = await mount();
     await press("Review");
-    await press("Submit room result for $0.13");
+    await press("Submit result for $0.13");
     state.answer!({ ok: false, error: { code: "NOT_AVAILABLE", message: PENDING } });
     await settle(11_000);
     expect(view.banner()).toContain(PENDING);
@@ -467,7 +472,7 @@ describe("a chat's Submit card whose yes did not go through", { timeout: 30_000 
     const card = await draw(true);
     // A card takes clicks once it has been on screen a moment (useCardGuard).
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 900)); });
-    await act(async () => { buttonNamed(dom, "Submit room result for $0.13")!.dispatchEvent(new MiniEvent("click")); });
+    await act(async () => { buttonNamed(dom, "Submit result for $0.13")!.dispatchEvent(new MiniEvent("click")); });
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
     expect(decides).toEqual([{ id: "work_9", approve: true }]);
     expect(card.text()).toContain(NOT_LANDED);

@@ -35,6 +35,7 @@ export function HeldResult({
   task,
   hash,
   correctionEndsAt,
+  onRead,
   refresh,
 }: {
   agentId: string;
@@ -42,6 +43,7 @@ export function HeldResult({
   hash: string;
   /** Unix seconds the correction must finish by, from the wallet's held view. */
   correctionEndsAt?: number | null;
+  onRead?: () => void;
   refresh: () => void;
 }) {
   const [result, setResult] = useState<{
@@ -77,10 +79,11 @@ export function HeldResult({
                 "text",
               );
               setResult({
-                text: new TextDecoder().decode(buffer),
+                text: new TextDecoder("utf-8", { ignoreBOM: true }).decode(buffer),
                 files: page.files,
                 cents: page.correctionCents,
               });
+              onRead?.();
             })
           }
         >
@@ -111,7 +114,7 @@ export function HeldResult({
                       ),
                       ...(file.type.startsWith("text/") ||
                       file.type === "application/json"
-                        ? { text: new TextDecoder().decode(buffer) }
+                        ? { text: new TextDecoder("utf-8", { ignoreBOM: true }).decode(buffer) }
                         : {}),
                     });
                   })
@@ -131,7 +134,7 @@ export function HeldResult({
                 />
               )}
               {opened.text !== undefined && (
-                <pre className="market-delivery">{opened.text}</pre>
+                <DeliveryText text={opened.text} />
               )}
               <a href={opened.url} download={opened.file.name}>
                 Save verified {opened.file.name}

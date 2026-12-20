@@ -138,7 +138,7 @@ export function noteChatCard(sessionId: string, card: { readonly id: string; rea
 }
 
 /**
- * A card kept for a chat that is not on screen (rt16-a 4: the "Room result submitted" record existed only when its
+ * A card kept for a chat that is not on screen (rt16-a 4: the "Result submitted" record existed only when its
  * chat was open while the Submit card waited). It has no turn yet; the chat places it when it first shows it.
  */
 export function noteChatCardAway(sessionId: string, card: { readonly id: string; readonly title: string; readonly expiresAt?: number | undefined;

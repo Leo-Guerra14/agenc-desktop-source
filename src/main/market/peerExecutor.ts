@@ -378,7 +378,7 @@ export async function peerCommand(
     : [];
   if (listed.length !== files.length) throw new Error("Invalid delivery type.");
   await new Promise<void>((resolve, reject) =>
-    process.stdout.write(withFiles(answer, listed, prefix ?? "") + "\n", (e) =>
+    process.stdout.write(listed.length ? withFiles(answer, listed, prefix!) : answer + "\n", (e) =>
       e ? reject(e) : resolve(),
     ),
   );

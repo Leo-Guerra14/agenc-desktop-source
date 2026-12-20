@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { act, createElement } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -383,3 +384,148 @@ it("stops after three quiet retries for each of 501 mounted deliveries with part
   expect(reads.get("job_0")).toBe(4);
   expect(reads.get("job_500")).toBe(2);
 }, 90_000);
+
+it.each([true, false])("requires the verified whole replacement on screen without blocking changes or rejection (cut %s)", async cut => {
+  const { MarketJobs } = await import("../src/renderer/src/components/market/MarketJobs.js");
+  const prefix = "    > 100 USD\n```Correction: price excludes materials.```\n" + "x".repeat(20_000);
+  const text = prefix + "\n  Last condition.\n";
+  const hash = createHash("sha256").update(text).digest("hex");
+  const result = { ...deliveredJob().result!, text: prefix, textTruncated: cut, hash };
+  const job = { ...deliveredJob(), result, canAskChanges: true };
+  const full = { ...result, text, textTruncated: false };
+  let reply = full;
+  let round = 1;
+  const paid: unknown[] = [];
+  dom.window.agenc = { timeline: true, marketCall: async (method: string, params: unknown) => {
+    if (method === "jobs.approve") { paid.push(params); return { ok: true, result: null }; }
+    if (method === "jobs.delivery") return { ok: true, result: { result: reply } };
+    if (method !== "jobs.reviewRecord") throw Error(method);
+    const quote = { id: "review" + round, submissionCount: round, deliveryHash: hash, actions: ["change", "reject"],
+      fee: job.price, canPay: true, textAsFile: true, missingRequiredFiles: ["report.txt"], reviewWindowSeconds: 3600 };
+    return { ok: true, result: { quote, termsAvailable: true, entries: [], historyAvailable: true, draft: null } };
+  } };
+  const draw = () => act(async () => root.render(createElement(MarketJobs, {
+    data: { overview: { agents: [] }, buying: [{ ...job, autoApproveAt: job.autoApproveAt! + round * 1000 }], working: [] } as never,
+    role: "buying", onRole() {}, focusJobId: null, onFocused() {}, onFindSomeone() {}, refresh() {},
+  })));
+  const pay = () => dom.document.querySelectorAll("button").find(b => b.textContent.startsWith("Approve and pay"))!;
+  const show = async () => {
+    await act(async () => { buttonNamed(dom, "Show all of it")!.dispatchEvent(new MiniEvent("click")); });
+    await settle();
+  };
+  const settle = async () => {
+    // Web Crypto verifies the newly read bytes off the main thread.
+    for (let i = 0; i < 100 && !buttonNamed(dom, "Show all of it") && pay().hasAttribute("disabled"); i++) {
+      await act(async () => { await new Promise(resolve => setImmediate(resolve)); });
+    }
+  };
+  await draw();
+  await settle();
+  expect(pay().hasAttribute("disabled")).toBe(true);
+  expect(dom.document.body.textContent).toContain("immediately");
+  expect(dom.document.body.textContent).toContain("Show all of it");
+  expect(dom.document.body.textContent).not.toContain("Last condition");
+  for (const bad of [{ ...full, hash: "b".repeat(64) }, { ...full, text: "Wrong bytes" },
+    { ...full, verified: false }, { ...full, textTruncated: true }]) {
+    reply = bad;
+    await show();
+    expect(pay().hasAttribute("disabled")).toBe(true);
+    expect(dom.document.body.textContent).not.toContain("Last condition");
+    for (const name of ["Ask for changes", "Turn it down"]) expect(buttonNamed(dom, name)?.hasAttribute("disabled")).toBe(false);
+  }
+  reply = full;
+  await show();
+  expect(dom.document.body.textContent).toContain(text);
+  expect(pay().hasAttribute("disabled")).toBe(false);
+  // A new round can repeat exactly the same bytes.
+  round++;
+  await draw();
+  await advance(10_000);
+  await settle();
+  expect(pay().hasAttribute("disabled")).toBe(true);
+  expect(paid).toEqual([]);
+  await show();
+  await act(async () => { pay().dispatchEvent(new MiniEvent("click")); });
+  expect(paid).toEqual([{ jobId: job.id, quoteId: "review2" }]);
+});
+
+it.each([true, false])("a short replacement needs a checked owner quote and all its text on screen (owner choice %s)", async choice => {
+  const { MarketJobs } = await import("../src/renderer/src/components/market/MarketJobs.js");
+  const text = "  > 100 USD\n```No refunds.```\n";
+  const hash = createHash("sha256").update(text).digest("hex");
+  const job = { ...deliveredJob(), statusText: "Delivered. It is paid in 24 hours.",
+    acceptance: ["Agreed outputs v1: at least one file; no required files"],
+    result: { ...deliveredJob().result!, text, hash } };
+  const quote = { id: "q", canPay: true, actions: ["change", "reject"], fee: job.price,
+    submissionCount: 1, deliveryHash: hash, ...(choice && { textAsFile: true, fileChangeAt: Date.now() + 8 * 3_600_000 }) };
+  const marketCall = vi.fn(async (method: string) => {
+    if (method !== "jobs.reviewRecord") throw Error(method);
+    return { ok: true, result: { quote, termsAvailable: true, entries: [], historyAvailable: true, draft: null } };
+  });
+  dom.window.agenc = { timeline: true, marketCall };
+  await act(async () => root.render(createElement(MarketJobs, {
+    data: { overview: { agents: [] }, buying: [job], working: [] } as never,
+    role: "buying", onRole() {}, focusJobId: null, onFocused() {}, onFindSomeone() {}, refresh() {},
+  })));
+  const pay = () => dom.document.querySelectorAll("button").find(b => b.textContent.startsWith("Approve and pay"))!;
+  for (let i = 0; choice && i < 100 && pay().hasAttribute("disabled"); i++)
+    await act(async () => { await new Promise(resolve => setImmediate(resolve)); });
+  expect(pay().hasAttribute("disabled")).toBe(!choice);
+  if (choice) {
+    expect(dom.document.body.textContent).not.toContain("It is paid in 24 hours.");
+    expect(dom.document.body.textContent).toContain("Without an answer");
+  }
+  expect(dom.document.body.textContent).toContain(text);
+  expect(marketCall.mock.calls.every(([method]) => method === "jobs.reviewRecord")).toBe(true);
+});
+
+it.each(["job", "contest", "private"])("sends the displayed caption and file list only after a full read (%s)", async kind => {
+  const contest = kind === "contest", privateJob = kind === "private";
+  const { MarketJobs } = await import("../src/renderer/src/components/market/MarketJobs.js");
+  const { ContestEntries } = await import("../src/renderer/src/components/market/ContestEntries.js");
+  const base = deliveredJob();
+  const text = "a".repeat(22000) + "\nCorrection. Values are in thousands.";
+  const hash = "a".repeat(64);
+  const file = { name: "result.md", type: "text/markdown", bytes: text.length, sha256: "b".repeat(64) };
+  const full = { ...base.result!, hash, text, files: [file], textTruncated: false, verified: true };
+  const result = { ...full, text: text.slice(0, 512), textTruncated: true };
+  const quote = { id: "review", claim: "claim", claimGeneration: "4", submissionCount: 2, deliveryHash: hash,
+    actions: ["change", "reject"], fee: base.price, canPay: true };
+  const job = { ...base, result, canAskChanges: true, ...(privateJob && {
+    result: { ...base.result!, hash, text: "agenc.private-output.v2:" + hash },
+    terms: { deadline: 2000000000, reviewWindowSecs: 86400, listingDurationSecs: null, admission: { privateInputs: { required: true } } },
+  }) };
+  const calls: unknown[] = [];
+  let reply = { ...full, hash: "c".repeat(64) };
+  dom.window.agenc = { timeline: true, marketCall: async (method: string, params: unknown) => {
+    if (method === "jobs.approve" || method === "jobs.decideContest") { calls.push(params); return { ok: true, result: { job } }; }
+    if (method === "jobs.delivery") return { ok: true, result: { result: reply } };
+    if (method === "jobs.exchange") return { ok: true, result: reply };
+    if (method === "jobs.reviewRecord") return { ok: true, result: { quote, termsAvailable: true, entries: [], historyAvailable: true } };
+    throw Error(method);
+  } };
+  const entry = { ...result, files: [], id: "entry", status: "submitted", submittedAt: 1800000000, worker: "w", recipient: "r" };
+  const contestQuote = { ...quote, entryId: entry.id, proof: hash, action: "winner", expiresAt: Date.now() + 60000,
+    recordCost: base.price, prize: base.price, networkFee: base.price, recipient: "r", payer: "p", treasury: "t" };
+  await act(async () => root.render(contest ? createElement(ContestEntries, {
+    job: { ...base, terms: { contest: { releaseAt: 2000000000 } }, contestEntries: [entry], contestQuote } as never, refresh() {},
+  }) : createElement(MarketJobs, {
+    data: { overview: { agents: [], capabilities: privateJob ? ["private-job-inputs"] : [] }, buying: [job], working: [] } as never, role: "buying",
+    onRole() {}, focusJobId: null, onFocused() {}, onFindSomeone() {}, refresh() {},
+  })));
+  const pay = () => dom.document.querySelectorAll("button").find(b => b.textContent.startsWith(contest ? "Confirm and pay winner" : "Approve and pay"))!;
+  const read = () => act(async () => { buttonNamed(dom, contest ? "Read full entry" : privateJob ? "Collect private delivery" : "Show all of it")!.dispatchEvent(new MiniEvent("click")); });
+  expect(pay().hasAttribute("disabled")).toBe(true);
+  await read();
+  expect(pay().hasAttribute("disabled")).toBe(true);
+  expect(dom.document.body.textContent).not.toContain("Values are in thousands");
+  reply = full;
+  await read();
+  expect(dom.document.body.textContent).toContain(text);
+  expect(pay().hasAttribute("disabled")).toBe(false);
+  await act(async () => { pay().dispatchEvent(new MiniEvent("click")); });
+  for (let i = 0; i < 100 && !calls.length; i++) await act(async () => { await new Promise(resolve => setImmediate(resolve)); });
+  const displayHash = createHash("sha256").update(JSON.stringify([text, [[file.name, file.type, file.bytes, file.sha256]]])).digest("hex");
+  expect(calls).toEqual([{ jobId: job.id, quoteId: quote.id, ...(contest && { approve: true }),
+    shown: { jobId: job.id, ...(contest && { entryId: entry.id }), claim: "claim", generation: "4", round: 2, hash, displayHash } }]);
+});

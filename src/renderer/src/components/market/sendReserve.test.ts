@@ -31,3 +31,15 @@ it("shows the send pause above Market, including with a stale balance, until the
   expect(show(Date.now() + 60_000, "sandbox")).not.toContain(message);
   expect(show(undefined, "mainnet", false)).toContain(">Offline<");
 });
+
+it("shows the wallet update wait with links only for current work", () => {
+  const working = ["working", "paid", "working"].map((status, i) => ({ status, id: String(i), title: "Work " + i }));
+  panel.mockReturnValue({
+    host: { network: "mainnet", status: "ready", message: "A paid job needs your decision." },
+    data: { overview: { network: "mainnet", main: {}, agents: [] }, buying: [], working, staleJobIds: new Set(["2"]) },
+  });
+  const html = renderToStaticMarkup(createElement(MarketPane));
+  expect(html).toContain("A paid job needs your decision.");
+  expect(html).toMatch(/<button[^>]*>[^<]*Work 0<\/button>/);
+  expect(html).not.toMatch(/Work [12]/);
+});

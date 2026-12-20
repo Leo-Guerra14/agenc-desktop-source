@@ -30,7 +30,7 @@ import {captureBusiness,installRestoredDrafts,readRestoredBusiness,withBusinessS
  */
 
 import { walletConnection, type PinnedWallet, type WalletPeer, type WalletProcess, type WalletProcessTarget } from "./walletProcess.js";
-import { onlySavedDecisions, rotateEmptyRegistration, registration, retiringRegistration, cancelRegistration, rotateRegistration, collectedRegistration, serviceGeneration, HANDOVER_WORDS, holdNewClaims, inactiveClaims, liveService, paidClaims, retireWallet } from "./updateHandover.js";
+import { holdDecision, onlySavedDecisions, rotateEmptyRegistration, registration, retiringRegistration, cancelRegistration, rotateRegistration, collectedRegistration, serviceGeneration, HANDOVER_WORDS, holdNewClaims, inactiveClaims, liveService, paidClaims, retireWallet } from "./updateHandover.js";
 import { createPublicCatalogClient } from "./marketFind.js";
 import {setupHalted, setupRefusalLine, WorkerSetupController} from "./workerSetup.js";
 import { noteWorkAnswer } from "./workAnswers.js";
@@ -51,7 +51,8 @@ import {
   type WalletClient,
 } from "../../vendor/agenc-wallet/socket-client.js";
 import { USDC_MINT } from "../../vendor/agenc-wallet/format.js";
-import type { MethodParams, MethodResult, PriceInput, WalletEvent, WalletMethod } from "../../vendor/agenc-wallet/protocol.js";
+import { matchesCreditQuote, type CreditQuote } from "../../shared/usdcCredits.js";
+import { AGENT_METHODS, type MethodParams, type MethodResult, type PriceInput, type WalletEvent, type WalletMethod } from "../../vendor/agenc-wallet/protocol.js";
 import type { AgentView, JobView, WalletOverview } from "../../vendor/agenc-wallet/types.js";
 import { scopedChildCall } from "./childRoomHost.js";
 import { openBackgroundWallet, unlockServerKeyFile } from "../../vendor/agenc-wallet/unlock.js";
@@ -101,6 +102,7 @@ import {
   type BackgroundServiceManager,
   type BackgroundSpec,
 } from "./marketBackground.js";
+import { outputAgreementFromSpec } from "../../vendor/agenc-wallet/job-exchange.js";
 import { withAutoTurnedDownWords } from "../../shared/deliveryUnread.js";
 import { plainJobFailure, stoppedJobLine, withFailureReasons } from "./jobFailure.js";
 import { providerName } from "./jobKeys.js";
@@ -154,17 +156,10 @@ class WalletStartupConflict extends Error {}
 const WALLET_RECOVERY = "Restart your computer, then open Market.";
 
 /**
- * A wallet an earlier build of this app left running in the background (it
- * kept earning while the app was updated) has none of the selling wallet's
- * checks (agenc-protocol #358, #359): the daily allowance for earning, the
- * funding quote, the check before a claim. Its overview names no
- * "earn-finishing" (`EARN_FINISHING`, `isSellingWallet`). Nothing that moves
- * money is sent to it, and one of these sentences says why.
- *
- * This one while this build's wallet takes its place by itself, once no agent
- * has a paid job (`#updateWhenIdle`).
+ * A previous wallet can finish paid work during an update. New spending
+ * waits until this build's wallet takes its place (`#updateWhenIdle`).
  */
-export const WALLET_UPDATE_LINE = "Checking the previous wallet for paid jobs.";
+export const WALLET_UPDATE_LINE = "New spending is paused for the wallet update. Check paid work in Jobs and try again when it finishes.";
 
 /**
  * This one for real money that cannot say whether an agent has a paid job
@@ -196,6 +191,7 @@ const LEGACY_WALLET_SOCKET_DIGEST = "9bc296b9314117c3d9d35359fbe36bd7f6db1eab6d8
  * released one here.
  */
 const RELEASED_WALLET_DIGESTS = [
+  "b3012ae6dd9ec304ca298df7dba6dc6003d180a7cec8a42bb2b0aaa18e2b8526", // 0.1.36
   "f47af632e5d6b4e73677577e21f35ba458bcfa6c4839b84ed3e7c01d5353a7fb", // 0.1.35
   "c94358e7503c9ecf1d08ed4eaf61b049495e87d74bfc11878d2d904b9029dce0", // 0.1.34
   "b608bcd894587bc13842fcdab99595ebe755f0e27f881641f5800e0223b365fa", // 0.1.33
@@ -279,21 +275,32 @@ export function isSellingWallet(overview: unknown): boolean {
   return Array.isArray(capabilities) && capabilities.includes(EARN_FINISHING);
 }
 
-/**
- * An agent's connection to a wallet an earlier build left running: what it
- * reads goes through, a hire or a request it would pay for does not.
- */
-function withoutSpending(client: WalletClient, line: string, reviewsOnly = false): WalletClient {
-  return {
-    role: client.role,
-    agentId: client.agentId,
-    close: () => client.close(),
-    call: ((method: string, params: unknown, options?: { signal?: AbortSignal }) =>
-      movesMoney(method, params) && (!reviewsOnly || method.startsWith("jobs."))
-        ? Promise.reject(new WalletClientError("NOT_AVAILABLE", line))
-        : (client.call as (m: string, p: unknown, o?: { signal?: AbortSignal }) => Promise<unknown>)(method, params, options)) as WalletClient["call"],
-  };
+/** Only these existing-job decisions can pass the spending pause. */
+function decisionCapability(method: WalletMethod): string | null {
+  switch (method) {
+    case "jobs.reviewRecord":
+    case "jobs.draftReview":
+    case "jobs.confirmReview":
+    case "jobs.approve":
+    case "jobs.askChanges":
+    case "jobs.refund":
+    case "jobs.dispute":
+      return "delivery-review-v4";
+    case "jobs.ratingQuote":
+      return "money-operations";
+    case "jobs.contestQuote":
+    case "jobs.quoteContest":
+    case "jobs.decideContest":
+      return "contests";
+    case "wallet.usdcCredits":
+    case "wallet.creditQuote":
+    case "wallet.confirmTransfer":
+      return "usdc-credits";
+    default:
+      return null;
+  }
 }
+
 /** Longest a restore may take: unsealing a backup is deliberately slow. */
 const RESTORE_TIMEOUT_MS = 90_000;
 /** Largest backup file this app will read or write. */
@@ -669,6 +676,10 @@ interface Running {
   panelRevision: number;
   readonly checksRoom: boolean;
   readonly updateStatus: boolean;
+  readonly generation?: string;
+  decisionReads: number;
+  /** Only a collection quoted on this connection can cross the transfer pause. */
+  readonly collections: Map<string, CreditQuote>;
   legacy?: boolean;
   readonly acpAdmission: boolean;
   /** The service as this app's own child, or null when it runs in the background. */
@@ -702,13 +713,7 @@ interface Running {
    * decides at quit when the wallet is too busy to be asked.
    */
   readonly earning: Map<string, boolean>;
-  /**
-   * A wallet an earlier build left running, which names no selling contract
-   * (`isSellingWallet`): the sentence that refuses whatever would move money
-   * (`WALLET_UPDATE_LINE`, or `WALLET_UPDATE_RESTART_LINE` when it cannot say
-   * whether an agent has a paid job). Null for this build's own: a selling
-   * wallet, or one this app started.
-   */
+  /** Why new spending must wait for a wallet replacement, if any. */
   update: string | null;
   readonly resident: boolean;
   readonly reviewCapable: boolean;
@@ -720,6 +725,8 @@ interface Running {
   readonly oneJobPerKey: boolean;
   readonly discovery: boolean;
   readonly chosenWork: boolean;
+  /** It takes a delivery written outside the job room (`work.write`, 0.1.37). */
+  readonly ownDelivery: boolean;
   /** The service process this connection reaches: a change of unknown outcome waits for it to be gone (`WalletInstance`). */
   instance: WalletInstance;
 }
@@ -1959,6 +1966,7 @@ export class MarketHost {
     // An earlier build's wallet that cannot say whether an agent has a paid job is never stopped on a guess (`#jobsNow`).
     const reviewCapable = overview.capabilities?.includes("delivery-review-v4") === true;
     const chosenWork = Array.isArray(overview.capabilities) && overview.capabilities.includes("chosen-work");
+    const ownDelivery = overview.capabilities?.includes("own-delivery-v2") === true && overview.capabilities.includes("scoped-work");
     const discovery = Array.isArray(overview.capabilities) && overview.capabilities.includes(DISCOVERY_CAPABILITY);
     const acpAdmission = (overview.capabilities as readonly string[] | undefined)?.includes("room-acp-admission-v2") === true;
     const selected = this.#deps.paidAgentState?.().choice;
@@ -1993,8 +2001,8 @@ export class MarketHost {
       panelOverview, panelRevision: ++this.#panelRead,
       checksRoom,
       ...base, legacy, owner, agentId, projectAgents, outsideAgents, agents: new Map(), earning, update, reviewCapable,
-      acpAdmission, resident: !startedHere, updateStatus,
-      oneJobPerKey: isSellingWallet(overview), discovery, chosenWork, instance,
+      acpAdmission, resident: !startedHere, updateStatus, generation: handover?.generation, decisionReads: 0, collections: new Map(),
+      oneJobPerKey: isSellingWallet(overview), discovery, chosenWork, ownDelivery, instance,
     };
     if (network === "mainnet" && !handover?.retiring && !registration(join(this.#deps.userDataPath, "wallet", "mainnet")).retiring) {
       const flag = join(this.#deps.userDataPath, "wallet", "mainnet", "update-handover", "resume-background");
@@ -2018,7 +2026,7 @@ export class MarketHost {
     if (network === "mainnet") void this.#settleEarning();
     if (update !== null) {
       this.#deps.log(update === WALLET_UPDATE_LINE
-        ? "market: the wallet is an earlier build's; nothing that moves money is sent to it, and this build's starts once no agent has a paid job"
+        ? "market: the wallet is an earlier build's; new spending is paused until paid jobs and decisions finish"
         : "market: the wallet is an earlier build's and cannot say whether an agent has a paid job; nothing that moves money is sent to it, and this build's starts after the computer restarts");
       const running = this.#running;
       if (update === WALLET_UPDATE_LINE) setTimeout(() => void this.#updateWhenIdle(running), 0).unref?.();
@@ -2627,6 +2635,7 @@ export class MarketHost {
   /** The background wallet went away: try again, as for a child that stopped. */
   #lostBackground(running: Running): void {
     if (this.#running !== running || this.#releasing.has(running)) return;
+    if (running.background?.predecessor) this.#handoverAbort?.abort();
     this.#deps.sharedReads?.detach();
     this.#running = null;
     for (const connection of running.agents.values()) {
@@ -2968,6 +2977,9 @@ export class MarketHost {
   /** Whether the running wallet keeps one job per idempotency key, even for calls under way at once (`ONE_JOB_PER_KEY_CAPABILITY`). */
   supportsChosenWork(): boolean { return this.#running?.chosenWork === true; }
 
+  /** Whether the running wallet takes a delivery the person or their chat agent wrote (`work.write`). */
+  supportsOwnDelivery(): boolean { return this.#running?.ownDelivery === true; }
+
   oneJobPerKey(): boolean {
     return this.#running?.oneJobPerKey === true;
   }
@@ -3207,9 +3219,144 @@ export class MarketHost {
     return (owner.call as (method: string, params: unknown) => Promise<unknown>)("earn.checkRoom", request);
   }
 
+  #spendingPause(running: Running): string | null {
+    return running.update ?? (this.#networkOf(running) === "mainnet" && (this.#checkingUpdate || this.#updateHold) ? WALLET_UPDATE_LINE : null);
+  }
+
+  #walletSwitching(running: Running | null): boolean {
+    return this.#running !== running || this.#handedOver || !!this.#updateStop || this.#coreClosing || this.#stopped ||
+      (running ? this.#releasing.has(running) : !!(this.#replacement || this.#updateHold));
+  }
+
+  /** Check at dispatch, including for a chat that connected before the update started. */
+  async #dispatch(running: Running, client: WalletClient, method: WalletMethod, params: unknown, options?: { signal?: AbortSignal }): Promise<unknown> {
+    const capability = decisionCapability(method);
+    const paused = this.#spendingPause(running);
+    const switching = () => new WalletClientError("NOT_AVAILABLE", HANDOVER_WORDS.switching);
+    if (this.#walletSwitching(running)) throw switching();
+    if (client !== running.owner && !AGENT_METHODS.includes(method))
+      throw new WalletClientError("NOT_ALLOWED", "Only the owner can confirm this in Market.");
+
+    const asked = (params ?? {}) as { id?: string; jobId?: string; ratingQuoteId?: string };
+    const collection = method === "wallet.confirmTransfer" && typeof asked.id === "string" ? running.collections.get(asked.id) : undefined;
+    const generation = running.generation;
+    if (paused && capability) {
+      if (!generation || paused !== WALLET_UPDATE_LINE || (running.legacy && !running.background?.predecessor))
+        throw new WalletClientError("NOT_AVAILABLE", paused);
+      const caps = running.panelOverview.capabilities;
+      if (!Array.isArray(caps) || !caps.includes(capability) || !running.oneJobPerKey ||
+          (method === "jobs.approve" && asked.ratingQuoteId && !caps.includes("money-operations")))
+        throw new WalletClientError("NOT_AVAILABLE", HANDOVER_WORDS.tooOld);
+      if (method === "wallet.confirmTransfer" && (!collection || collection.expiresAt <= Date.now()))
+        throw new WalletClientError("NOT_AVAILABLE", "Transfers are paused for the update. Review a new USDC credit quote on Home.");
+    } else if (paused && movesMoney(method, params)) {
+      if (running.update) void this.#updateWhenIdle(running);
+      throw new WalletClientError("NOT_AVAILABLE", paused);
+    } else if (!running.reviewCapable && method.startsWith("jobs.") && movesMoney(method, params)) {
+      throw new WalletClientError("NOT_AVAILABLE", "This wallet needs an update to confirm deliveries in Market.");
+    }
+    // The previous wallet accepts a list of zero required names without checking even one file.
+    // Ask this same authenticated wallet about the job, including for a saved quote and an agent connection.
+    if (!running.panelOverview.capabilities?.includes("file-review") && asked.jobId &&
+        ["jobs.reviewRecord", "jobs.approve", "jobs.quoteContest", "jobs.contestQuote", "jobs.decideContest"].includes(method)) {
+      const jobId = asked.jobId;
+      const decision = params as { action?: string; quoteId?: string; approve?: boolean };
+      const reason = "This wallet cannot check a required file without a name. Payment is paused. This opens again when the update is finished.";
+      const blocked = async () => {
+        try {
+          const { job } = await client.call("jobs.get", { jobId }, options);
+          if (!job || job.id !== jobId || job.previewTruncated || !Array.isArray(job.acceptance)) return true;
+          const agreement = outputAgreementFromSpec({ acceptance: job.acceptance });
+          return agreement?.allowTextOnly === false && !agreement.requiredFiles.length;
+        } catch { return true; }
+      };
+      running.decisionReads++;
+      try {
+        if (method === "jobs.reviewRecord") {
+          const record = await client.call(method, params as MethodParams<"jobs.reviewRecord">, options);
+          if (record.quote?.canPay && await blocked())
+            return { ...record, quote: { ...record.quote, canPay: false, paymentBlockedReason: reason } };
+          return record;
+        }
+        let action = decision.action;
+        if (method === "jobs.contestQuote" || (method === "jobs.decideContest" && decision.approve === true)) {
+          const result = await client.call("jobs.contestQuote", { jobId, quoteId: decision.quoteId! }, options);
+          if (!result.quote || result.quote.id !== decision.quoteId) throw new WalletClientError("NOT_AVAILABLE", "Reopen the contest to check the decision.");
+          action = result.quote.action;
+          if (method === "jobs.contestQuote") {
+            if ((action === "winner" || action === "release") && await blocked()) throw new WalletClientError("NOT_AVAILABLE", reason);
+            return result;
+          }
+        }
+        if ((method === "jobs.approve" || action === "winner" || action === "release") && await blocked())
+          throw new WalletClientError("NOT_AVAILABLE", reason);
+        if (this.#walletSwitching(running)) throw switching();
+      } finally { running.decisionReads--; }
+    }
+    if (!capability || !generation || (method === "wallet.confirmTransfer" && !collection))
+      return client.call(method, params as never, options);
+
+    const data = join(this.#deps.userDataPath, "wallet", "mainnet");
+    if (running.background?.predecessor && !this.#samePredecessor(running.background, paidClaims(data))) throw switching();
+    // Read-only calls can overlap a write on this job. Losing a terms read
+    // cannot leave a payment or publication in progress.
+    if (method === "jobs.reviewRecord" || method === "jobs.contestQuote" || method === "wallet.usdcCredits") {
+      running.decisionReads++;
+      try { return await client.call(method, params as never, options); }
+      finally { running.decisionReads--; }
+    }
+
+    // Keep an independent hold for each job or credit. The wallet handles requests
+    // concurrently, so a later successful read cannot settle an unanswered write.
+    const credit = method === "wallet.creditQuote" ? params as MethodParams<"wallet.creditQuote"> : collection;
+    const key = credit ? `credit:${credit.task}:${credit.recipient}` : `job:${asked.jobId}`;
+    if (options?.signal?.aborted) throw new WalletClientError("BUSY", "Cancelled before sending.");
+    let release: () => void;
+    try {
+      release = holdDecision(data, generation, key);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new WalletClientError("BUSY", HANDOVER_WORDS.deciding);
+      throw switching();
+    }
+    // Cancelling a chat cannot cancel a sent wallet action. Keep listening for
+    // its answer. A lost connection leaves the same generation fenced on disk.
+    let result: unknown;
+    try {
+      result = await client.call(method, params as never);
+    } catch (error) {
+      // Socket shutdown detaches the owner or agent before this catch runs.
+      // A NETWORK reply on a live socket is the wallet's answer.
+      const connected = this.#running === running && (client === running.owner
+        ? running.background !== null : running.agents.has(client.agentId!));
+      if (!(error instanceof WalletClientError) || (error.code === "NETWORK" && !connected))
+        throw new WalletClientError("NETWORK", HANDOVER_WORDS.lost);
+      release();
+      throw error;
+    }
+    release();
+    if (method === "wallet.creditQuote") {
+      const quote = result as CreditQuote;
+      const request = params as MethodParams<"wallet.creditQuote">;
+      const main = running.panelOverview.main?.address;
+      if (!main || !quote || quote.credit?.units !== request.units || quote.expiresAt <= Date.now() ||
+          (quote.recipient !== main && !running.panelOverview.agents.some(agent => agent.address === quote.recipient)) ||
+          !matchesCreditQuote({ ...request, credit: quote.credit, rentRefund: quote.rentRefund }, quote, main, "mainnet"))
+        throw new WalletClientError("BAD_REQUEST", "The quote does not match this credit. Check USDC credits again.");
+      for (const [id, saved] of running.collections) if (saved.expiresAt <= Date.now()) running.collections.delete(id);
+      running.collections.set(quote.id, quote);
+    }
+    return result;
+  }
+
   async #callWallet(method: WalletMethod, params: unknown, allowed?: () => boolean): Promise<MarketCallResult> {
+    const before = this.#running;
+    const deciding = decisionCapability(method) !== null;
+    if (deciding && this.#walletSwitching(before))
+      return { ok: false, error: { code: "NOT_AVAILABLE", message: HANDOVER_WORDS.switching } };
     await this.ensureStarted();
     const running = this.#running;
+    if (deciding && this.#walletSwitching(before ?? running))
+      return { ok: false, error: { code: "NOT_AVAILABLE", message: HANDOVER_WORDS.switching } };
     if (running === null) {
       return {
         ok: false,
@@ -3219,9 +3366,13 @@ export class MarketHost {
     if (this.#handedOver || this.#updateStop || this.#coreClosing) return { ok: false, error: { code: "NOT_AVAILABLE", message: UPDATING_LINE } };
     const decision = params as { id?: string; approve?: boolean } | null;
     const action = this.#workActions.get(decision?.id ?? "");
-    if (this.#networkOf(running) === "mainnet" && (running.update !== null || this.#checkingUpdate || this.#updateHold) &&
-        method === "work.decide" && decision?.approve === true && action !== "submit" && action !== "release")
-      return { ok: false, error: { code: "NOT_AVAILABLE", message: HANDOVER_WORDS.stopping } };
+    const paused = this.#spendingPause(running);
+    // Refuse before recording a change to the person's Earns preferences.
+    if (paused && ((!deciding && movesMoney(method, params)) ||
+        (method === "work.decide" && decision?.approve === true && action !== "submit" && action !== "release"))) {
+      if (running.update) void this.#updateWhenIdle(running);
+      return { ok: false, error: { code: "NOT_AVAILABLE", message: paused } };
+    }
     if (allowed && (this.#quitting || this.#replacing || !allowed())) return { ok: false, error: { code: "NOT_AVAILABLE", message: "Service setup changed or stopped. Review the service in Market before trying again." } };
     // With taking jobs off in Settings, no agent's Earns goes on with real money, even
     // while one finishes a job before real money starts again without its way to run them.
@@ -3239,14 +3390,6 @@ export class MarketHost {
     }
     if (method === "market.find" && !running.discovery && needsDiscovery((params ?? {}) as DiscoveryQuery)) {
       return { ok: false, error: { code: "NOT_AVAILABLE", message: DISCOVERY_UPDATE } };
-    }
-    if (!running.reviewCapable && running.update === null && method.startsWith("jobs.") && movesMoney(method, params)) {
-      return { ok: false, error: { code: "NOT_AVAILABLE", message: "This wallet needs an update to confirm deliveries in Market." } };
-    }
-    if (running.update !== null && movesMoney(method, params)) {
-      // The person wants to act: a good moment to look again whether that wallet can be replaced.
-      void this.#updateWhenIdle(running);
-      return { ok: false, error: { code: "NOT_AVAILABLE", message: running.update } };
     }
     // An agent of real money told by the panel to take no new job counts as
     // doing one until an answer to that request, or to a later one, comes
@@ -3273,7 +3416,9 @@ export class MarketHost {
         if (this.#running !== running || this.#quitting || this.#replacing || this.#updateHold || this.#stopped)
           return { ok: false, error: { code: "NOT_AVAILABLE", message: EARNING_WORDS.restarting } };
       }
-      const sending = (running.owner.call as (m: string, p: unknown) => Promise<unknown>)(method, params);
+      if ((method === "work.list" || method === "work.quote" || method === "work.pending") && running.panelOverview.capabilities?.includes("scoped-work"))
+        params = { ...params as object, scopedWork: true };
+      const sending = this.#dispatch(running, running.owner, method, params);
       if (onAgent !== null) {
         this.#onTheirWay(onAgent, request, sending.then(() => true, (error: unknown) => error instanceof WalletClientError && error.code !== "NETWORK"));
       }
@@ -3360,6 +3505,7 @@ export class MarketHost {
    * uses the person's first agent.
    */
   async agentConnection(project?: string | null): Promise<{ client: WalletClient; agentId: string }> {
+    if (this.#walletSwitching(this.#running)) throw new WalletClientError("NOT_AVAILABLE", HANDOVER_WORDS.switching);
     await this.ensureStarted();
     const running = this.#running;
     if (running === null) {
@@ -3386,6 +3532,7 @@ export class MarketHost {
    */
   async outsideAgentConnection(agent: { scope: string; name: string }, place?: MarketPlace): Promise<{ client: WalletClient; agentId: string }> {
     if (!isOutsideAgentScope(agent.scope)) throw new Error("Not an outside agent.");
+    if (this.#walletSwitching(this.#running)) throw new WalletClientError("NOT_AVAILABLE", HANDOVER_WORDS.switching);
     await this.ensureStarted();
     const running = this.#running;
     if (running === null) {
@@ -3414,6 +3561,7 @@ export class MarketHost {
   }
 
   async #connectAs(running: Running, agentId: string): Promise<{ client: WalletClient; agentId: string }> {
+    if (this.#walletSwitching(running)) throw new WalletClientError("NOT_AVAILABLE", HANDOVER_WORDS.switching);
     let connection = running.agents.get(agentId);
     if (connection === undefined) {
       connection = connectWallet({
@@ -3428,9 +3576,16 @@ export class MarketHost {
     }
     try {
       const client = await connection;
-      if (running.update !== null) return { client: withoutSpending(client, running.update), agentId };
-      if (!running.reviewCapable) return { client: withoutSpending(client, "This wallet needs an update to confirm deliveries in Market.", true), agentId };
-      return { client, agentId };
+      if (client.role !== "agent" || client.agentId !== agentId) {
+        client.close();
+        throw new WalletClientError("NOT_ALLOWED", "Reconnect this agent in Market.");
+      }
+      return { agentId, client: {
+        role: client.role, agentId, close: () => client.close(),
+        call: ((method, params, options) => running.agents.get(agentId) === connection
+          ? this.#dispatch(running, client, method, params, options)
+          : Promise.reject(new WalletClientError("NOT_AVAILABLE", HANDOVER_WORDS.switching))) as WalletClient["call"],
+      } };
     } catch (error) {
       running.agents.delete(agentId);
       throw error;
@@ -4930,6 +5085,7 @@ export class MarketHost {
    */
   #jobsNow(running: Running, overview: Pick<WalletOverview, "agents" | "earning">): "none" | "some" | "unknowable" {
     if (overview.agents.some((agent) => isBusy(agent) || this.#unanswered.has(agent.id))) return "some";
+    if (running.generation && paidClaims(join(this.#deps.userDataPath, "wallet", "mainnet")).status === "deciding") return "some";
     const older = running.child === null && this.#networkOf(running) === "mainnet" && !showsEveryJob(overview);
     return older ? "unknowable" : "none";
   }
@@ -5679,9 +5835,10 @@ export class MarketHost {
           say(UPDATE_WAITS_FOR_MARKET);
           break;
         }
-        if (live.status !== "idle") {
-          say(HANDOVER_WORDS[live.status]);
-          if (live.status === "restoreConsent" || (live.status === "decision" && !main)) break;
+        const status = live.status === "idle" && main?.decisionReads ? "deciding" : live.status;
+        if (status !== "idle") {
+          say(HANDOVER_WORDS[status]);
+          if (status === "restoreConsent" || (!main && (status === "decision" || status === "deciding"))) break;
           await this.#lookAgain(stop.signal);
           continue;
         }
@@ -5725,7 +5882,7 @@ export class MarketHost {
           if (running !== this.#running || (latest?.generation !== generation || latest.pid !== pid)) { say(HANDOVER_WORDS.unknown); break; }
           const final = paidClaims(data);
           if (final.generation !== generation || (main && !this.#samePredecessor(main.background, final))) { say(HANDOVER_WORDS.unknown); break; }
-          if (final.status !== "idle") continue;
+          if (final.status !== "idle" || main?.decisionReads) continue;
           if (background) {
             writeFileSync(join(data, "update-handover", "resume-background"), "", { mode: 0o600 });
             retiringRegistration(data, pid, generation);
@@ -6014,7 +6171,7 @@ export class MarketHost {
         // This generation has no safe admission fence. Its executor still
         // needs the daemon after Desktop closes.
         if (claims.status === "older" || claims.status === "unknown") return { stopCore: false, release };
-        if (claims.status === "idle") break;
+        if (claims.status === "idle" || claims.status === "deciding") break;
         // A saved owner decision needs no running Core. Check all agents:
         // the summary may put one seller's decision before another's work.
         if ((claims.status === "decision" || claims.status === "restoreConsent") && onlySavedDecisions(data)) break;

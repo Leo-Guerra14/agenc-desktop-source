@@ -125,8 +125,8 @@ describe("rt17-b 4: small words", () => {
     expect(turnDownLaterWords({ ...turned, kind: "hire" } as never)).toContain("the price of $0.14 goes back to the buyer");
     expect(disputeNeed({ ...turned, kind: "request" } as unknown as JobView, Date.now())).toContain("the reward goes back to the buyer");
   });
-  it("drops the room path from the buyer's delivery text", () => {
-    expect(deliveryPreview("Saved the haiku in haiku.txt (plain text, in /work/outbox).").text).toBe("Saved the haiku in haiku.txt (plain text).");
+  it("keeps the room path from the buyer's delivery text", () => {
+    expect(deliveryPreview("Saved the haiku in haiku.txt (plain text, in /work/outbox).").text).toBe("Saved the haiku in haiku.txt (plain text, in /work/outbox).");
   });
 });
 

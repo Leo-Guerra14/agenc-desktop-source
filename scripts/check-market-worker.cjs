@@ -14,7 +14,7 @@ module.exports = async function checkWorker({ review, js, place, untilText, pane
   };
   await js(`
     const original = window.agenc.marketCall.bind(window.agenc);
-    let held = false, revised = false, pending = [], manual = false, paused = false, expired = false;
+    let held = false, revised = false, pending = [], manual = false, paused = false, expired = false, written = '';
     window.__expiredWorkerClaim = () => { held = true; expired = true; };
     const money = cents => ({ usdCents: cents, lamports: String(Math.round(cents * 100000)) });
     const job = { task: 'worker-preview', worker: 'worker-address', buyer: 'buyer-address', title: 'Describe the garden', request: 'Describe the plants.',
@@ -26,6 +26,7 @@ module.exports = async function checkWorker({ review, js, place, untilText, pane
         const answer = await original(method, args);
         const agent = answer.result.agents[0];
         agent.earn = { ...agent.earn, enabled: true, retired: false, chooseOpenJobs: manual };
+        answer.result.capabilities = [...answer.result.capabilities.filter(c => c !== 'own-delivery-v2'), 'own-delivery-v2'];
         return answer;
       }
       let result;
@@ -38,7 +39,8 @@ module.exports = async function checkWorker({ review, js, place, untilText, pane
           notice: paused ? 'Giving back this claim is paused. Check again at ' + restart + '.' :
             'If the release lands at or before ' + end + ', the worker (worker-address) gets the deposit. If it lands later, the buyer (buyer-address) gets it.' },
         expiresAt: 1800007200, releaseBy: 1800003600, correctionEndsAt: 1800002880, resultBytes: 32, resultHash: 'ab'.repeat(32), preview: 'Room result: lavender and thyme.' };
-      if (revised) Object.assign(active, {resultHash: 'cd'.repeat(32), preview: 'Corrected garden report.'});
+      if (revised) Object.assign(active, {resultHash: 'cd'.repeat(32), preview: 'Corrected garden report.', resultBytes: 24});
+      if (written) Object.assign(active, {resultHash: 'ef'.repeat(32), preview: written, resultBytes: written.length});
       if (expired) Object.assign(active, { cleanup: true, cleanupRecipient: job.buyer, canRelease: true,
         releaseBy: null, releaseWindow: null, canSubmit: false });
       switch (method) {
@@ -56,6 +58,9 @@ module.exports = async function checkWorker({ review, js, place, untilText, pane
           if (args.hash !== active.resultHash || revised || args.note !== 'Correct the final line') throw new Error('wrong revision');
           revised = true; pending = []; result = {hash:'cd'.repeat(32)}; break;
         case 'work.choose': manual = args.manual; result = { manual }; break;
+        case 'work.write':
+          if (args.task !== job.task || !held) throw new Error('not held');
+          written = args.text; pending = []; result = {hash:'ef'.repeat(32)}; break;
         case 'work.pending': result = pending; break;
         case 'work.quote':
           result = { id: 'choice', agentId: args.agentId, action: args.action, job: held ? active : job,
@@ -83,6 +88,7 @@ module.exports = async function checkWorker({ review, js, place, untilText, pane
         case 'work.decide':
           if (!pending.length || args.id !== pending[0].id) throw new Error('wrong quote');
           if (!args.approve && pending[0].action === 'release') paused = true;
+          if (!args.approve && pending[0].action === 'submit') written = '';
           if (args.approve) held = pending[0].action === 'claim';
           pending = []; result = { approved: args.approve }; break;
         default: return original(method, args);
@@ -102,8 +108,16 @@ module.exports = async function checkWorker({ review, js, place, untilText, pane
     input.dispatchEvent(new Event('input', { bubbles: true }));`);
   await clickText('Find job');
   await untilText('No eligible jobs');
+  // A refresh stays on the job that was asked for. Back to open jobs leaves it.
   await clickText('Refresh jobs');
-  assert.equal(await js('return document.querySelector(\'input[aria-label="Task address"]\').value;'), '');
+  await untilText('No eligible jobs');
+  const asked = () => js('return document.querySelector(\'input[aria-label="Task address"]\')?.value;');
+  assert.equal(await asked(), 'another-task');
+  await clickText('Back to open jobs');
+  await panelText('Browse open jobs', '[aria-labelledby="market-jobs-title"]');
+  await clickText('Browse open jobs');
+  await untilText('Describe the garden');
+  assert.equal(await asked(), '');
   await clickText('Review claim');
   await review();
   await untilText("Taken from today's amount");
@@ -116,6 +130,25 @@ module.exports = async function checkWorker({ review, js, place, untilText, pane
   assert.ok((await js('return document.querySelector(".market-approvals").innerHTML;')).includes('data-lamports="5000000"'), 'the exact figure stays in data-lamports');
   await capture('market-worker-claim');
   await clickWork('Take job');
+  await clickText('Refresh jobs');
+  // A job room has no internet: the person hands in what they did outside it, and the card shows it before their yes.
+  await clickText('Write the delivery myself');
+  await untilText('Nothing is sent until you approve the submission.');
+  const jobs = '[aria-labelledby="market-jobs-title"]';
+  assert.ok(await js(`const box = document.querySelector('${jobs} textarea').closest('label').parentElement;
+    return [...box.querySelectorAll('button')].find(b => b.innerText.trim() === 'Review submission').disabled;`), 'nothing to hand in yet');
+  await js(`const own = document.querySelector('${jobs} textarea');
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(own,'The pull request: https://example.com/garden/pull/27');
+    own.dispatchEvent(new Event('input',{bubbles:true})); own.scrollIntoView({block:'center'});`);
+  assert.equal(await js(`return [...document.querySelectorAll('${jobs} button')].filter(b => b.innerText.trim() === 'Review submission').length;`), 1, 'one button submits while the person writes');
+  await capture('market-worker-own-delivery');
+  await js(`const box = document.querySelector('${jobs} textarea').closest('label').parentElement;
+    [...box.querySelectorAll('button')].find(b => b.innerText.trim() === 'Review submission').click();`);
+  await review();
+  await untilText('The pull request: https://example.com/garden/pull/27');
+  assert.equal(await js(`return document.querySelector('${jobs} textarea');`), null);
+  await capture('market-worker-own-delivery-card');
+  await clickText('Decline', '.market-approvals');
   await clickText('Refresh jobs');
   await clickText('Review release');
   await review();
@@ -152,7 +185,7 @@ module.exports = async function checkWorker({ review, js, place, untilText, pane
   await clickText('Review submission');
   await review();
   await untilText('Corrected garden report.');
-  await clickWork('Submit room result');
+  await clickWork('Submit result');
   await js('window.__expiredWorkerClaim();');
   await clickText('Refresh jobs');
   await untilText('Review cleanup');

@@ -26,6 +26,7 @@ import { approvalFromMain, APPROVAL_REQUIRED, fundingApprovalText, STILL_SAVING,
 import { listAllJobs } from "../../shared/marketJobs.js";
 import { chatsForLiveCards, noteMarketAnswer } from "./components/market/chatCardRecords.js";
 import { READ_GAP_MS, rereadMs } from "./components/market/readPace.js";
+import { verifyFileBytes } from "./components/market/readDeliveryPart.js";
 import { keepShownSubmits } from "./components/market/workQuoteExpiry.js";
 import { keepUsdc } from "./components/market/lastUsdc.js";
 import { isWindowVisible, onWindowShown, onWindowVisibility } from "./windowVisibility.js";
@@ -96,7 +97,10 @@ export async function marketCall<M extends WalletMethod>(
   const answer = await window.agenc.marketCall(method, params);
   if (!answer.ok) {
     const { code, retryable } = answer.error;
-    const gate = revisionGateText(answer.error);
+    // Delivery verification also returns a retryable NOT_AVAILABLE. Keep its recovery advice.
+    const verifying = code === "NOT_AVAILABLE" && retryable &&
+      /^The (?:entry or its files|current delivery) could not be verified\./.test(answer.error.message);
+    const gate = verifying ? null : revisionGateText(answer.error);
     if (gate !== null) throw new MarketError(code, gate, false, { retryable, detail: answer.error.message });
     // Keep an exact shortfall when a worker's balance changes after the quote.
     const message = method === "jobs.confirmReview" && code === "NOT_ENOUGH_MONEY" && "review" in params && params.review.action === "dispute"
@@ -1095,8 +1099,42 @@ export function useWholeJob(job: JobView, open: boolean): WholeJob {
  * The whole delivery of a job that shows only its start (`result.textTruncated`):
  * the wallet fetches it again and checks it against the job's fingerprint.
  */
-export async function readWholeDelivery(jobId: string): Promise<JobResult> {
-  return (await marketCall("jobs.delivery", { jobId })).result;
+export async function readWholeDelivery(jobId: string, hash?: string | null, replacement = false, entryId?: string): Promise<JobResult> {
+  const { result } = await marketCall("jobs.delivery", { jobId, ...(entryId && { entryId }) });
+  if (hash !== undefined && (!hash || result.hash !== hash || !result.verified || result.textTruncated)) {
+    throw new Error("The delivery changed or is incomplete. Open the job again.");
+  }
+  if (replacement) return verifyReplacement(result, hash);
+  if (hash && result.text !== null && !result.files?.length) {
+    const bytes = new TextEncoder().encode(result.text);
+    await verifyFileBytes(bytes, { bytes: bytes.length, sha256: hash });
+  }
+  return result;
+}
+
+/** A file list is part of the original hash. Bind exactly the caption and file records rendered by this card. */
+export async function shownDelivery(jobId: string,
+  quote: { claim?: string; claimGeneration?: string; submissionCount?: number }, result: JobResult, entryId?: string) {
+  if (!quote.claim) return {}; // Previous wallet.
+  if (!quote.claimGeneration || !quote.submissionCount || !result.verified || !result.hash || result.textTruncated)
+    throw new Error("Open the job and read the complete delivery again.");
+  const parts = [result.text, result.files.map(f => [f.name, f.type, f.bytes, f.sha256])];
+  const bytes = new TextEncoder().encode(JSON.stringify(parts));
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  return { shown: { jobId, ...(entryId && { entryId }), claim: quote.claim, generation: quote.claimGeneration,
+    round: quote.submissionCount, hash: result.hash, displayHash: Array.from(digest, b => b.toString(16).padStart(2, "0")).join("") } };
+}
+
+/** Only a plain replacement has no file manifest in its hash. Check exactly the text we will show. */
+export async function verifyReplacement(result: JobResult, hash: string | null | undefined): Promise<JobResult> {
+  if (hash && result.hash === hash && result.verified && !result.textTruncated && result.text?.trim() && !result.files?.length) {
+    const bytes = new TextEncoder().encode(result.text);
+    try {
+      await verifyFileBytes(bytes, { bytes: bytes.length, sha256: hash });
+      return result;
+    } catch { /* No payment on an unavailable check or a mismatch. */ }
+  }
+  throw new Error('The full text could not be verified. Try "Show all of it" again, ask for changes or turn it down.');
 }
 
 /**

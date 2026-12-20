@@ -44,7 +44,7 @@ describe("a chat's card records keep the order their cards came in (rt17-b 4)", 
     chat({ workAsks: [take], chats: { work_take: "chat-w" } });
     // Its Submit card came and was answered in Market while the chat was away: a record only.
     noteChatCardAway("chat-w", { id: "work_submit", title: "My assistant asked to hand in a paid job: Write one short sentence about the sea", job: "earn_agent_a_Task1", action: "submit" });
-    noteChatCardOutcome("work_submit", "answered", "Room result submitted.");
+    noteChatCardOutcome("work_submit", "answered", "Result submitted.");
     const html = chat({ workAsks: [take], chats: { work_take: "chat-w" } });
     const takeAt = html.indexOf('data-chat-market-card="work_take"');
     const handInAt = html.indexOf('data-chat-market-card="work_submit"');
@@ -58,7 +58,7 @@ describe("a chat's card records keep the order their cards came in (rt17-b 4)", 
     chat({ workAsks: [take], chats: { work_take: "chat-w" } });
     noteChatCardOutcome("work_take", "answered", "Job taken.");
     noteChatCardAway("chat-w", { id: "work_submit", title: "My assistant asked to hand in a paid job", action: "submit" });
-    noteChatCardOutcome("work_submit", "answered", "Room result submitted.");
+    noteChatCardOutcome("work_submit", "answered", "Result submitted.");
     resetChatCardRecordsForTest();
     const html = chat({});
     expect(html.indexOf('data-chat-market-card="work_take"')).toBeLessThan(html.indexOf('data-chat-market-card="work_submit"'));

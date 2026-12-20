@@ -1,5 +1,5 @@
 import { servicePidFile } from "../../vendor/agenc-wallet/service-lock.js";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { linkSync, lstatSync, mkdirSync, readdirSync, renameSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -7,7 +7,11 @@ export const HANDOVER_WORDS = {
   restoreConsent: "Open Market to review the restored work and approve this device.",
   checking: "Checking Market for paid jobs.",
   working: "Waiting for a paid job to finish.",
-  decision: "A paid job needs your decision. Open Market to submit it or give it back.",
+  decision: "A paid job needs your decision. Open Jobs in Market to submit it or give it back.",
+  deciding: "Waiting for the wallet to answer. Check Jobs or USDC credits on Home. If the wait continues after paid work ends, restart your computer.",
+  lost: "The wallet did not answer. Check Jobs or USDC credits on Home before trying again.",
+  switching: "The wallet is switching. Nothing was sent. Reopen the job or credit and try again.",
+  tooOld: "The previous wallet cannot verify this decision. Finish paid work in Jobs and try again after the update.",
   submitting: "Submitting the paid job.",
   releasing: "Giving back the paid job.",
   correcting: "The agent is correcting the paid job.",
@@ -22,7 +26,7 @@ export const HANDOVER_WORDS = {
   stopping: "Waiting for the wallet to stop.",
 } as const;
 
-export type ClaimStatus = "restoreConsent" | "idle" | "older" | "working" | "decision" | "sending" | "refund" | "submitting" | "releasing" | "correcting" | "unknown";
+export type ClaimStatus = "restoreConsent" | "idle" | "older" | "working" | "decision" | "deciding" | "sending" | "refund" | "submitting" | "releasing" | "correcting" | "unknown";
 
 /** The wallet publishes each new claim before checking for this file. It clears a
  * claim only after the terminal journal write. A crashed Desktop's PID stops holding it. */
@@ -51,17 +55,44 @@ function readdirSyncOrMissing(dir: string): string[] {
   }
 }
 
-function jobStatus(dir: string): ClaimStatus {
+const DECISION = /^decision-(\d+-\d+)-[a-f0-9]{64}$/;
+
+// A wallet seeds a fresh jobs directory before publishing its owner. Link that
+// owner before dispatch. A lost socket or Desktop crash must not clear the link.
+// Only the answer or the end of this generation releases the decision.
+export function holdDecision(data: string, generation: string, key: string): () => void {
+  const dir = join(data, "update-handover");
+  const digest = createHash("sha256").update(key).digest("hex");
+  const file = join(dir, "jobs", `decision-${generation}-${digest}`);
+  linkSync(join(dir, "owner"), file);
+  const done = () => {
+    try { rmSync(file, { force: true }); } catch { /* Keep the hold and return the wallet's answer. */ }
+  };
+  try {
+    const live = paidClaims(data);
+    if (live.generation !== generation || live.status === "unknown" || live.retiring || registration(data).retiring)
+      throw new Error("Wallet changed before decision.");
+  } catch (error) { done(); throw error; }
+  return done;
+}
+
+function jobStatus(dir: string, generation?: string): ClaimStatus {
   const jobs = join(dir, "jobs");
   const states: string[] = [];
+  let deciding = false;
   for (const file of readdirSync(jobs)) {
+    const decision = DECISION.exec(file);
+    if (decision) {
+      if (decision[1] === generation) deciding = true;
+      continue;
+    }
     try { states.push(readFileSync(join(jobs, file), "utf8")); }
     catch (error) {
       // A claim finished between the directory read and the file read.
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
   }
-  if (states.length === 0) return "idle";
+  if (states.length === 0) return deciding ? "deciding" : "idle";
   for (const status of ["restoreConsent", "decision", "submitting", "releasing", "correcting", "sending", "refund", "working"] as const) {
     if (states.includes(status)) return status;
   }
@@ -70,7 +101,7 @@ function jobStatus(dir: string): ClaimStatus {
 
 export function onlySavedDecisions(data: string): boolean {
   const jobs = join(data, "update-handover", "jobs");
-  return readdirSync(jobs).every(file => ["decision", "restoreConsent"].includes(readFileSync(join(jobs, file), "ascii")));
+  return readdirSync(jobs).every(file => DECISION.test(file) || ["decision", "restoreConsent"].includes(readFileSync(join(jobs, file), "ascii")));
 }
 
 /** The service releases its lock only after its workers have stopped. */
@@ -136,9 +167,9 @@ export function paidClaims(data: string): { status: ClaimStatus; pid?: number; g
     if (!current()) return { status: "older" };
     const pid = Number(readFileSync(join(dir, "owner"), "ascii"));
     if (!Number.isSafeInteger(pid) || pid <= 0) return { status: "unknown" };
-    let status: ClaimStatus;
-    try { status = jobStatus(dir); } catch { status = "unknown"; }
     const generation = owner.dev + "-" + owner.ino;
+    let status: ClaimStatus;
+    try { status = jobStatus(dir, generation); } catch { status = "unknown"; }
     const retiring = lstatSync(join(dir, "retiring-" + generation), { throwIfNoEntry: false }) !== undefined;
     return current() ? { status, pid, generation, retiring } : { status: "unknown" };
   } catch (error) {

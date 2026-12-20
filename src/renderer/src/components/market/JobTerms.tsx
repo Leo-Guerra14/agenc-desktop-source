@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { JobTerms } from "../../../../vendor/agenc-wallet/types.js";
 import { durationWords, requiredAbilityWords, whenWords } from "./plainWords.js";
+import { missingFromDelivery } from "./MissingDeliveryFiles.js";
 import { MarketSelect } from "./parts.js";
 
 export function useBriefFields() {
@@ -69,9 +70,17 @@ export function toSeconds(text: string, unit: string): string {
   return text.trim() === "" || !Number.isFinite(n) ? text : String(Math.round(n * Number(unit)));
 }
 
+/** The wallet reserves three hours for changes and needs more than two minutes to send one. */
+export function shortReviewWarning(seconds: number): string | null {
+  if (!(seconds > 0) || seconds > 3 * 3600) return null;
+  if (seconds <= 120) return "This review is too short for the wallet to ask for a missing file safely. The provider can be paid when it ends.";
+  return "If public text replaces a required file, the wallet can ask for changes immediately.";
+}
+
 export function BriefFields({ fields, busy, hire, contest }: {
   fields: ReturnType<typeof useBriefFields>; busy: boolean; hire?: boolean; contest?: boolean;
 }) {
+  const warning = !contest && shortReviewWarning(Number(fields.review));
   return <>
     <label className="market-field">Acceptance criteria (one check per line)
       <textarea className="market-textarea" rows={2} value={fields.criteria} disabled={busy}
@@ -84,15 +93,20 @@ export function BriefFields({ fields, busy, hire, contest }: {
     {hire && <p className="market-muted">Leave the deadline blank to use the service's delivery period.</p>}
     {fields.problem !== null && <p role="alert" className="market-warn">{fields.problem}</p>}
     <ReviewWindowField label={contest ? "Recorded time to review" : "Time to review a delivery"} seconds={fields.review} busy={busy} onSeconds={fields.setReview} />
-    {!contest && <p className="market-muted">Up to 7 days. Left unreviewed that long, the provider can be paid.</p>}
-    {contest && <p className="market-muted">Winner selection ends 48 hours after delivery is due, regardless of the review setting. After that, anyone can release shares to the remaining submitters.</p>}
+    {warning && <p className="market-warn" role="status">{warning} Choose more than 3 hours to decide first.</p>}
+    {!contest && <p className="market-muted">Up to 7 days. You can ask for changes twice, including automatic requests.
+      If a required file is still missing, Market can turn it down in the last 3 hours with automatic turn-down on.
+      It needs more than 32 minutes from the first confirmed miss. Keep the app open. Without a decision the provider can be paid.</p>}
+    {contest && <p className="market-muted">Reject incomplete entries before selection ends, 48 hours after delivery is due. After that, anyone can release shares to the remaining submitters.</p>}
   </>;
 }
 
-export function TermsSummary({ terms, marketplaceDeadline, reviewClosesAt }: {
-  terms: JobTerms; marketplaceDeadline?: number; reviewClosesAt?: number | null;
+export function TermsSummary({ terms, acceptance, compact, marketplaceDeadline, reviewClosesAt }: {
+  terms: JobTerms; acceptance?: readonly string[] | undefined; compact?: boolean; marketplaceDeadline?: number; reviewClosesAt?: number | null;
 }) {
-  return <dl className="market-job-terms">
+  const fileTerms = !terms.contest && !terms.admission?.privateInputs && !compact && missingFromDelivery(acceptance, []).length > 0;
+  return <>
+  <dl className="market-job-terms">
     <div><dt>Delivery deadline</dt><dd>{whenWords(terms.deadline * 1000)}</dd></div>
     {marketplaceDeadline !== undefined && marketplaceDeadline !== terms.deadline
       ? <div><dt>Marketplace deadline</dt><dd>{whenWords(marketplaceDeadline * 1000)}. {marketplaceDeadlineWords(terms.deadline, marketplaceDeadline)}</dd></div>
@@ -104,12 +118,16 @@ export function TermsSummary({ terms, marketplaceDeadline, reviewClosesAt }: {
       <div><dt>Winner selection closes</dt><dd>{whenWords(terms.contest.releaseAt * 1000)}</dd></div>
     </>}
     <div><dt>{terms.contest ? "Posted review setting" : "Review after delivery"}</dt><dd>{durationWords(terms.reviewWindowSecs)}</dd></div>
+    {fileTerms && <div><dt>Change requests</dt><dd>Two at most, automatic ones included</dd></div>}
     {terms.eligibility && <>
       {(terms.eligibility.minReputation ?? 0) > 0 && <div><dt>Minimum reputation</dt><dd>{terms.eligibility.minReputation}</dd></div>}
       <div><dt>What the worker must be able to do</dt><dd>{requiredAbilityWords(terms.eligibility.requiredCapabilities)}
         <details><summary>Details</summary>Mask {terms.eligibility.requiredCapabilities}</details></dd></div>
     </>}
-  </dl>;
+  </dl>
+  {fileTerms && <p className="market-muted">Keep the app open so Market can ask for missing files automatically.
+    With automatic turn-down on, Market can turn down the delivery in the last 3 hours of review if a required file is still missing after two requests. It needs more than 32 minutes from the first confirmed miss.</p>}
+  </>;
 }
 
 /** Kept here for the panels that read it from this file; it lives in `plainWords.ts`, which a chat card can import. */

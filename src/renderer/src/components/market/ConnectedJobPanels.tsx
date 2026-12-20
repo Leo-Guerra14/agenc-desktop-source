@@ -106,7 +106,7 @@ export function TransferDecision({
     if (!renewAll) refresh();
   });
   return (
-    <div>
+    <div className="market-transfer">
       {quote ? (
         <TransferQuote
           quote={quote}

@@ -51,8 +51,9 @@ function lineOf(label: string, money: Money): FigureLine | null {
 /** When the deposit comes back, as the card says it. */
 function depositWords(quote: WorkerQuote): string {
   const { job } = quote;
-  // The card says no note on a contest entry.
-  if (quote.action === "claim") return job.contest ? "" : "The deposit comes back on delivery, or if the job is given back within its first hour.";
+  if (quote.action === "claim") return job.contest
+    ? "Without a delivery, the deposit is lost to the treasury. An entry cannot be released early."
+    : "The deposit comes back on delivery, or if the job is given back within its first hour.";
   if (quote.action === "release" && job.releaseWindow?.notice) return namedParties(job.releaseWindow.notice, job);
   return "";
 }
@@ -79,7 +80,7 @@ export function workFigures(quote: WorkerQuote): CardFigures | null {
   const lines = [
     positive(job.reward) ? lineOf("Reward", job.reward) : null,
     take && positive(job.payout) ? lineOf(job.contest ? "Prize after fees if selected" : "Your agent gets after fees", job.payout) : null,
-    take && positive(job.deposit) ? lineOf("Deposit, back on delivery", job.deposit) : null,
+    take && positive(job.deposit) ? lineOf(job.contest ? "Entry deposit, returned at settlement" : "Deposit, back on delivery", job.deposit) : null,
     take && positive(job.rent) ? lineOf("Claim rent", job.rent) : null,
     take && positive(job.recordRent) ? lineOf("First worker record cost", job.recordRent) : null,
     positive(quote.charge) ? lineOf("From your agent's own money", quote.charge) : null,

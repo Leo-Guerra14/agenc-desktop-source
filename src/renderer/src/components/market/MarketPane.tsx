@@ -1,5 +1,6 @@
 import type { PublicSelection } from "./PublicMarketEntry.js";
-import { followMarketJob, whenMarketShown } from "../../market.js";
+import { followMarketJob, selectMarketJob, whenMarketShown } from "../../market.js";
+import { jobTitle } from "../../../../shared/jobTitle.js";
 import { HireWaitingLink, WaitingForYou } from "./WaitingForYou.js";
 import type { JobLink } from "../../../../vendor/agenc-wallet/business.js";
 /**
@@ -275,6 +276,14 @@ export function MarketPane({ projects = [] }: { readonly projects?: readonly Mar
         </p>
       )}
 
+      {!practice && host.status === "ready" && host.message && <div className="market-banner" role="status">
+        <span>Wallet update. {marketMessage(host.message)}</span>
+        {data && !data.jobsStale && data.working.filter(job => !data.staleJobIds?.has(job.id) &&
+          (job.status === "working" || job.status === "changes_requested" || job.sending ||
+            data.workAsks?.some(q => q.action !== "claim" && q.agentId === job.agentId && q.job.task === job.task)))
+          .map(job => <button key={job.id} type="button" className="market-link" onClick={() => selectMarketJob({ role: "working", jobId: job.id })}>
+            Open {jobTitle(job.title)}</button>)}
+      </div>}
       {notice !== null && (
         <div className="market-banner" role="status">
           <span>{notice.text}</span>

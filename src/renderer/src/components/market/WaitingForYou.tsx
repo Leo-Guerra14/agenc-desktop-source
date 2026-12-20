@@ -18,7 +18,7 @@ import { formatUsd, formatWait } from "../../../../vendor/agenc-wallet/format.js
 import type { ApprovalView, JobView, WorkerQuote } from "../../../../vendor/agenc-wallet/types.js";
 import { setupCardId, type MarketOfferAsk, type WorkerSetupCard } from "../../../../shared/market.js";
 import { marketDollars, marketMessage, setEarning, useNow, type EarnsNotBackRow, type MarketData } from "../../market.js";
-import { deliveryReadWarning } from "../../../../shared/deliveryUnread.js";
+import { deliveryReadWarning, missingFileWords } from "../../../../shared/deliveryUnread.js";
 import { askedBySelf, forgetAsked, lookedAtAsked } from "./askedBySelf.js";
 import { BusinessRestore } from "./BusinessRestore.js";
 import { InboxDetails, inboxLine } from "./JobInbox.js";
@@ -113,7 +113,9 @@ function workRow(quote: WorkerQuote, name: string, refresh: () => void, onNotice
     title: `${quote.job.cleanup ? "Close an expired claim" : WORK_TITLES[quote.action]}: ${jobTitle(quote.job.title)}`,
     meta: [`${name} asks`, reward === null ? null : `${reward} pay`],
     // A card that comes back after a try that did not go through says so first (0.1.23).
-    note: lastTryWords(quote.lastTry) ?? (quote.action === "submit" ? "The room's result is ready." : null),
+    note: lastTryWords(quote.lastTry) ?? (quote.action !== "submit" ? null
+      : quote.job.proposal ? "Agent proposal. Review it before replacing your work."
+      : quote.job.ownDeliveryText !== undefined ? "Your delivery is ready for review." : "The room's result is ready."),
     action: { label: "Review", details: <WorkApproval quote={quote} name={name} refresh={refresh} onNotice={onNotice} /> },
   };
 }
@@ -261,12 +263,14 @@ export function waitingRows({ data, names, now, onDecide, onDecideOffer, onLook,
     // rt12-a 3: two jobs of one service read the same; the request (or the time) tells them apart.
     const twin = delivered.some((other) => other !== job && readyTitle(other) === readyTitle(job));
     const wait = !job.terms?.contest && job.autoApproveAt !== null ? `Paid by itself ${formatWait(job.autoApproveAt, now)} if nobody looks` : null;
-    rows.push({
+    const urgent = "finalMissingFile" in job && job.finalMissingFile && job.autoApproveAt !== null;
+    const choice = urgent ? `${missingFileWords(job)} Review before you pay or turn it down. Review ends ${formatWait(job.autoApproveAt!, now)}.` : null;
+    rows[urgent ? "unshift" : "push"]({
       key: `delivery:${job.id}`,
       title: readyTitle(job),
       // rt14-c: the wallet names the main balance "", so a post paid from it is not "for your agent".
       meta: [twin ? apartWords(job, delivered) : null, job.agentId === "" ? "From your main balance" : `For ${names.get(job.agentId) ?? "your agent"}`, job.canApprove && price !== null ? `${price} to pay` : null],
-      note: deliveryReadWarning(job) ?? (job.canApprove ? wait : jobStatusText(job)),
+      note: choice ?? deliveryReadWarning(job) ?? (job.canApprove ? wait : jobStatusText(job)),
       action: { label: "Look at it", run: () => onLook(job) },
     });
   }

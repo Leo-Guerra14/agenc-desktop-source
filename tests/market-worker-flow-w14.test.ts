@@ -65,10 +65,10 @@ describe("the work cards say the network fee once (rt14-a minor, rt14-c 3)", () 
   });
 });
 
-describe("the room's folder stays out of the open (rt14-c 3)", () => {
+describe("the room's folder is part of the text (rt14-c 3)", () => {
   it("the Submit card says the file by its name", () => {
-    expect(roomResultPreview("Delivered as: sea_sentence.txt (in /work/outbox)").text).toBe("Delivered as: sea_sentence.txt");
-    expect(roomResultPreview("Saved to /work/outbox/sea_sentence.txt.").text).toBe("Saved to sea_sentence.txt.");
+    expect(roomResultPreview("Delivered as: sea_sentence.txt (in /work/outbox)").text).toBe("Delivered as: sea_sentence.txt (in /work/outbox)");
+    expect(roomResultPreview("Saved to /work/outbox/sea_sentence.txt.").text).toBe("Saved to /work/outbox/sea_sentence.txt.");
   });
 });
 

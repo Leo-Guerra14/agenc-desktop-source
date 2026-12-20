@@ -73,7 +73,8 @@ module.exports = async function checkBusiness({review,js,place,until,untilText,p
   const selected = await js("return window.agenc.marketCall('jobs.list',{role:'working'}).then(v=>v.result.jobs.find(j=>j.turnDown&&j.turnDown.disputed).title)");
   assert.ok(await js("return [...document.querySelectorAll('.market-job.open')].some(e=>e.innerText.includes(" + JSON.stringify(selected) + "))"));
   const recovery = '[aria-label="Restored business"]';
-  await untilText('Review restored work');
+  // The state of a restored backup comes with Market's next full read.
+  await panelText('Review restored work', '.market-needs');
   await review();
   await untilText('Signed operations to reconcile');
   assert.ok(await js("return document.querySelector('" + recovery + " button:last-of-type') !== null"));

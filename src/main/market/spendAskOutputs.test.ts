@@ -99,7 +99,7 @@ it("refuses a reused call id that differs only in the agreed outputs, and sends 
   // Control: the same call again is the same job, read under the same key.
   expect((await run("market_hire", hire, "call_0")).job?.job_id).toBe("job_1");
   const sentBefore = w.sent.length;
-  for (const outputs of [{ required_files: ["report.csv"] }, { text_only_allowed: false }, { required_files: ["report.csv"], text_only_allowed: true }]) {
+  for (const outputs of [{ required_files: ["report.csv"] }, { text_only_allowed: true }, { required_files: ["report.csv"], text_only_allowed: true }]) {
     const answer = await run("market_hire", { ...hire, ...outputs }, "call_0");
     expect(answer).toMatchObject({ ok: false, message: expect.stringContaining("already used this call's id") });
   }

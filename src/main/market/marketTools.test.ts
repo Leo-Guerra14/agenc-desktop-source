@@ -795,6 +795,25 @@ describe("market tools on the session tool server", () => {
     expect(textOf(balance).message).toMatch(/Open Market in the sidebar/);
     expect((balance._meta as Record<string, { disposition: string }>)["agenc.desktopControl.effect"]?.disposition).toBe("confirmed_no_effect");
   });
+
+  it("reports a result awaiting submission and an entered contest in both list and single status", async () => {
+    const ready = { ...job("ready", "working", 20, "working"), resultReady: true };
+    const entry = { ...job("entered", "delivered", 40, "working"), terms: { contest: { maxEntries: 2 } } };
+    const rows = [ready, entry, { ...ready, id: "sending", sending: "submit", statusText: "Submitting." },
+      { ...ready, id: "expired", marketplaceDeadline: 1 }];
+    const client = await session(walletWith(async (method, params) => {
+      if (method === "jobs.list") return { jobs: rows };
+      if (method === "jobs.get") return { job: rows.find(row => row.id === (params as { jobId: string }).jobId) };
+      throw new Error(method);
+    }));
+    const status = async (job_id?: string) => textOf(await client.callTool({ name: "market_status", arguments: { job_id } }));
+    const list = (await status()).jobs as { status_text: string }[];
+    expect(list[0].status_text).toMatch(/ready.*submit.*Market/i);
+    expect(list[1].status_text).toMatch(/entry.*settlement/i);
+    expect(list[2].status_text).toBe("Submitting.");
+    expect(list[3].status_text).not.toContain("ready");
+    for (const [i, row] of [ready, entry].entries()) expect((await status(row.id)).message).toBe(list[i].status_text);
+  });
 });
 
 function job(id: string, status: JobStatus, cents: number | null, role: JobView["role"] = "buying"): JobView {
@@ -1163,7 +1182,7 @@ describe("choosing work from chat", () => {
     expect(claim.message).toContain("2.50 USDC");
     expect(claim.message).toContain("Tell the person they can review the card under Waiting for you in Market.");
     expect(chatCards.sessionOf("work_claude")).toBe("oa-claude");
-    expect(chatCards.sessionOfJob(job.task)).toBe("oa-claude");
+    expect(chatCards.sessionOfJob(job.task, "agent_1", "work_claude")).toBe("oa-claude");
   });
 
   it("uses the bound worker and asks Market to approve every action", async () => {
@@ -1334,6 +1353,76 @@ describe("market_work answers: ask before taking, and the room does the job", ()
     deadline: 1800000000, reviewSeconds: 3600, releaseBy: null, futureRent: usd(2), feeReserve: usd(1) };
   const quoted = (params: unknown) => ({ id: `work_rt16_${(params as { action: string }).action}`, job, action: (params as { action: string }).action, flows: [], balances: [], charge: usd(1), dailyRemaining: usd(10), expiresAt: Date.now() + 300_000 });
 
+  it("keeps a different held job out of an address lookup until it is opened separately", async () => {
+    const task = "B".repeat(43);
+    const held = { ...job, canSubmit: true, canRelease: true, preview: "Private draft", expiresAt: 1800000000 };
+    const message = "Finish or release the worker's current job before choosing another.";
+    const client = await session(walletWith(async (method, args) => {
+      expect(method).toBe("work.list");
+      const requested = (args as { task: string }).task;
+      return { jobs: [], next: null, held, eligibility: { task: requested, code: "held", message, retryable: true } };
+    }));
+    const list = async (task: string) => textOf(await client.callTool({ name: "market_work", arguments: { action: "list", task } }));
+    const answer = await list(task);
+    expect(answer).toMatchObject({ eligibility: { task, message }, held: null, message: expect.stringContaining(message),
+      open_held_job: { title: held.title, work_args: { action: "list", task: held.task } } });
+    expect(JSON.stringify(answer)).not.toMatch(/Private draft|can_submit|can_release|held_job":"/);
+    expect((await list(held.task)).held).toMatchObject({ task: held.task, can_submit: true, can_release: true,
+      room_result_preview: null, claim_expires_at: new Date(held.expiresAt * 1000).toISOString() });
+  });
+
+  it.each([false, true])("gives the room failure and Check again before empty-list advice (address %s)", async exact => {
+    const roomFailure = "The selected room cannot take this job.";
+    const task = exact ? job.task : undefined;
+    const client = await session({ ...walletWith(async () => ({ jobs: [], next: null, held: null, roomFailure,
+      ...(task && { eligibility: { task, code: "room", message: roomFailure, retryable: true } }) })),
+      takeRefusal: () => exact ? "Sign in again." : null });
+    const answer = textOf(await client.callTool({ name: "market_work", arguments: { action: "list", task } }));
+    expect(answer.message).toContain(exact ? "Sign in again." : roomFailure);
+    expect(answer.message).toContain("Check again");
+    expect(answer.message).not.toMatch(/No open job|set up to take work/);
+    if (exact) expect(answer.eligibility).toMatchObject({ task, message: "Sign in again." });
+  });
+
+  it("does not suggest releasing a held contest entry early", async () => {
+    const task = "B".repeat(43);
+    const held = { ...job, contest: true, canRelease: false };
+    const client = await session(walletWith(async () => ({ jobs: [], held, next: null,
+      eligibility: { task, code: "held", message: "Finish or release the worker's current job before choosing another." } })));
+    const answer = textOf(await client.callTool({ name: "market_work", arguments: { action: "list", task } }));
+    expect(answer.message).toMatch(/cannot be released early/);
+    expect(JSON.stringify(answer)).not.toContain("Finish or release");
+  });
+
+  it.each([true, false])("describes cleanup of an expired claim instead of promising a Submit card (contest %s)", async contest => {
+    const held = { ...job, cleanup: true, canRelease: true, canSubmit: false, contest, direct: !contest };
+    const client = await session(walletWith(async () => ({ jobs: [], held, next: null })));
+    const answer = textOf(await client.callTool({ name: "market_work", arguments: { action: "list" } }));
+    expect(answer.held_job).toMatch(/expired.*cleanup/i);
+    expect(answer.held_job).not.toContain("Submit");
+    expect(answer.held).not.toHaveProperty("settlement");
+  });
+
+  it("points to the owner when a claim needs a decision or cleanup is unavailable", async () => {
+    const held = { ...job, ownerDecision: true, canSubmit: false, canRelease: false, cleanup: false };
+    const client = await session(walletWith(async () => ({ jobs: [], held, next: null })));
+    const note = async () => textOf(await client.callTool({ name: "market_work", arguments: { action: "list" } })).held_job;
+    expect(await note()).toMatch(/decision.*Market/);
+    held.cleanup = true;
+    expect(await note()).toMatch(/expired.*cleanup is unavailable/i);
+  });
+
+  it("names the approved cleanup card without saying a job was given back", async () => {
+    const { noteWorkAnswer } = await import("./workAnswers.js");
+    const cleanup = { ...quoted({ action: "release" }), id: "cleanup_job", job: { ...job, cleanup: true } };
+    const client = await session(walletWith(async method => method === "work.quote" ? cleanup : { jobs: [], held: null, next: null }));
+    await client.callTool({ name: "market_work", arguments: { action: "release", task: job.task } });
+    noteWorkAnswer({ id: cleanup.id, approve: true }, { ok: true });
+    const cards = textOf(await client.callTool({ name: "market_work", arguments: { action: "list" } })).your_cards;
+    expect(cards).toContainEqual(expect.objectContaining({ card: "Close expired claim: Sea line", outcome: "approved",
+      message: expect.not.stringContaining("given back") }));
+  });
+
   it("a list with jobs says to ask the person before any Take card; a held job is left to the room", async () => {
     const page = { jobs: [job], held: null as unknown, next: null };
     const client = await session(walletWith(async (method, params) => method === "work.list" ? page : method === "jobs.list" ? { jobs: [] } : quoted(params)));
@@ -1346,6 +1435,66 @@ describe("market_work answers: ask before taking, and the room does the job", ()
     expect(held.held_job).toMatch(/The job room does the work.*Never write files, run commands or send your own result/);
   });
 
+  it("hands in what the agent wrote here only as the text of a submit, kept in the wallet before its card", async () => {
+    const asked: [string, unknown][] = [];
+    const wallet = { ...walletWith(async (method, params) => { asked.push([method, params]); return method === "jobs.list" ? { jobs: [] } : method === "work.write" ? { hash: "a".repeat(64) } : { ...quoted(params), job: { ...job, resultHash: "a".repeat(64) } }; }) };
+    const ask = async (host: MarketToolHost, args: Record<string, unknown>) =>
+      textOf(await (await session(host)).callTool({ name: "market_work", arguments: { task: SERVICE.listing, ...args } }));
+    const delivery = "The pull request: https://example.com/pull/27";
+    // An older wallet cannot keep it, and a delivery belongs to a submit: nothing reaches the wallet.
+    expect((await ask(wallet, { action: "submit", text: delivery })).message).toMatch(/updated wallet/);
+    const able = { ...wallet, supportsOwnDelivery: () => true };
+    expect((await ask(able, { action: "claim", text: delivery })).message).toMatch(/submit only/);
+    expect(asked).toEqual([]);
+    expect(await ask(able, { action: "submit", text: delivery })).toMatchObject({ ok: true, outcome: "waiting" });
+    expect(asked.filter(([method]) => method.startsWith("work."))).toEqual([
+      ["work.write", { agentId: "agent_1", task: SERVICE.listing, text: delivery }],
+      ["work.quote", { agentId: "agent_1", task: SERVICE.listing, action: "submit", expectedResultHash: "a".repeat(64) }],
+    ]);
+    // Without a text the card is for the room's result, as before.
+    asked.length = 0;
+    await ask(able, { action: "submit" });
+    expect(asked.map(([method]) => method)).not.toContain("work.write");
+  });
+
+  it.each(["NOT_ALLOWED", "NETWORK"] as const)("reports a saved delivery even when the quote fails with %s", async code => {
+    const client = await session({ ...walletWith(async method => {
+      if (method === "work.write") return { hash: "a".repeat(64) };
+      throw new WalletClientError(code, "Quote refused.");
+    }), supportsOwnDelivery: () => true });
+    const answer = await client.callTool({ name: "market_work", arguments: { action: "submit", task: SERVICE.listing, text: "Revised" },
+      _meta: { "agenccode/toolUseId": "edit" } });
+    expect(textOf(answer)).toMatchObject({ ok: false, message: expect.stringMatching(code === "NETWORK"
+      ? /Saved.*whether.*card.*Jobs/ : /Saved.*No submission card.*Jobs/) });
+    expect(answer._meta?.["agenc.desktopControl.effect"]).toBeUndefined();
+  });
+
+  it("applies the same byte limit as the editor before writing and keeps all spaces", async () => {
+    const saved: string[] = [];
+    const client = await session({ ...walletWith(async (method, params) => {
+      if (method === "work.write") {
+        saved.push((params as { text: string }).text);
+        return { hash: "a".repeat(64) };
+      }
+      if (method === "jobs.list") return { jobs: [] };
+      return { ...quoted(params), job: { ...job, resultHash: "a".repeat(64) } };
+    }), supportsOwnDelivery: () => true });
+    const ask = (text: string) => client.callTool({ name: "market_work", arguments: { action: "submit", task: SERVICE.listing, text } });
+    const exact = " " + "é".repeat(49_999) + " ";
+    expect(textOf(await ask(exact))).toMatchObject({ ok: true });
+    expect(textOf(await ask(exact + " "))).toMatchObject({ ok: false, message: expect.stringMatching(/100,000 bytes/) });
+    expect(await ask("a".repeat(100_001))).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("100,000 bytes") }] });
+    expect(textOf(await ask("   "))).toMatchObject({ ok: false });
+    expect(saved).toEqual([exact]);
+  });
+
+  it("tells the agent the one exception: the person asked for the job to be done here", async () => {
+    const client = await session(walletWith(async () => ({ jobs: [], held: job, next: null })));
+    const held = textOf(await client.callTool({ name: "market_work", arguments: { action: "list" } }));
+    expect(held.held_job).toMatch(/exception is a user who asks you to do that job here/);
+    expect(held.held_job).toMatch(/action submit and the whole delivery in text/);
+  });
+
   it("the Take card's answer says a yes leaves the job to the room; the other cards do not", async () => {
     const client = await session(walletWith(async (method, params) => method === "jobs.list" ? { jobs: [] } : quoted(params)));
     const take = textOf(await client.callTool({ name: "market_work", arguments: { action: "claim", task: SERVICE.listing } }));
@@ -1356,4 +1505,21 @@ describe("market_work answers: ask before taking, and the room does the job", ()
     expect(submit.message).toContain("Tell the person they can review the card under Waiting for you in Market.");
     expect(submit.message).not.toContain("in this chat");
   });
+});
+
+it("refuses unnamed file orders before connecting and explains short reviews in both tools", async () => {
+  const agentConnection = vi.fn(async () => { throw new Error("No wallet calls expected"); });
+  const client = await session({ agentConnection });
+  const { tools } = await client.listTools();
+  for (const name of ["market_hire", "market_post"]) {
+    const order = name === "market_hire" ? { service: SERVICE.listing } : { reward_usd: 1 };
+    for (const files of [{}, { required_files: [] }]) {
+      const result = await client.callTool({ name, arguments: { request: "A file", ...order, ...files, text_only_allowed: false } });
+      expect(agentConnection).not.toHaveBeenCalled();
+      expect(textOf(result)).toMatchObject({ ok: false, message: expect.stringMatching(/required_files.*leave.*text_only_allowed out/i) });
+    }
+    const fields = tools.find(t => t.name === name)!.inputSchema.properties as Record<string, { description: string }>;
+    expect(fields.review_window_secs!.description).toMatch(/3 hours.*immediately/);
+    expect(fields.required_files!.description).toMatch(/owner.*pay.*text/i);
+  }
 });

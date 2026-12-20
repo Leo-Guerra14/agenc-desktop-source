@@ -30,9 +30,12 @@ const MOST = 200;
  * rt16-a bug 2: after the person's yes on a Take card, the same DeepSeek turn
  * asked to write sea.txt in the chat's folder with its own sentence, while the
  * job room made the real result. A taken job is the room's to do.
+ *
+ * Its one exception (0.1.37): a room has no internet, so a job that needs a pull
+ * request can only be done outside it, and only when the person asks for that.
  */
 export const ROOM_DOES_THE_JOB =
-  "The job room does the work. Tell the person its Submit card will appear under Waiting for you in Market when the result is ready. Do not do the job yourself. Never write files, run commands or send your own result for it.";
+  "The job room does the work. Tell the person its Submit card will appear under Waiting for you in Market when the result is ready. Do not do the job yourself. Never write files, run commands or send your own result for it. The one exception is a user who asks you to do that job here: a job room has no internet, so it cannot open a pull request or a web page. Then do the work and call market_work with action submit and the whole delivery in text.";
 
 /**
  * rt16-a bug 3: asked only to find paid work, the agent raised a Take card on
@@ -43,7 +46,7 @@ export const TAKE_ONLY_WHEN_ASKED =
 
 const DONE_WORDS: Record<string, string> = {
   claim: `The person approved it: the job is taken. ${ROOM_DOES_THE_JOB} List again to see the held job.`,
-  submit: "The person approved it: the room result was submitted.",
+  submit: "The person approved it: the result was submitted.",
   release: "The person approved it: the job was given back.",
   setup: "The person approved it: the agent is set up to take work.",
 };

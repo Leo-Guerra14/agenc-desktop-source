@@ -603,6 +603,13 @@ describe("the marketplace not on the revision this build signs for", () => {
     await expect(marketCall("jobs.approve", { jobId: "job_1" })).rejects.toMatchObject({ message: MARKET_UNREACHABLE, detail: UNREAD });
   });
 
+  it("keeps a retryable file store failure visible when confirming a share", async () => {
+    const message = "The entry or its files could not be verified. Retry when the store responds.";
+    answer({ code: "NOT_AVAILABLE", message, retryable: true });
+    await expect(marketCall("jobs.decideContest", { jobId: "job", quoteId: "quote", approve: true }))
+      .rejects.toMatchObject({ message, retryable: true });
+  });
+
   it("leaves every other refusal as it was", async () => {
     // This build's own: Market is not running. It does not say whether waiting helps.
     answer({ code: "NOT_AVAILABLE", message: "Market is not running." });

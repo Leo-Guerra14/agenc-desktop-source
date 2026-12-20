@@ -2,11 +2,12 @@ import { createServer } from "node:net";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { callPairedRoom, newRoomPair, servePairedRoom } from "./pairedRoom.js";
 import { peerCommand, peerProfile, savePeerProfile } from "./peerExecutor.js";
 import { PortableOffers } from "./portableOffer.js";
+import { splitDelivery } from "../../vendor/agenc-wallet/delivery-files.js";
 import { monotonicMs } from "./jobRoom/claimClock.js";
 
 async function port() {
@@ -92,6 +93,33 @@ describe("paired rooms", () => {
       await rm(directory, { recursive: true, force: true });
     }
   });
+  it("writes a paired room file list with exactly its own line ending", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "peer-output-"));
+    const pair = newRoomPair("127.0.0.1", await port(), "a".repeat(64));
+    const file = Buffer.from("Row");
+    const sha256 = createHash("sha256").update(file).digest("hex");
+    const stop = await servePairedRoom(pair, join(directory, "receipts"), {
+      ready: async () => {},
+      run: async () => ({ answer: "Table", files: [{ name: "table.csv", sha256, body: file.toString("base64") }], costCents: 0 }),
+    });
+    try {
+      await savePeerProfile(directory, pair);
+      const dir = join(directory, "outbox");
+      await mkdir(dir);
+      let result = "";
+      const write = vi.spyOn(process.stdout, "write").mockImplementation((chunk, done: unknown) => {
+        result += String(chunk);
+        if (typeof done === "function") done();
+        return true;
+      });
+      try {
+        await peerCommand("peer-job", [peerProfile(directory), "1".repeat(32), pair.pin, "boot:" + (monotonicMs() + 300_000),
+          "3", dir, "agenc://file/", "external", "Write a table"]);
+      } finally { write.mockRestore(); }
+      expect(splitDelivery(result).files).toEqual([{ name: "table.csv", type: "text/csv", sha256, bytes: file.length }]);
+    } finally { await stop(); await rm(directory, { recursive: true, force: true }); }
+  });
+
   it("binds a verified service, refuses another peer and recovers the same authenticated delivery after restart", async () => {
     const directory = await mkdtemp(join(tmpdir(), "room-peer-"));
     const pair = newRoomPair("127.0.0.1", await port(), "a".repeat(64));

@@ -580,6 +580,7 @@ export class BrowserMcpServer {
       publicToolUsed: () => binding.marketOnly.market.publicToolUsed?.(),
       ...(market?.displaySolUsd !== undefined ? { displaySolUsd: signal => market.displaySolUsd!(signal) } : {}),
       supportsChosenWork: () => market?.supportsChosenWork?.() === true,
+      supportsOwnDelivery: () => market?.supportsOwnDelivery?.() === true,
       ...(market?.takeRefusal !== undefined ? { takeRefusal: (agentId: string, said: string, asked: number, code?: string) => market.takeRefusal!(agentId, said, asked, code) } : {}),
       ...(market?.oneJobPerKey !== undefined ? { oneJobPerKey: () => market.oneJobPerKey!() } : {}),
     }, null, { access: binding.marketOnly.market.access, bindingValid: valid, sessionId: binding.id, ...(binding.chatSession !== undefined ? { chatSession: binding.chatSession } : {}), standingConnection: binding.marketOnly.market.standingConnection, installation: binding.marketOnly.market.installation });

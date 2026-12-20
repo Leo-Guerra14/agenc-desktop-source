@@ -88,7 +88,7 @@ describe("a taken job is the room's to do (rt16-a bug 2)", () => {
     expect(answer?.outcome).toBe("approved");
     for (const rule of ROOM_RULE) expect(answer?.message).toMatch(rule);
     // Not said for the other cards: a submit or give back is not a job to leave to the room.
-    book.asked("work_2", "agent_a", "submit", "Submit room result: Sea", 5000);
+    book.asked("work_2", "agent_a", "submit", "Submit result: Sea", 5000);
     book.answered("work_2", true);
     expect(book.report("agent_a")[0]?.message).not.toMatch(/The job room does the work/);
   });

@@ -22,6 +22,8 @@ export interface JobAction extends JobLink {
   id: string;
   agentId: string;
   event: "review" | "dispute" | "refund" | "unreadable";
+  finalMissingFile?: true;
+  missingFiles?: string[];
   title: string;
   dueAt: number | null; // Unix ms
   stage: "new" | "soon" | "due";
@@ -99,6 +101,14 @@ export interface BusinessMethods {
   };
   "work.correct": {
     params: { agentId: string; task: string; hash: string; note: string };
+    result: { hash: string };
+  };
+  /**
+   * The owner's own delivery for a job this agent took, in place of its room's result (0.1.37). It sends nothing:
+   * `work.quote` submit shows it with its costs and waits for the owner's yes. An agent may write for itself only.
+   */
+  "work.write": {
+    params: { agentId: string; task: string; text: string; claimId?: string };
     result: { hash: string };
   };
   "work.quoteManual": {

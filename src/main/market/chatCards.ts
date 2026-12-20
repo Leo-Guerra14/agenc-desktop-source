@@ -16,15 +16,15 @@ export const MOST_CHAT_CARDS = 500;
 
 export class ChatCards {
   readonly #cards = new Map<string, string>();
-  /** The chat that asked to take each job, by task (rt15-a 4): a claim approved before the room watch looked. */
-  readonly #jobs = new Map<string, string>();
+  /** Only the agent and task on the signed Take card can inherit its chat. */
+  readonly #jobs = new Map<string, { task: string; agentId: string; session: string }>();
   constructor(public onNoted?: (cardId: string) => void) {}
 
   /** Note that `cardId` was asked for by the chat `sessionId`. */
   note(cardId: unknown, sessionId: string | undefined): void {
     if (typeof cardId !== "string" || cardId.length === 0 || cardId.length > 200) return;
     if (typeof sessionId !== "string" || sessionId.length === 0) return;
-    if (this.#cards.get(cardId) === sessionId) return;
+    if (this.#cards.get(cardId) === sessionId || (cardId.startsWith("work_") && this.#cards.has(cardId))) return;
     this.#cards.delete(cardId);
     this.#cards.set(cardId, sessionId);
     while (this.#cards.size > MOST_CHAT_CARDS) this.#cards.delete(this.#cards.keys().next().value!);
@@ -35,18 +35,15 @@ export class ChatCards {
     return this.#cards.get(cardId);
   }
 
-  /** Note that the chat `sessionId` asked to take the job `task`. */
-  noteJob(task: unknown, sessionId: string | undefined): void {
-    if (typeof task !== "string" || task.length === 0 || task.length > 200) return;
-    if (typeof sessionId !== "string" || sessionId.length === 0) return;
-    this.#jobs.delete(task);
-    this.#jobs.set(task, sessionId);
+  noteJob(task: string, agentId: string, claimId: string, session: string): void {
+    if (this.sessionOf(claimId) !== session || this.#jobs.has(claimId)) return;
+    this.#jobs.set(claimId, { task, agentId, session });
     while (this.#jobs.size > MOST_CHAT_CARDS) this.#jobs.delete(this.#jobs.keys().next().value!);
   }
 
-  /** The chat that asked to take the job `task`, if one did. */
-  sessionOfJob(task: string): string | undefined {
-    return this.#jobs.get(task);
+  sessionOfJob(task: string, agentId: string, claimId: string): string | undefined {
+    const job = this.#jobs.get(claimId);
+    return job?.task === task && job.agentId === agentId ? job.session : undefined;
   }
 
   snapshot(): Record<string, string> {
@@ -111,11 +108,21 @@ export function notingChatCards(client: WalletClient, sessionId: string | undefi
     agentId: client.agentId,
     close: () => client.close(),
     call: (async (method: string, params: unknown, options?: { signal?: AbortSignal }) => {
-      for (const id of cardIdsIn(method, params, undefined)) cards.note(id, sessionId);
+      for (const id of cardIdsIn(method, params, undefined)) if (!id.startsWith("work_")) cards.note(id, sessionId);
       const result = await (client.call as (m: string, p: unknown, o?: { signal?: AbortSignal }) => Promise<unknown>)(method, params, options);
-      for (const id of cardIdsIn(method, undefined, result)) cards.note(id, sessionId);
-      const claim = claimTaskIn(method, result);
-      if (claim !== null) cards.noteJob(claim, sessionId);
+      if (method === "work.quote") {
+        const q = result as { id: string; agentId?: string; action: string; reused?: boolean;
+          job?: { task?: string; jobsOnly?: boolean; proposal?: boolean; ownDeliveryText?: string } };
+        const asked = params as { agentId?: string; action?: string; task?: string };
+        if (q.reused || !client.agentId || (q.agentId && q.agentId !== client.agentId) || asked.agentId !== client.agentId ||
+            q.action !== asked.action || q.job?.task !== asked.task ||
+            (q.action === "submit" && (q.job?.jobsOnly || (q.job?.ownDeliveryText !== undefined && !q.job.proposal)))) return result;
+        cards.note(q.id, sessionId);
+        const claim = claimTaskIn(method, result);
+        if (claim !== null) cards.noteJob(claim, client.agentId, q.id, sessionId);
+      } else {
+        for (const id of cardIdsIn(method, undefined, result)) if (!id.startsWith("work_")) cards.note(id, sessionId);
+      }
       return result;
     }) as WalletClient["call"],
   };

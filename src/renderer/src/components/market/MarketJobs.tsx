@@ -9,7 +9,7 @@ import { jobStartedAt } from "./jobWords.js";
 import { BuyerEvidence, CollectedDelivery, ExchangeThread, hasPrivateDelivery } from "./JobExchangePanels.js";
 import { SellerStars, sellerRowStars } from "./SellerStars.js";
 import { BundledRating, PaidJobControls, ratingCall, shownRating, SupplierTimeline } from "./ConnectedJobPanels.js";
-import { TermsSummary, whenWords } from "./JobTerms.js";
+import { shortReviewWarning, TermsSummary, whenWords } from "./JobTerms.js";
 import { InquiryTermsRows } from "./InquiryTerms.js";
 import { MarketWorkerJobs } from "./MarketWorkerJobs.js";
 /**
@@ -25,15 +25,15 @@ import { ChatDialog } from "../ModalOverlay.js";
 import { timelineEnabled } from "../../timeline.js";
 import { ContestEntries } from "./ContestEntries.js";
 import { walletNamesOf, type WalletNames } from "./contestWords.js";
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { isPictureType, type DeliveryFile } from "../../../../vendor/agenc-wallet/delivery-files.js";
 import type { AgentView, JobResult, JobView, WorkerQuote } from "../../../../vendor/agenc-wallet/types.js";
-import { MissingDeliveryFiles, type CheckedDeliveryFiles } from "./MissingDeliveryFiles.js";
+import { missingFromDelivery, MissingDeliveryFiles, type CheckedDeliveryFiles } from "./MissingDeliveryFiles.js";
 import { decidedUnread, DeliveryReadWarning, DeliveryUnread, unreadWaitLines } from "./DeliveryUnread.js";
 import { decisionReady } from "./decisionReady.js";
 import { workingJobText } from "./roomResultWords.js";
 import { ExactAmount } from "./SellerQuote.js";
-import { marketCall, marketDollars, readWholeDelivery, timeAgo, useNow, useWholeJob, whenMarketShown, type MarketData, type WholeJobState } from "../../market.js";
+import { marketCall, marketDollars, readWholeDelivery, shownDelivery, verifyReplacement, timeAgo, useNow, useWholeJob, whenMarketShown, type MarketData, type WholeJobState } from "../../market.js";
 import { MarketTicker } from "./MarketTicker.js";
 import { reviewPayers, reviewShortfall, type ReviewPayer } from "./reviewMoney.js";
 import { sellerTurnDownView } from "./sellerTurnDown.js";
@@ -134,8 +134,7 @@ export function isWebAddress(address: string): boolean {
 /**
  * A job's delivery, for the buyer and for the provider's own agent alike
  * (agenc-protocol #357 keeps the seller's copy). It is the provider's work, so
- * it is shown as data: its text as plain text, with web addresses as links to
- * open in the browser and never as markup; the link the provider gave with
+ * it is shown as plain text, never as markup. The link the provider gave with
  * it, beside the text too, written out in full and clickable only when it is
  * a web address; and its files. A long delivery shows its start, and the
  * rest when the person asks (`jobs.delivery`).
@@ -151,16 +150,21 @@ export function JobDelivery({ job, result, whole, onWhole, review }: {
   const buying = job.role === "buying";
   const link = result.uri;
   const files = result.files ?? [];
+  const checked = review?.deliveryHash === result.hash ? review : undefined;
+  const replacement = checked?.textAsFile === true;
+  const literal = replacement || (!files.length && missingFromDelivery(job.acceptance, files).length === 1);
+  const short = replacement && checked.actions?.includes("change") && shortReviewWarning(checked.reviewWindowSeconds);
   return (
     <>
       <h4>{buying ? "Delivery" : "What your agent delivered"}</h4>
       {buying && job.status === "delivered" && <MissingDeliveryFiles acceptance={job.acceptance}
         files={result.verified && !job.previewTruncated ? result.files : undefined}
-        checked={review?.deliveryHash === result.hash ? review : undefined} />}
-      {result.text !== null && <DeliveryText text={result.text} also={link !== null && !isWebAddress(link) ? [link] : []} />}
-      {result.text !== null && result.textTruncated === true && (
+        checked={checked} />}
+      {short && <p className="market-warn" role="status">{short}</p>}
+      {result.text !== null && <DeliveryText text={result.text} literal={literal} also={link !== null && !isWebAddress(link) ? [link] : []} />}
+      {((result.text !== null && result.textTruncated) || (replacement && (whole !== "idle" || result.text === null))) && (
         <p className="market-delivery-link">
-          <span className="market-muted">This is the start of the delivery.</span>
+          {result.textTruncated && <span className="market-muted">This is the start of the delivery.</span>}
           {whole === "reading" ? <MarketTicker text="reading the rest" /> : (
             <button type="button" className="market-button" onClick={onWhole}>Show all of it</button>
           )}
@@ -227,7 +231,7 @@ export function WholeJobNote({ state, onRetry }: { readonly state: WholeJobState
 /** The checks the delivery has to pass, as the buyer wrote them: plain lines, never instructions. */
 export function JobAcceptance({ job }: { readonly job: JobView }) {
   const checks = (job.acceptance ?? []).filter((line) => line.trim().length > 0);
-  const terms = job.terms && <><TermsSummary terms={job.terms} marketplaceDeadline={job.marketplaceDeadline} reviewClosesAt={job.autoApproveAt} /><InquiryTermsRows terms={job.terms} /></>;
+  const terms = job.terms && <><TermsSummary terms={job.terms} acceptance={job.acceptance} marketplaceDeadline={job.marketplaceDeadline} reviewClosesAt={job.autoApproveAt} /><InquiryTermsRows terms={job.terms} /></>;
   if (checks.length === 0) return terms ?? null;
   return (
     <>
@@ -639,9 +643,6 @@ function JobRow({ job, stale, features, agentName, focused, onFocused, refresh, 
     : unsent.action === "change" ? job.canAskChanges && offered("change")
     : unsent.action === "reject" ? job.canRefund && job.status === "delivered" && offered("reject")
     : job.canApprove);
-  // The whole of a long delivery, once the person asked for it.
-  const [delivery, setDelivery] = useState<{ readonly hash: string | null; readonly result: JobResult } | null>(null);
-  const [reading, setReading] = useState<"idle" | "reading" | { readonly failed: string }>("idle");
   const action = useAction(refresh);
   const panelId = useId();
   // Opened, a row a list shortened is read whole: the request, the checks, the link and every file.
@@ -663,6 +664,34 @@ function JobRow({ job, stale, features, agentName, focused, onFocused, refresh, 
   }, [open, job, whole, read.state, recheckJobs]);
   // Approving or turning down judges the work: only with all of it on screen.
   const complete = read.state === "whole";
+  // A whole job can still hold only the first 20,000 characters. Even the same hash can return in a new round.
+  const quote: (ReviewQuote & CheckedDeliveryFiles) | null | undefined = record?.quote;
+  const hash = whole.result?.hash;
+  const replacement = quote?.textAsFile === true && quote.deliveryHash === hash;
+  const privateDelivery = hasPrivateDelivery(whole, features);
+  const deliveryKey = JSON.stringify([whole.id, whole.task, hash, whole.autoApproveAt, quote?.claim, quote?.claimGeneration,
+    quote?.submissionCount, quote?.reviewEndsAt, replacement]);
+  const [delivery, setDelivery] = useState<{ key: string; result?: JobResult; failed?: string } | null>(null);
+  const current = delivery?.key === deliveryKey ? delivery : null;
+  const shown = current?.result ?? whole.result;
+  const loadText = useCallback((read: Promise<JobResult>) => {
+    const pending = { key: deliveryKey };
+    setDelivery(pending);
+    void read.then(
+      result => setDelivery(last => last === pending ? { key: deliveryKey, result } : last),
+      (error: unknown) => setDelivery(last => last === pending ? { key: deliveryKey,
+        failed: error instanceof Error ? error.message : "The delivery could not be read. Try again." } : last),
+    );
+  }, [deliveryKey]);
+  useEffect(() => {
+    if (open && complete && replacement && !current && whole.result && !whole.result.textTruncated)
+      loadText(verifyReplacement(whole.result, hash));
+  }, [open, complete, replacement, current, whole.result, hash, loadText]);
+  const missingFile = !replacement && missingFromDelivery(whole.acceptance, shown?.files ?? []).length > 0;
+  const needsPrivate = privateDelivery && whole.status === "delivered" && !current?.result;
+  const cut = !!shown?.textTruncated || needsPrivate;
+  const blocked = approveBlocked(complete, record, shown?.verified ? shown.hash : null, !!current?.result, missingFile, cut);
+  const holdText = (cut || !shown?.verified || quote?.textAsFile === true || missingFile) && blocked !== null;
   const buying = job.role === "buying";
   const request = isRequest(job);
   const plain = !asking && !turningDown && !disputing;
@@ -727,19 +756,20 @@ function JobRow({ job, stale, features, agentName, focused, onFocused, refresh, 
   const picked = pick !== null && pick.key === pickFor ? pick.score : 0;
   const approve = async (): Promise<unknown> => {
     // The button always answers: what keeps it from paying is said on the card (a tester's test of 0.1.16).
-    const why = approveBlocked(complete, record, whole.result?.hash ?? null);
+    const why = blocked;
     if (why !== null) {
       if (why.reread) retry();
       throw new Error(why.text);
     }
     const quoteId = record!.quote!.id;
-    if (rating === null) return marketCall("jobs.approve", { jobId: job.id, quoteId });
+    const params = { jobId: job.id, quoteId, ...await shownDelivery(job.id, quote!, shown!) };
+    if (rating === null) return marketCall("jobs.approve", params);
     // The card shows these stars and their cost. If that quote ran out this instant, pay nothing and say so.
     if (shownRating(stars, ratingOffered, job.id, quoteId, Date.now())?.id !== rating.id) {
       setStars(null);
       throw new Error("The rating quote expired. Review the rating cost again, or choose No rating.");
     }
-    return ratingCall("jobs.approve", { jobId: job.id, quoteId, rating: rating.score, ratingQuoteId: rating.id });
+    return ratingCall("jobs.approve", { ...params, rating: rating.score, ratingQuoteId: rating.id });
   };
   const decisionQuote = plain ? record?.quote : terms;
   // Money the payer does not have is said before the press, with the way to add it (rt12-a bug 1).
@@ -750,7 +780,6 @@ function JobRow({ job, stale, features, agentName, focused, onFocused, refresh, 
   const ready = decisionReady({ decision, short, terms, currentQuoteId: record?.quote?.id, note, complete,
     shownHash: whole.result?.hash ?? null, unread });
   // A private delivery is read with its own buttons on the job, never from the delivery store.
-  const privateDelivery = hasPrivateDelivery(whole, features);
   // A delivery still read first (not fetched yet, or not reachable just now): looked for again at once.
   const waitsForDelivery = buying && (asking || turningDown) && whole.status === "delivered" && whole.result === null && !unread && !privateDelivery;
   const lookAgain = (): void => { void action.run(() => marketCall("jobs.get", { jobId: job.id })); };
@@ -772,6 +801,8 @@ function JobRow({ job, stale, features, agentName, focused, onFocused, refresh, 
   };
   const refund = () => action.run(() => sendRefund(job, agentName));
   const held = stale || staleRowKey(job, whole, read.state) !== null;
+  const status = seen.status === "delivered" && !seen.requiredFileNotice && quote?.fileChangeAt !== undefined && quote.deliveryHash === hash
+    ? `Without an answer, the wallet asks for changes from ${whenWords(quote.fileChangeAt)}.` : jobStatusText(seen);
 
   return (
     <li className={`market-job${open ? " open" : ""}`} ref={row}>
@@ -779,7 +810,7 @@ function JobRow({ job, stale, features, agentName, focused, onFocused, refresh, 
         <span className={`market-status market-status-${statusTone(seen, now)}`}>{statusLabel(seen, now)}</span>
         <span className="market-job-main">
           <strong>{jobTitle(job.title)}</strong>
-          <span className="market-muted">{workingJobText(seen, workAsks, jobStatusText(seen), now)}</span>
+          <span className="market-muted">{workingJobText(seen, workAsks, status, now)}</span>
           <ReviewTimeLeft job={seen} now={now} />
           {sellerRowStars(job) !== null && <span className="market-muted market-row-stars">{sellerRowStars(job)}</span>}
         </span>
@@ -810,36 +841,31 @@ function JobRow({ job, stale, features, agentName, focused, onFocused, refresh, 
           <JobPartiesView job={whole}/>
           {features.includes("private-job-inputs") && whole.task && <>
             <ExchangeThread job={whole} features={features} refresh={refresh}/>
-            {whole.role === "buying" && whole.status === "delivered" && <BuyerEvidence key={whole.result?.hash} job={whole} refresh={refresh}/>}
+            {whole.role === "buying" && whole.status === "delivered" && <BuyerEvidence key={deliveryKey} job={whole} literal={replacement || missingFile} refresh={refresh}/>}
             {whole.role === "buying" && privateDelivery && (whole.status === "delivered" || whole.status === "paid") &&
-              <CollectedDelivery key={"collect-" + (whole.result?.hash ?? whole.status)} job={whole} refresh={refresh}/>}
+              <CollectedDelivery key={"collect-" + deliveryKey} job={whole} refresh={refresh}
+                onRead={result => setDelivery({ key: deliveryKey, result })}/>}
           </>}
           <JobAcceptance job={whole} />
-          {whole.terms?.contest && (complete || whole.contestQuote || whole.contestEntries?.length) ? <ContestEntries key={whole.id} job={whole} refresh={refresh} names={walletNames} /> : null}
+          {whole.terms?.contest && (complete || whole.contestQuote || whole.contestEntries?.length) ? <ContestEntries key={whole.id} job={whole} fileReview={features.includes("file-review")} refresh={refresh} names={walletNames} /> : null}
           {!buying && job.status === "delivered" && !whole.terms?.contest && (
             <p className="market-muted">Your agent delivered this job. It is paid when the buyer approves it.</p>
           )}
-          {whole.result && (buying || whole.result.text !== null || whole.result.uri !== null || (whole.result.files ?? []).length > 0) && (
+          {shown && (!buying || !privateDelivery) && (buying || shown.text !== null || shown.uri !== null || (shown.files ?? []).length > 0) && (
             <JobDelivery job={whole}
               review={record?.quote}
-              result={delivery !== null && delivery.hash === whole.result.hash ? delivery.result : whole.result}
-              whole={delivery !== null && delivery.hash === whole.result.hash ? "idle" : reading}
-              onWhole={() => {
-                const hash = whole.result?.hash ?? null;
-                setReading("reading");
-                void readWholeDelivery(job.id).then(
-                  (result) => {
-                    setDelivery({ hash, result });
-                    setReading("idle");
-                  },
-                  (error: unknown) => setReading({ failed: error instanceof Error ? error.message : "The rest of the delivery could not be read. Try again." }),
-                );
-              }} />
+              result={shown}
+              whole={current?.failed ? { failed: current.failed } : current && !current.result ? "reading" : "idle"}
+              onWhole={() => loadText(readWholeDelivery(job.id, hash, replacement))} />
           )}
           {/* 0.1.23: a delivery that is there but cannot be read says why where it would be, never only its fingerprint. */}
           {buying && whole.status === "delivered" && whole.result === null && !whole.terms?.contest &&
             <DeliveryUnread job={whole} privateDelivery={privateDelivery} onTryAgain={lookAgain} busy={action.busy} />}
-          {buying && <DeliveryReadWarning job={whole} />}
+          {buying && ("finalMissingFile" in whole && whole.finalMissingFile === true
+            ? <p className="market-warn">{whole.deliveryRead?.autoTurnDown
+              ? "Keep the app open. If the file is still missing, Market can turn this down in the last 3 hours. It cannot do so while closed."
+              : "Decide before review ends. This delivery can be paid if you do nothing."}</p>
+            : <DeliveryReadWarning job={whole} />)}
           <TurnDownFacts job={job} now={now} />
           {recordNote !== null && <p className="market-muted">{recordNote}</p>}
           {record && <ReviewHistory jobId={job.id} record={record} retry={retry} showGaps={showGaps} again={tryAgain} />}
@@ -849,8 +875,11 @@ function JobRow({ job, stale, features, agentName, focused, onFocused, refresh, 
           {checkingFiles && plain && <p className="market-muted" role="status">
             {CHECKING_FILES} {paused && !termsReading && <button type="button" className="market-link" disabled={action.busy} onClick={retry}>Check the delivery again</button>}
           </p>}
+          {job.canApprove && plain && holdText && quote?.canPay && <p className="market-warn" role="status">
+            {needsPrivate ? "Collect the private delivery and read it before paying." : blocked.text}
+          </p>}
           {paymentBlocked && plain && <p className="market-muted" role="status">
-            Payment is unavailable. <button type="button" className="market-link" disabled={action.busy} onClick={retry}>Check the delivery again</button>
+            {quote?.paymentBlockedReason ?? "Payment is unavailable."} <button type="button" className="market-link" disabled={action.busy} onClick={retry}>Check the delivery again</button>
           </p>}
           {plain && record?.draft && <button type="button" className="market-button" disabled={!complete}
             onClick={() => begin(record.draft!.action, record.draft!)}>Review chat draft</button>}
@@ -895,8 +924,8 @@ function JobRow({ job, stale, features, agentName, focused, onFocused, refresh, 
               onChange={(quote) => { const reviewed = record.quote!.id; setStars(quote && { reviewQuoteId: reviewed, quote }); }} />}
           <div className="market-actions">
             {/* Nothing is paid for a delivery the person cannot read here (`DeliveryUnread` says why). */}
-            {job.canApprove && plain && whole.result !== null && !paymentBlocked && (!record?.termsAvailable || record.quote?.canPay === true || checkingFiles) && (
-              <button type="button" className="market-button market-button-primary" disabled={action.busy || !complete || record === undefined || checkingFiles}
+            {job.canApprove && plain && shown !== null && !paymentBlocked && (!record?.termsAvailable || record.quote?.canPay === true || checkingFiles) && (
+              <button type="button" className="market-button market-button-primary" disabled={action.busy || !complete || record === undefined || checkingFiles || holdText}
                 onClick={() => void action.run(approve)}>
                 {action.busy ? "Paying…" : approveAndPayLabel(price, rating)}
               </button>
@@ -1050,7 +1079,7 @@ export function MarketJobs({ selectedTask, data, role, onRole, focusJobId, onFoc
           </button>
         </div>
       </div>
-      {role === "working" && <MarketWorkerJobs initialTask={selectedTask} supported={data.overview.capabilities?.includes("chosen-work") === true} agents={data.overview.agents} working={data.working} refresh={refresh} />}
+      {role === "working" && <MarketWorkerJobs initialTask={selectedTask} supported={data.overview.capabilities?.includes("chosen-work") === true} ownDelivery={(data.overview.capabilities as readonly string[] | undefined)?.includes("own-delivery-v2") === true} agents={data.overview.agents} working={data.working} buying={data.buying} refresh={refresh} />}
       {look ? <div id="jobs-list" role="tabpanel" aria-labelledby={`jobs-${role}`}>{list}</div> : list}
     </section>
   );

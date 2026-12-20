@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { Money } from "../../../../vendor/agenc-wallet/types.js";
 import type { MoneyMethods, TransferQuote as Quote, PaymentOutcome } from "../../../../vendor/agenc-wallet/money-operations.js";
 import { creditAmount, matchesCollection, type CreditQuote } from "../../../../shared/usdcCredits.js";
@@ -67,6 +67,11 @@ function transferFigures(quote: Quote | CreditQuote, from: string): [string, str
   ];
 }
 
+/** One line of the review: its label at the left, its figure at the right, as on every other cost list. */
+function Line({ label, children }: { label: string; children: ReactNode }) {
+  return <div><dt>{label}</dt><dd>{children}</dd></div>;
+}
+
 export function TransferQuote({ quote, outcome, onConfirm, onChecked, agentName, now = Date.now() }: Props) {
   const [checked, setChecked] = useState<PaymentOutcome>();
   const [checkedAt, setCheckedAt] = useState<number>();
@@ -108,17 +113,19 @@ export function TransferQuote({ quote, outcome, onConfirm, onChecked, agentName,
   const figures = transferFigures(quote, parties.from);
   const note = "feeNote" in quote ? quote.feeNote : "reserveNote" in quote ? quote.reserveNote : null;
   return <section aria-label={collect ? "Collection quote" : "Transfer quote"} style={{ overflowWrap: "anywhere" }}><h3>{collect ? "Review collection" : "Review transfer"}</h3>
-    <dl className="market-costs"><dt>From</dt><dd>{parties.from}</dd><dt>To</dt><dd>{parties.to}</dd>
+    <dl className="market-costs"><Line label="From">{parties.from}</Line><Line label="To">{parties.to}</Line>
       {quote.asset === "USDC" ? <>
-        {quote.kind === "withdraw" && <><dt>Address</dt><dd><code>{quote.recipient}</code></dd></>}
-        <dt>{collect ? "Credit to collect" : "Recipient receives"}</dt><dd>{credit}</dd>
-        <dt>Network fee</dt><dd>{exactSol(quote.fee)}</dd>
-        <dt>{quote.createRecipientAccount ? "New USDC account rent" : "Account rent"}</dt><dd>{exactSol(quote.rent)}
-          {quote.kind === "withdraw" && quote.rent.lamports !== "0" && " (not returned)"}</dd>
-        {figures.map(([label, amount]) => <Fragment key={label}><dt>{label}</dt><dd>{amount}</dd></Fragment>)}
+        {quote.kind === "withdraw" && <Line label="Address"><code>{quote.recipient}</code></Line>}
+        <Line label={collect ? "Credit to collect" : "Recipient receives"}>{credit}</Line>
+        <Line label="Network fee">{exactSol(quote.fee)}</Line>
+        <Line label={quote.createRecipientAccount ? "New USDC account rent" : "Account rent"}>{exactSol(quote.rent)}
+          {quote.kind === "withdraw" && quote.rent.lamports !== "0" && " (not returned)"}</Line>
+        {figures.map(([label, amount]) => <Line key={label} label={label}>{amount}</Line>)}
       </> : <>
-        <dt>Recipient receives</dt><dd><Dollars amount={quote.credit} /></dd><dt>Network fee</dt><dd><Dollars amount={quote.fee} /></dd>
-        <dt>Maximum debit</dt><dd><Dollars amount={quote.maximumDebit} /></dd><dt>Balance after transfer</dt><dd><Dollars amount={quote.retained} /></dd>
+        <Line label="Recipient receives"><Dollars amount={quote.credit} /></Line>
+        <Line label="Network fee"><Dollars amount={quote.fee} /></Line>
+        <Line label="Maximum debit"><Dollars amount={quote.maximumDebit} /></Line>
+        <Line label="Balance after transfer"><Dollars amount={quote.retained} /></Line>
       </>}</dl>
     {typeof note === "string" && <p className="market-muted">{note}</p>}
     {current ? <><p role="status">{collect

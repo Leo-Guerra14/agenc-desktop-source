@@ -58,7 +58,7 @@ export function openWebAddress(address: string): void {
 }
 
 /** A web address inside text another person wrote. */
-const WEB_ADDRESS = /https:\/\/[^\s<>"'`)\]}]+/g;
+const WEB_ADDRESS = /https:\/\/[^\s<>"'`}]+/gi;
 /** More than this many in one text and the rest stay plain: it is a delivery, not a page of links. */
 const MOST_LINKS = 30;
 
@@ -70,19 +70,30 @@ export function TextWithLinks({ text }: { readonly text: string }) {
   const parts: ReactNode[] = [];
   let from = 0;
   let links = 0;
-  for (const match of text.matchAll(WEB_ADDRESS)) {
+  const pattern = new RegExp(WEB_ADDRESS);
+  for (let match; (match = pattern.exec(text));) {
     if (links >= MOST_LINKS) break;
     // The full stop or comma that ends a sentence is not part of the address.
-    let end = match[0].length;
+    let end = 0, parens = 0, brackets = 0;
+    for (const char of match[0]) {
+      if (char === "(") parens++;
+      if (char === "[") brackets++;
+      if ((char === ")" && --parens < 0) || (char === "]" && --brackets < 0)) break;
+      end += char.length;
+    }
+    pattern.lastIndex = match.index + end;
     while (end > 0 && ".,;:!?".includes(match[0][end - 1] as string)) end -= 1;
     const address = match[0].slice(0, end);
     const at = match.index ?? 0;
-    if (address.length < 12 || at < from) continue;
+    if (at < from || /[\\\p{Cc}\p{Cf}]/u.test(address) || !URL.canParse(address)) continue;
+    const url = new URL(address);
+    if (!url.hostname || url.username || url.password) continue;
     if (at > from) parts.push(text.slice(from, at));
     parts.push(
-      <button key={at} type="button" className="market-link market-inline-link" onClick={() => openWebAddress(address)}>
-        {address}
-      </button>,
+      // Inline text stays in the same selection as the rest of the delivery, including across line breaks.
+      <span key={at} role="link" tabIndex={0} className="market-link market-inline-link"
+        onClick={() => { if (!window.getSelection()?.toString()) openWebAddress(address); }}
+        onKeyDown={event => { if (event.key === "Enter") openWebAddress(address); }}>{address}</span>,
     );
     from = at + address.length;
     links += 1;
@@ -383,7 +394,7 @@ export function Sheet({ title, onClose, children }: {
   );
 }
 
-export function JobQuoteDetails({ approval }: { approval: ApprovalView }) {
+export function JobQuoteDetails({ approval, compact = false }: { approval: ApprovalView; compact?: boolean }) {
   const fromMain = approvalFromMain(approval);
   const payer = approvalPayerName(approval, fromMain);
   const usdc = usdcUnits(approval.price) !== null;
@@ -403,7 +414,7 @@ export function JobQuoteDetails({ approval }: { approval: ApprovalView }) {
   return <>
       {approval.spendLimitExceeded && <p className="market-warn-box">{POST_LIMIT_WORDS}</p>}
       {approval.terms?.hire && <HirePayout quote={approval.terms.hire} />}
-      {approval.terms && <TermsSummary terms={approval.terms} />}
+      {approval.terms && <TermsSummary terms={approval.terms} acceptance={approval.acceptance} compact={compact} />}
       {approval.terms && <InquiryTermsRows terms={approval.terms} />}
       <p>Acceptance criteria</p>
       {approval.acceptance?.length ? <ul className="market-acceptance">{approval.acceptance.map((line, i) => <li key={i}>{line}</li>)}</ul> : <p className="market-muted">No additional checks.</p>}
@@ -437,7 +448,8 @@ export function JobQuoteDetails({ approval }: { approval: ApprovalView }) {
         ]}
       />
       {paymentNote && <p className="market-muted">{paymentNote}</p>}
-      {fileNote && <p className="market-warn">{fileNote}</p>}
+      {fileNote && <p className="market-warn">{compact && !approval.terms?.contest && !approval.terms?.admission?.privateInputs
+        ? "Up to 2 requests. Auto requests may cost fees." : fileNote}</p>}
       <p className="market-muted">
         {service === null ? "Anyone can read a request. " : ""}
         {approval.contestCosts
@@ -544,7 +556,7 @@ export function ApprovalCard({
         : service?.summary && !compact && <p className="market-muted">{service.summary}</p>}
       {record !== null && <p className="market-muted">{record}</p>}
       <blockquote className="market-request">{approval.request}</blockquote>
-      <JobQuoteDetails approval={approval} />
+      <JobQuoteDetails approval={approval} compact={compact} />
       {(!priced || error) && approval.terms && <button type="button" disabled={busy !== null} onClick={() => {
         setBusy("yes");
         void marketCall("approvals.refresh", { approvalId: approval.id }).catch(failure =>

@@ -12,6 +12,7 @@
  * job again every time the app starts, and that is not news.
  */
 
+import { missingFileWords } from "../../shared/deliveryUnread.js";
 import { jobTitle } from "../../shared/jobTitle.js";
 import type { JobAction, JobLink } from "../../vendor/agenc-wallet/business.js";
 import { Notification } from "electron";
@@ -79,6 +80,10 @@ function workedJobName(job: JobView): string {
   return job.listing !== null ? jobTitle(job.title) : "a job";
 }
 
+function lastFileWords(job: Parameters<typeof missingFileWords>[0], end: number, now: number): string {
+  return `${missingFileWords(job)} Review before you pay or turn it down. Review ends ${plainWait(end, now)}.`;
+}
+
 /** The notice a job has earned, if any, and the name it is remembered by. */
 export function jobNotice(
   job: JobView,
@@ -97,8 +102,8 @@ export function jobNotice(
       id: `delivered:${job.id}:${job.result?.hash ?? ""}`,
       // A request's title is its first words, not a name.
       title: job.kind === "request" ? `Delivered: ${jobTitle(job.title)}` : `${jobTitle(job.title)} is ready`,
-      body:
-        job.autoApproveAt !== null
+      body: "finalMissingFile" in job && job.finalMissingFile && job.autoApproveAt !== null
+        ? lastFileWords(job, job.autoApproveAt, nowMs) : job.autoApproveAt !== null
           ? `Look at it and approve it to pay ${formatMoney(job.price)}. If nobody looks, it is paid by itself ${plainWait(job.autoApproveAt, nowMs)}.`
           : `Look at it and approve it to pay ${formatMoney(job.price)}.`,
     };
@@ -324,7 +329,7 @@ export function createMarketNotifier(deps: MarketNotifierDeps) {
       const quote = answer.ok && (answer.result as WorkerQuote[]).find(q => q.id === approvalId);
       if (quote) await announceOnce({ id: quote.id, title: "Your agent has a job request",
         body: "Open Market to review the transfers and decide whether to " +
-          ({ claim: "take the job.", submit: "send the room result.", release: quote.job.cleanup ? "close the expired claim." : "give the job back." })[quote.action] });
+          ({ claim: "take the job.", submit: "send the result.", release: quote.job.cleanup ? "close the expired claim." : "give the job back." })[quote.action] });
       return;
     }
     if (approvalId.startsWith("offer_")) return;
@@ -367,7 +372,7 @@ export function createMarketNotifier(deps: MarketNotifierDeps) {
       let dirty = false;
       for (const id of announced.keys()) {
         // Inbox snapshots may temporarily omit a live delivery, even across restarts.
-        if (id.startsWith("review-warning:") || id.startsWith("review-unreadable:")) {
+        if (id.startsWith("review-warning:") || id.startsWith("review-unreadable:") || id.startsWith("review-file:")) {
           const deadline = Number(id.slice(id.lastIndexOf(":") + 1));
           if (deadline > clock) {
             next = Math.min(next, deadline);
@@ -385,6 +390,16 @@ export function createMarketNotifier(deps: MarketNotifierDeps) {
         const seen = announced.get(noticeId) ?? announced.get(row.id) ?? -1;
         if (review && row.dueAt !== null && row.dueAt > clock) {
           const key = reminderId(row);
+          if ("finalMissingFile" in row && row.finalMissingFile) {
+            const fileKey = `review-file:${row.id}:${row.dueAt}`;
+            if (!announced.has(fileKey)) {
+              notifications.push(() => deps.port?.show("Missing required file", lastFileWords(row, row.dueAt!, clock), () => deps.openMarket(row)));
+              announced.set(fileKey, ranks.due);
+              dirty = true;
+            }
+            next = Math.min(next, row.dueAt);
+            continue;
+          }
           // The previous version already sent a one-hour notice for "soon".
           const previous = announced.get(key) ?? ((announced.get(row.id) ?? -1) >= ranks.soon ? 1 : -1);
           const left = row.dueAt - clock;

@@ -27,7 +27,7 @@ export function sendingWords(action: WorkAction, cleanup = false): string {
 /** What a yes that went through says, by its step. */
 export function doneWords(action: WorkAction, cleanup = false): string {
   if (action === "claim") return JOB_TAKEN;
-  if (action === "submit") return "Room result submitted.";
+  if (action === "submit") return "Result submitted.";
   return cleanup ? "Expired claim closed." : "Job given back.";
 }
 

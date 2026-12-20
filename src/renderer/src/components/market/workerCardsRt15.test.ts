@@ -39,7 +39,7 @@ describe("the chat that took a job follows it to the end (rt15-a 4, rt15-c 4)", 
     expect(html).toContain("Job taken and submitted. The buyer approved it and your agent was paid $0.10.");
     expect(html).not.toContain("no longer waiting");
     const delivered = renderToStaticMarkup(createElement(ChatWorkCard, { quote: quote("submit", "work_2"), waiting: false, onOpenMarket: () => {}, job: working("delivered") }));
-    expect(delivered).toContain("Room result submitted. Waiting for the buyer to approve it.");
+    expect(delivered).toContain("Result submitted. Waiting for the buyer to approve it.");
   });
 
   it("the Take card's record says what became of the job, also when its chat is not on screen", () => {
@@ -55,12 +55,20 @@ describe("the chat that took a job follows it to the end (rt15-a 4, rt15-c 4)", 
 });
 
 describe("the Submit card's preview in Waiting for you is plain (rt15-a 5, rt15-c 5)", () => {
-  it("shows the words without markdown or the outbox, the address behind Details", () => {
+  it("keeps the complete preview and addresses in place", () => {
     const html = renderToStaticMarkup(createElement(RoomResultPreview, { job }));
-    const open = html.slice(0, html.indexOf("<details><summary>Details"));
-    expect(open).toContain("The sea keeps its own time.");
-    expect(open).not.toMatch(/`|---|\*\*|agenc:\/\/|in the outbox/);
-    expect(html.slice(html.indexOf("<details><summary>Details"))).toContain("agenc://artifact/sha256/4b6c00");
+    expect(html).toContain(job.preview);
+  });
+});
+
+describe("a result longer than its preview says so on both Submit cards (0.1.37)", () => {
+  const long = { ...job, preview: "é".repeat(4_000), resultBytes: 8_000 } as typeof job;
+  const market = (of: typeof job) => renderToStaticMarkup(createElement(RoomResultPreview, { job: of }));
+  const chat = (of: typeof job) => renderToStaticMarkup(createElement(ChatWorkCard, { quote: { ...quote("submit", "work_3"), job: of } as WorkerQuote, waiting: true, onOpenMarket: () => {} }));
+  it.each([["whole", 8_000, false], ["cut", 8_001, true]] as const)("a %s preview", (_, resultBytes, cut) => {
+    const of = { ...long, resultBytes } as typeof job;
+    expect(market(of).includes("Only the first part is shown. Inspect the full result before you submit it.")).toBe(cut);
+    expect(chat(of).includes("Only the first part is shown. Open the job in Market to read all of it before you submit.")).toBe(cut);
   });
 });
 
@@ -97,4 +105,20 @@ describe("an expired take-back quote (rt15-a minor)", () => {
     expect(html).not.toContain("Confirm transfer");
     expect(html).toContain("This quote ran out at");
   });
+});
+
+it("keeps personal text and web links literal on both Submit cards", () => {
+  const words = "    > 100 USD\n```Correction: no license to distribute.```\n  <i>**keep**</i>\n\n\n";
+  const preview = words + "https://example.org/report\nagenc://artifact/abc";
+  const own = { ...job, preview: preview.slice(0, 20), resultBytes: preview.length, ownDeliveryText: preview };
+  for (const html of [
+    renderToStaticMarkup(createElement(RoomResultPreview, { job: own })),
+    renderToStaticMarkup(createElement(ChatWorkCard, { quote: { ...quote("submit", "work_4"), job: own } as WorkerQuote,
+      waiting: true, onOpenMarket: () => {} })),
+  ]) {
+    expect(html).not.toContain("Only the first part");
+    expect(html).toContain(words.replace(/</g, "&lt;").replace(/>/g, "&gt;"));
+    expect(html).toContain("https://example.org/report\nagenc://artifact/abc");
+    expect(html).not.toMatch(/<button[^>]*>https:/);
+  }
 });

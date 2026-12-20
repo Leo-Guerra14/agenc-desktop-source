@@ -4,24 +4,53 @@ import type { DeliveryFile } from "../../../../vendor/agenc-wallet/delivery-file
 /** Review quotes and contest entries from wallets that check the required files. */
 export interface CheckedDeliveryFiles {
   readonly missingRequiredFiles?: readonly string[];
+  /** The delivery is one text that may be the single file the job names (0.1.37). The person reads it and decides. */
+  readonly textAsFile?: boolean;
+  readonly fileChangeAt?: number;
+  readonly paymentBlockedReason?: string;
+  readonly fileCheckUnavailable?: boolean;
+  readonly verifiedFiles?: readonly string[];
+  readonly claim?: string;
 }
+
+const ANY_FILE = "at least one file";
 
 export function MissingDeliveryFiles({ acceptance, files, checked }: {
   acceptance: readonly string[] | undefined;
   files: readonly DeliveryFile[] | undefined;
   checked: CheckedDeliveryFiles | undefined;
 }) {
+  if (checked?.fileCheckUnavailable) return <p className="market-warn" role="status">
+    {checked.verifiedFiles?.length ? `The wallet verified ${checked.verifiedFiles.join(", ")} earlier. ` : ""}
+    The store could not verify the entry or its files. Check again when it responds.
+  </p>;
   const missing = checked?.missingRequiredFiles ?? missingFromDelivery(acceptance, files);
-  return missing.length > 0 ? <p className="market-warn" role="status">Missing: {missing.join(", ")}</p> : null;
+  if (missing.length === 0) return null;
+  if (missing[0] === ANY_FILE) return <p className="market-warn" role="status">
+    This job asks for a file. The delivery has none.{checked?.textAsFile && " The text below may be that file. Read it before you pay."}
+  </p>;
+  return <p className="market-warn" role="status">{checked?.textAsFile
+    ? `No separate ${missing[0]} came with this delivery. The text below may be that file. Read it before you pay.`
+    : `Missing: ${missing.join(", ")}`}</p>;
 }
 
-function missingFromDelivery(acceptance: readonly string[] | undefined, files: readonly DeliveryFile[] | undefined): readonly string[] {
+export function missingFromDelivery(acceptance: readonly string[] | undefined, files: readonly DeliveryFile[] | undefined): readonly string[] {
   if (!files) return [];
   try {
-    const required = outputAgreementFromSpec({ acceptance })?.requiredFiles ?? [];
+    const agreement = outputAgreementFromSpec({ acceptance });
+    if (!agreement) return [];
+    const required = agreement.requiredFiles;
+    if (!agreement.allowTextOnly && !required.length && !files.length) return [ANY_FILE];
     return required.filter(name => !files.some(file => file.name === name));
   } catch {
     // Older wallets keep the agreement in the acceptance lines. An invalid line cannot name missing files.
     return [];
   }
+}
+
+export function needsUnnamedFile(acceptance: readonly string[] | undefined) {
+  try {
+    const outputs = outputAgreementFromSpec({ acceptance });
+    return outputs?.allowTextOnly === false && !outputs.requiredFiles.length;
+  } catch { return true; }
 }

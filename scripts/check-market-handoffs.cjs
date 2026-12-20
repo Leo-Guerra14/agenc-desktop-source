@@ -21,6 +21,13 @@ module.exports = async function checkHandoffs({ js, place, until, untilText, pan
           answer.result.capabilities = [...(answer.result.capabilities ?? []), 'money-operations', 'private-job-inputs', 'child-hires'];
           return answer;
         }
+        // The hire's public terms say its brief held private inputs: only such a delivery is collected.
+        case 'jobs.list': case 'jobs.get': {
+          const answer = await original(method, p);
+          const held = job => job.request !== 'A handoff poem' ? job : { ...job, terms: { ...job.terms,
+            admission: { ...job.terms?.admission, privateInputs: { required: true, version: 1, commitment: 'ab'.repeat(32) } } } };
+          return ok(method === 'jobs.get' ? { ...answer.result, job: held(answer.result.job) } : { ...answer.result, jobs: answer.result.jobs.map(held) });
+        }
         case 'wallet.pendingTransfers': return ok([{ quote: { id: 'op_pending', payer: 'main-address', recipient: 'agent-address',
           credit: money(100), fee: money(1), maximumDebit: money(101), retained: money(400), expiresAt: Date.now() + 60000 },
           outcome: { id: 'op_pending', signature: 'pending-signature', state: 'pending', canRetry: true } }]);

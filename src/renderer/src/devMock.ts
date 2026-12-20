@@ -1320,7 +1320,15 @@ export function installDevMock(): void {
     marketConnections: async () => mockConnectionsState(),
     marketRoomPeer: async () => ({host:null,serving:false}),
     marketRehearse: async () => {throw new Error("Open Desktop to rehearse a service.");},
-    marketPublicTasks: async () => ({ok:true,message:"Practice tasks",tasks:[]}),
+    // Practice money has no public list. On the pretend mainnet two jobs are open: one in USDC, one in SOL.
+    marketPublicTasks: async () => (await window.agenc.marketState(false)).network !== "mainnet"
+      ? {ok:true,practice:true,message:"Practice tasks",tasks:[]}
+      : {ok:true,message:"Open tasks",next_cursor:null,tasks:[
+        {pda:"PubTask1111111111111111111111111111111111111",title:"Copy and sort tables in chat answers",reward_usdc:"5.00 USDC",reward_usd:null,reward_sol:null,
+          deadline_utc:new Date(Date.now()+20*3_600_000).toISOString(),min_reputation:3000},
+        {pda:"PubTask2222222222222222222222222222222222222",title:"Name my sourdough bakery",reward_usd:"$1.40",reward_sol:"0.0139",
+          deadline_utc:new Date(Date.now()+3*86_400_000).toISOString(),min_reputation:3100},
+      ]},
     // The preview warms nothing: the entry starts the warm-up only on the native bridge.
     marketWarm: async () => { throw new Error("Open Desktop to warm Market."); },
     marketContinuity: async () => ({background:false,appImage:false,network:"sandbox"}),

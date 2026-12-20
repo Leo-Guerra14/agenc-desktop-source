@@ -5,6 +5,7 @@ import { DeliveryText } from "./DeliveryText.js";
 
 export interface DeliveryManifestProps {
   text: string | null;
+  literal?: boolean;
   files: readonly DeliveryFile[];
   previews?: ReadonlyMap<string, string>;
   repairs: readonly string[];
@@ -13,7 +14,7 @@ export interface DeliveryManifestProps {
   onRetry: () => void;
   onRead: (file: DeliveryFile) => Promise<void>;
 }
-export function DeliveryManifest({ text, files, previews, repairs, verified, reviewEndsAt, onRetry, onRead }: DeliveryManifestProps) {
+export function DeliveryManifest({ text, literal = false, files, previews, repairs, verified, reviewEndsAt, onRetry, onRead }: DeliveryManifestProps) {
   const [failed, setFailed] = useState(false);
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -31,7 +32,7 @@ export function DeliveryManifest({ text, files, previews, repairs, verified, rev
     {reviewEndsAt !== null && <p>Review by {whenWords(reviewEndsAt)}. {reviewEndsAt > now ? Math.ceil((reviewEndsAt - now) / 60000) + " min remaining." : "The review window has ended."} The job can pay automatically after that time.</p>}
     {(!verified || failed) && <p role="status">Payment approval is pending. The current delivery could not be verified. <button type="button" className="market-link" onClick={() => { setFailed(false); onRetry(); }}>Retry</button></p>}
     {repairs.length > 0 && <><h4>Files to repair</h4><ul>{repairs.map((r, i) => <li key={i}>{r}</li>)}</ul></>}
-    {verified && text !== null && <DeliveryText text={text} className="market-request" />}
+    {verified && text !== null && <DeliveryText text={text} literal={literal} className="market-request" />}
     {verified && files.length > 0 && <ul className="market-files">{files.map(file => {
       const preview = previews?.get(file.name);
       return <li key={file.name} className="market-file">
@@ -40,7 +41,7 @@ export function DeliveryManifest({ text, files, previews, repairs, verified, rev
           <span>{file.bytes.toLocaleString()} bytes · {file.type}</span>
           <small className="market-delivery-address">{file.sha256}</small>
         </div>
-        {preview?.trim() && <pre className="market-delivery">{preview}</pre>}
+        {preview?.trim() && <DeliveryText text={preview} />}
       </li>;
     })}</ul>}
   </section>;

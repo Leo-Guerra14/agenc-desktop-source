@@ -164,7 +164,7 @@ it("sets up a local model from a credential-free first run and keeps failed choi
           untouched(await snap());
           assert.equal((await snap()).cards, 0);
           assert.equal((await snap()).chat, true);
-          assert.equal((await snap()).sidebarVisible, true, 'the rail returns when local model setup enters chat');
+          await until('window.fixture.snap().sidebarVisible'); // the rail returns when local model setup enters chat
           assert.equal((await snap()).taken, 'pending');
           await win.loadFile(process.env.LOCAL_FIRST_RUN_HTML, { search: '?resume=1' });
           await until('document.querySelectorAll(".welcome-card").length === 2'); await pause(700);

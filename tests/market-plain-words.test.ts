@@ -2,6 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import type { JobTerms, WorkerQuote } from "../src/vendor/agenc-wallet/types.js";
+import { outputAgreementCriterion } from "../src/vendor/agenc-wallet/job-exchange.js";
 import { WorkApproval } from "../src/renderer/src/components/market/MarketWorkerJobs.js";
 import { TermsSummary } from "../src/renderer/src/components/market/JobTerms.js";
 import { approveAndPayLabel, dailyAmountShortWords, dailyAmountYesWords, durationWords, partyWords, workButtonLabel } from "../src/renderer/src/components/market/plainWords.js";
@@ -68,9 +69,15 @@ it("keeps the contest treasury and deposit recipient addresses behind Details", 
 it("says a job's terms in plain time and abilities", () => {
   const terms = { deadline: 1800000000, listingDurationSecs: 3600, reviewWindowSecs: 86400, contest: null,
     eligibility: { minReputation: 0, requiredCapabilities: "1" } } as unknown as JobTerms;
-  const html = renderToStaticMarkup(createElement(TermsSummary, { terms }));
+  expect(renderToStaticMarkup(createElement(TermsSummary, { terms }))).not.toContain("Change requests");
+  const acceptance = [outputAgreementCriterion({ requiredFiles: ["notes.txt"], allowTextOnly: false })];
+  const html = renderToStaticMarkup(createElement(TermsSummary, { terms, acceptance }));
+  expect(html).toContain("more than 32 minutes");
   expect(html).toContain("1 hour after the hire lands");
   expect(html).toContain("<dd>24 hours</dd>");
+  expect(html).toContain("<dt>Change requests</dt><dd>Two at most, automatic ones included</dd>");
+  expect(html).toMatch(/<\/dl><p[^>]*>Keep the app open[^<]+last 3 hours/);
+  expect(html).not.toContain("Without a decision");
   expect(html).toContain("What the worker must be able to do");
   expect(html).toContain("General computation");
   expect(html).not.toMatch(/seconds|capability mask/);

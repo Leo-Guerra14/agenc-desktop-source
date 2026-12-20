@@ -21,7 +21,7 @@ import { dailyAmountYesWords, durationWords, partyWords, workApprovalLabel } fro
 import { whenWords } from "./JobTerms.js";
 import { releaseNoticeWords } from "./releaseWords.js";
 import { noteChatCardOutcome } from "./chatCardRecords.js";
-import { roomResultPreview } from "./deliveryPreview.js";
+import { previewIsCut, submitPreview } from "./deliveryPreview.js";
 import { workLaterWords, type WorkLaterJob } from "./workLaterWords.js";
 import { lastTryWords } from "./roomResultWords.js";
 import { useWorkQuote } from "./workQuoteExpiry.js";
@@ -31,7 +31,7 @@ import type { JobView } from "../../../../vendor/agenc-wallet/types.js";
 /** How each worker card's yes ended, kept across the chat being closed and opened again. */
 const ended = new Map<string, { readonly ok: boolean; readonly words: string }>();
 
-const WORK_TITLES = { claim: "Take job", submit: "Submit room result", release: "Give job back" } as const;
+const WORK_TITLES = { claim: "Take job", submit: "Submit result", release: "Give job back" } as const;
 
 function positive(money: Money | null | undefined): money is Money {
   if (money === null || money === undefined) return false;
@@ -76,6 +76,7 @@ export function shortWorkCard(quote: WorkerQuote): { readonly lines: readonly Sh
     add("Left of today's amount", quote.dailyRemaining);
   }
   if (job.deadline > 0) details.push({ label: "Deliver by", value: whenWords(job.deadline * 1000) });
+  if (job.selectionDeadline) details.push({ label: "Winner selection ends", value: whenWords(job.selectionDeadline * 1000) });
   if (!job.direct && job.reviewSeconds > 0) details.push({ label: "Buyer review window", value: durationWords(job.reviewSeconds) });
   if (job.releaseBy !== null) details.push({ label: "Deposit return window ends", value: whenWords(job.releaseBy * 1000) });
   details.push({ label: quote.expiresAt > Date.now() ? "Quote expires" : "Quote expired", value: whenWords(quote.expiresAt) });
@@ -83,14 +84,16 @@ export function shortWorkCard(quote: WorkerQuote): { readonly lines: readonly Sh
   const lines = [
     lineOf("Reward", job.reward),
     quote.action === "claim" ? lineOf(job.contest ? "Prize after fees if selected" : "Your agent gets after fees", job.payout) : null,
-    quote.action === "claim" ? lineOf("Deposit, back on delivery", job.deposit) : null,
+    quote.action === "claim" ? lineOf(job.contest ? "Entry deposit, returned at settlement" : "Deposit, back on delivery", job.deposit) : null,
     // rt12-a 3: the rent beside the deposit, so the open lines add up to what comes out ($1.00 + $0.23 = $1.23).
     quote.action === "claim" ? lineOf("Claim rent", job.rent) : null,
     quote.action === "claim" ? lineOf("First worker record cost", job.recordRent) : null,
     lineOf("From your agent's own money", quote.charge),
   ].filter((line): line is ShortLine => line !== null);
   const note = quote.action === "release" ? releaseNoticeWords(job)?.text ?? null
-    : quote.action === "claim" && !job.contest ? "The deposit comes back on delivery, or if the job is given back within its first hour." : null;
+    : quote.action !== "claim" ? null
+    : job.contest ? "Without a delivery, the deposit is lost to the treasury. An entry cannot be released early."
+    : "The deposit comes back on delivery, or if the job is given back within its first hour.";
   return { lines, details, note };
 }
 
@@ -141,11 +144,12 @@ export function ChatWorkCard({ quote, waiting, onOpenMarket, job: worked }: {
   const { job } = quote;
   const title = job.cleanup && quote.action === "release" ? "Close expired claim" : WORK_TITLES[quote.action];
   const card = shortWorkCard(quote);
-  const preview = quote.action === "submit" && job.preview !== null ? roomResultPreview(job.preview) : null;
+  const preview = quote.action === "submit" ? submitPreview(job) : null;
+  const cut = quote.action === "submit" && (!preview || previewIsCut(job));
   let overDaily = false;
   try { overDaily = BigInt(quote.charge.lamports) > BigInt(quote.dailyRemaining.lamports); } catch { /* no figure, no note */ }
   const answer = async (approve: boolean): Promise<void> => {
-    if (!live() || !guard.take()) return;
+    if ((approve && cut) || !live() || !guard.take()) return;
     if (approve) setPhase({ kind: "working" });
     try {
       const endWatch = beginDecisionWatch();
@@ -180,7 +184,10 @@ export function ChatWorkCard({ quote, waiting, onOpenMarket, job: worked }: {
       <p className="market-approval-ask"><strong>{title}</strong> {job.title}</p>
       {lastTry !== null && waiting && phase.kind === "asking" && <p className="market-warn" role="status">{lastTry}</p>}
       {job.request !== "" && <blockquote className="market-request">{job.request}</blockquote>}
-      {quote.action === "submit" && preview !== null && preview.text !== "" && <blockquote className="market-request" aria-label="Room result" style={{ whiteSpace: "pre-wrap" }}>{preview.text}</blockquote>}
+      {(job as typeof job & { proposal?: boolean }).proposal && <p>Agent proposal. Submitting it replaces any saved work in Jobs.</p>}
+      {quote.action === "submit" && preview !== null && preview.text !== "" && <blockquote className="market-request" aria-label="Result" style={{ whiteSpace: "pre-wrap", userSelect: "text" }}>{preview.text}</blockquote>}
+      {cut && <p className="market-warn">Only the first part is shown. Open the job in Market to read all of it before you submit.
+        {" "}<button type="button" className="market-link" onClick={() => openWorkJob(quote, onOpenMarket)}>Open job</button></p>}
       <Lines lines={card.lines} />
       {card.note !== null && <p className="market-muted">{card.note}</p>}
       {job.reward.mint && <p>USDC jobs need a little SOL for fees and rent.</p>}
@@ -195,7 +202,7 @@ export function ChatWorkCard({ quote, waiting, onOpenMarket, job: worked }: {
       {phase.kind === "failed" && !takenSince && <p className={waiting ? "market-error" : "market-muted"} role={waiting ? "alert" : undefined}>{phase.message}</p>}
       {waiting && phase.kind !== "done" && phase.kind !== "working" && (
         <div className="market-actions">
-          <button type="button" className="market-button market-button-primary" disabled={!guard.settled || expired} onClick={() => void answer(true)}>
+          <button type="button" className="market-button market-button-primary" disabled={!guard.settled || expired || cut} onClick={() => void answer(true)}>
             {phase.kind === "failed" ? "Retry" : workApprovalLabel(title, quote)}
           </button>
           <button type="button" className="market-button" disabled={!guard.settled || expired} onClick={() => void answer(false)}>Decline</button>

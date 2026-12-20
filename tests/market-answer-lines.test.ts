@@ -193,6 +193,18 @@ const SUBMIT: WorkerQuote = { ...TAKE, id: "work_2", action: "submit", charge: u
 const GIVE_BACK: WorkerQuote = { ...TAKE, id: "work_3", action: "release", charge: usd(1), flows: [{ label: "Network fee", from: WORKER, to: "Network", amount: usd(1) }] };
 
 describe("a take's, a submit's and a give back's figures are the card's open lines", () => {
+  it("keeps a contest deposit at risk until settlement on the Take card and in chat", () => {
+    const quote = { ...TAKE, job: { ...JOB, contest: true, selectionDeadline: 1800000000 } };
+    const card = shortWorkCard(quote);
+    const figures = workFigures(quote)!;
+    expect(figures.lines).toEqual(asCard(card.lines));
+    expect(figures.lines).toContainEqual({ label: "Entry deposit, returned at settlement", amount: "$0.50" });
+    expect(figures.words).not.toContain("back on delivery");
+    expect(card.note).toMatch(/without a delivery.*lost.*cannot be released early/i);
+    expect(figures.words).toContain(card.note);
+    expect(card.details).toContainEqual({ label: "Winner selection ends", value: whenWords(quote.job.selectionDeadline * 1000) });
+  });
+
   it("each as shortWorkCard, with no network fee and no transfer the card keeps behind Details", () => {
     for (const quote of [TAKE, SUBMIT, GIVE_BACK]) {
       const figures = workFigures(quote)!;

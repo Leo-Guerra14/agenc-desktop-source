@@ -20,7 +20,7 @@ describe("a delivery that cannot be read here", () => {
     ]);
     expect(deliveryUnreadLines({ ...job, deliveryUnread: "mismatch", canAskChanges: false, autoApproveAt: null }, NOW)).toEqual([
       DELIVERY_UNREAD_WORDS.mismatch,
-      "Nothing can be read for this delivery: only its fingerprint was recorded. You can turn it down without reading it.",
+      "The copy at the worker’s address did not match. You can turn it down without reading it.",
     ]);
     expect(deliveryUnreadLines({ ...job, deliveryUnread: "unpublished", canRefund: false }, NOW)[1])
       .toBe("Nothing can be read for this delivery: only its fingerprint was recorded. You can ask for changes without reading it.");

@@ -230,9 +230,13 @@ describe("wallet host", () => {
     let pending = false, lists = 0, quotes = 0;
     const card = () => ({ id: quotes === 1 ? id : "work_replacement", action: "submit", agentId,
       job: { ...held }, expiresAt: Date.now() + 300_000, charge: { lamports: "0", usdCents: 0 } });
-    const call = async (method: string) => {
+    const scoped = when === "between checks";
+    const capabilities: string[] = WALLET_CAPABILITIES.filter(c => String(c) !== "scoped-work");
+    if (scoped) capabilities.push("scoped-work");
+    const call = async (method: string, params?: { scopedWork?: boolean }) => {
+      if (["work.quote", "work.list", "work.pending"].includes(method)) expect(params?.scopedWork ?? false).toBe(scoped);
       switch (method) {
-        case "overview": return { network: "sandbox", capabilities: WALLET_CAPABILITIES, agents: [
+        case "overview": return { network: "sandbox", capabilities, agents: [
           { id: agentId, scope: null, earn: { enabled: true, heldChosenJob: true } },
         ] };
         case "work.pending": return pending ? [card()] : [];
@@ -252,6 +256,7 @@ describe("wallet host", () => {
     await market.setNetwork("sandbox");
     expect(market.state.status, lines.join("\n") || market.state.message || "").toBe("ready");
     expect(market.state.panelOverview).toMatchObject({ network: "sandbox", agents: [{ id: agentId }] });
+    expect(market.supportsOwnDelivery()).toBe(scoped);
     vi.useFakeTimers();
     const watch = createRoomResultWatch({
       call: (method, params) => market.call(method as Parameters<MarketHost["call"]>[0], params),

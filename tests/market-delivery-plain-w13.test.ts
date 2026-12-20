@@ -1,10 +1,3 @@
-/**
- * rt13-a bug 3: a delivery showed raw Markdown in the buyer's and the seller's
- * job views ("#", "**", "*", "---", a backticked path). A delivery is shown as
- * plain text the way the submit card shows it: the words stay, the markers go,
- * an https link stays a link, an agenc:// link goes behind Details. It stays
- * text, never markup.
- */
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
@@ -16,7 +9,6 @@ import { ContestEntries } from "../src/renderer/src/components/market/ContestEnt
 import type { JobResult, JobView } from "../src/vendor/agenc-wallet/types.js";
 import type { ReviewQuote } from "../src/vendor/agenc-wallet/reviews.js";
 import { outputAgreementCriterion } from "../src/vendor/agenc-wallet/job-exchange.js";
-import { measureInLook } from "./helpers/look-page.js";
 
 const HAIKU = [
   "# Lighthouse",
@@ -34,7 +26,9 @@ const HAIKU = [
   "<b>not markup</b>",
 ].join("\n");
 
-const markers = /(^|\n)\s*(#|-{3,}|\*{3,}|\*\s)|\*\*|`|agenc:\/\//u;
+// Only the HTTPS text itself is wrapped. Removing the wrappers must recover the original text.
+const withoutLinks = (html: string) => html.replace(/<span [^>]*market-inline-link[^>]*>([^<]*)<\/span>/gu, "$1");
+const escaped = HAIKU.replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 
 describe("a delivery in plain words", () => {
   it("names only the required files still missing from the checked delivery", () => {
@@ -61,24 +55,23 @@ describe("a delivery in plain words", () => {
     expect(show([])).not.toContain("Missing:");
     expect(show(["welcome.txt"], "stale")).toContain("Missing: report.csv</p>");
   });
-  it("keeps the words and drops the markers", () => {
-    const { text, links } = plainPreview(HAIKU);
-    expect(text).not.toMatch(markers);
-    expect(text).toContain("Lighthouse\n\nWhite light sweeps the dark,\nSyllables of salt and stone\n- one more line\n- a dash line");
-    expect(text).toContain("Saved to /work/outbox/sea-haiku.txt. See the notes (https://example.com/notes) or https://example.com/raw.");
-    expect(text).toContain("Result file sea-haiku.txt and");
-    expect(text).toContain("<b>not markup</b>");
-    expect(links).toEqual(["agenc://artifact/sha256/abc123", "agenc://artifact/sha256/def456"]);
+  it("keeps a text attachment selectable with its own working links", () => {
+    const file = { name: "notes.txt", type: "text/plain", bytes: HAIKU.length, sha256: "1".repeat(64) };
+    const html = renderToStaticMarkup(createElement(DeliveryManifest, { text: null, files: [file],
+      previews: new Map([[file.name, HAIKU]]), repairs: [], verified: true, reviewEndsAt: null, onRetry() {}, async onRead() {} }));
+    expect(withoutLinks(html)).toContain(escaped);
+    expect(html.match(/market-inline-link/g)).toHaveLength(2);
   });
 
-  it("shows text, https links as links and agenc:// links behind Details", () => {
+  it("preserves every line, marker and address", () => {
+    expect(plainPreview(HAIKU)).toEqual({ text: HAIKU, links: [] });
+  });
+
+  it("shows links in place without interpreting HTML or Markdown", () => {
     const html = renderToStaticMarkup(createElement(DeliveryText, { text: HAIKU }));
-    const shown = html.replace(/<details[\s\S]*<\/details>/u, "");
-    expect(shown).not.toMatch(/\*\*|`|# Lighthouse|---|agenc:\/\//u);
-    expect(shown).toContain("&lt;b&gt;not markup&lt;/b&gt;");
-    expect(shown).not.toContain("<b>");
-    expect(shown).toMatch(/<button[^>]*>https:\/\/example\.com\/notes<\/button>/u);
-    expect(html).toMatch(/<details[^>]*><summary>Details<\/summary>[\s\S]*agenc:\/\/artifact\/sha256\/abc123/u);
+    expect(withoutLinks(html)).toContain(escaped);
+    expect(html.match(/market-inline-link/g)).toHaveLength(2);
+    expect(html).not.toMatch(/<b>|<button|<a |<details/);
   });
 
   for (const role of ["buying", "working"] as const) {
@@ -87,14 +80,14 @@ describe("a delivery in plain words", () => {
       const result = { text: HAIKU, textTruncated: true, uri: "agenc://artifact/sha256/abc123", files: [], verified: true } as unknown as JobResult;
       const html = renderToStaticMarkup(createElement(JobDelivery, { job, result, whole: "idle", onWhole: () => {} }));
       const shown = html.replace(/<details[\s\S]*?<\/details>/gu, "");
-      expect(shown).not.toMatch(/\*\*|`|# Lighthouse|---|agenc:\/\//u);
+      expect(withoutLinks(shown)).toContain(escaped);
       expect(shown).toContain("White light sweeps the dark,");
       expect(shown).toContain("Show all of it");
       expect(html).toContain("agenc://artifact/sha256/abc123");
     });
   }
 
-  it("reads plainly in a contest entry, its agenc:// address behind Details", () => {
+  it("reads plainly in a contest entry, its separate storage address behind Details", () => {
     const job = {
       id: "j1", kind: "request", role: "buying", status: "delivered", title: "Sea haiku", agentId: "",
       price: { lamports: "1000000", usdCents: 10 },
@@ -104,7 +97,8 @@ describe("a delivery in plain words", () => {
     } as unknown as JobView;
     const html = renderToStaticMarkup(createElement(ContestEntries, { job, refresh: () => {} }));
     const shown = html.replace(/<details[\s\S]*?<\/details>/gu, "");
-    expect(shown).not.toMatch(/\*\*|`|# Lighthouse|---|agenc:\/\/|Open verified delivery/u);
+    expect(withoutLinks(shown)).toContain(escaped);
+    expect(shown).not.toContain("Open verified delivery");
     expect(shown).toContain("White light sweeps the dark,");
     expect(html).toContain("agenc://artifact/sha256/abc123");
   });
@@ -122,12 +116,13 @@ describe("a delivery in plain words", () => {
   it("reads plainly in the inspected delivery (Delivered work)", () => {
     const html = renderToStaticMarkup(createElement(DeliveryManifest, { text: HAIKU, files: [], repairs: [], verified: true, reviewEndsAt: null, onRetry: () => {}, onRead: async () => {} }));
     const shown = html.replace(/<details[\s\S]*?<\/details>/gu, "");
-    expect(shown).not.toMatch(/\*\*|`|# Lighthouse|---|agenc:\/\//u);
+    expect(withoutLinks(shown)).toContain(escaped);
     expect(shown).toContain("White light sweeps the dark,");
   });
 });
 
 it("rechecks an arrived file without reopening the job and pays only with current terms", async () => {
+  const { measureInLook } = await import("./helpers/look-page.js");
   const { dark } = await measureInLook(`
     import React from "react";
     import { createRoot } from "react-dom/client";
@@ -182,6 +177,7 @@ describe("the worker's held result (rt13-a 3, the place the job views' fix left 
     const { readFileSync } = await import("node:fs");
     const source = readFileSync(new URL("../src/renderer/src/components/market/HeldResult.tsx", import.meta.url), "utf8");
     expect(source).toContain("<DeliveryText text={result.text} />");
+    expect(source).toContain("<DeliveryText text={opened.text} />");
     expect(source).not.toMatch(/<pre[^>]*>\{result\.text\}<\/pre>/u);
   });
 });

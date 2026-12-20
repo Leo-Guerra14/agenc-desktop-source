@@ -1399,7 +1399,7 @@ function AgentRow({ data, agent, usedInChats, projects, earning, earningState, k
             <div className="market-inline">
               <span className="market-muted">Minimum for open jobs</span>
               <DollarInput label="Smallest pay" value={minPay} onChange={setMinPay} disabled={action.busy || agent.earn.enabled} />
-              <small>SOL uses the dollar value.{data.overview.usdcEnabled && " USDC uses the same number in USDC."} Service hires use the listed price.</small>
+              <small>{data.overview.usdcEnabled && "SOL uses the dollar value. USDC uses the same number in USDC. "}Service hires use the listed price.</small>
             </div>
           </div>}
           {!retired && earning !== "off" && <JobExtras agentId={agent.id} disabled={action.busy} />}

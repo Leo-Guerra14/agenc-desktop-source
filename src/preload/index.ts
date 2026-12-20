@@ -774,7 +774,7 @@ const api = {
   /** The main process asks for the Market view (a notification was clicked). */
   marketRoomPeer: (action:"status"|"pair"|"serve"|"resume"|"stop"|"forget"|"bindJob",params?:unknown):Promise<unknown> => ipcRenderer.invoke("agenc:market:roomPeer",action,params),
   marketRehearse: (agent:string,draft:import("../main/market/jobRoom/serviceBundle.js").ServiceDraft,sample:string):Promise<import("../main/market/jobRoom/serviceBundle.js").RehearsalResult> => ipcRenderer.invoke("agenc:market:rehearse",agent,draft,sample),
-  marketPublicTasks: (query: {cursor?:string}) => ipcRenderer.invoke("agenc:market:publicTasks",query),
+  marketPublicTasks: (query: {cursor?:string;page_size?:number}) => ipcRenderer.invoke("agenc:market:publicTasks",query),
   marketContinuity: (): Promise<{background:boolean;appImage:boolean;network:MarketNetwork}> => ipcRenderer.invoke("agenc:market:continuity"),
   /** The verified room's processing description for private files to `recipient`, or null when none is verified. */
   marketPrivateProcessing: (recipient: string | null): Promise<string | null> => ipcRenderer.invoke("agenc:market:privateProcessing", recipient),

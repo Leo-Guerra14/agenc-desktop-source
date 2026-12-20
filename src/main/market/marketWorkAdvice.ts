@@ -7,6 +7,16 @@
  * Market to approve the job room and its funding.
  */
 import { usdcDepositNote, type UsdcShortfall } from "../../shared/usdcWork.js";
+import type { WorkerJobView } from "../../vendor/agenc-wallet/types.js";
+import { ROOM_DOES_THE_JOB } from "./workAnswers.js";
+
+export function heldWorkNote(job: WorkerJobView) {
+  if (job.cleanup) return job.canRelease
+    ? "This claim expired. Use action release to request a cleanup quote."
+    : "This claim expired. Cleanup is unavailable. Check the held job again in Market.";
+  if (job.ownerDecision && !job.canSubmit) return "This claim needs the person's decision. Ask them to check the held job under Jobs in Market.";
+  return ROOM_DOES_THE_JOB;
+}
 
 const SETUP = "Call market_work with action setup. Market then asks the person to approve this agent's job room and its funding. List again after they approve.";
 const OPEN_MARKET = "Ask the person to open Market and check this agent's job room and Take jobs setting, then list again.";
@@ -54,7 +64,12 @@ export const EMPTY_LIST_NOTE = "No open job fits this agent now. It is set up to
   "The list leaves out jobs another agent took first and jobs this agent cannot take: ones that need more reputation or other abilities, or that Market could not check just now. " +
   "List again in a minute or two.";
 
-export function emptyWorkListNote(page: { jobs: readonly unknown[]; held: unknown; eligibility?: unknown; shortOfMoney?: ShortOfMoney; shortOfUsdc?: UsdcShortfall }) {
+export function emptyWorkListNote(page: { jobs: readonly unknown[]; held: unknown; eligibility?: { code: string; message: string }; roomFailure?: string; shortOfMoney?: ShortOfMoney; shortOfUsdc?: UsdcShortfall }) {
+  const failure = page.roomFailure || (page.eligibility?.code === "room" && page.eligibility.message);
+  if (failure) return {
+    message: `${failure} Ask the person to open Jobs in Market and choose Check again under Open jobs. Then list again.`,
+    browse: "market_open_tasks",
+  };
   const short = shortOfMoneyNote(page.shortOfMoney);
   if (page.shortOfUsdc && !page.held) {
     const note = usdcDepositNote(page.shortOfUsdc);

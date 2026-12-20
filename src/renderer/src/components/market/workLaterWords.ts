@@ -49,7 +49,7 @@ export function turnDownLaterWords(job: WorkLaterJob, now = Date.now()): string 
 export function workLaterWords(action: WorkAction, job: WorkLaterJob | undefined, now = Date.now()): string | null {
   // A step that waits for the network is not past anything yet: never "Job taken" before its claim is confirmed (0.1.23).
   if (job === undefined || action === "release" || job.sending !== undefined) return null;
-  const start = action === "claim" ? "Job taken." : "Room result submitted.";
+  const start = action === "claim" ? "Job taken." : "Result submitted.";
   switch (job.status) {
     case "in_review":
       return `${action === "claim" ? "Job taken. Its result was submitted." : start} ${turnDownLaterWords(job, now)}`;
