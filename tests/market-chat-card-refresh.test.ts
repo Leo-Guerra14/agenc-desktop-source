@@ -27,9 +27,9 @@ beforeAll(async () => {
       c.props.approvals = [{ ...c.props.approvals[0], expiresAt: Date.now() - 1000 }];
       c.draw();
       await c.sleep(100);
-      const approve = () => [...document.querySelectorAll(".chat-market-cards button")].find((b) => b.textContent.trim() === "Approve");
+      const approve = amount => [...document.querySelectorAll(".chat-market-cards button")].find(b => b.textContent.trim() === "Approve " + amount + " from your main balance");
       out.before = c.text(".chat-market-cards");
-      out.beforeApproveDisabled = approve()?.disabled ?? null;
+      out.beforeApproveDisabled = approve("$2.58")?.disabled ?? null;
       // Refresh quote: same id, same SOL, new dollars, fees and expiry.
       const old = c.props.approvals[0];
       c.props.approvals = [{ ...old, price: usd(3.1, old.price.lamports), fees: usd(0.02, old.fees.lamports),
@@ -37,7 +37,7 @@ beforeAll(async () => {
       c.draw();
       await c.sleep(300);
       out.after = c.text(".chat-market-cards");
-      out.afterApproveDisabled = approve()?.disabled ?? null;
+      out.afterApproveDisabled = approve("$3.20")?.disabled ?? null;
       await c.stage("none");
       c.props.offerAsks = [c.poemAsk({ funding: null, charged: true, cost: null, quote: undefined })];
       c.draw();

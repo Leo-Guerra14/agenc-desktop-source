@@ -75,16 +75,18 @@ const EXPECTED: readonly WalletMethod[] = [
   "connections.invite", "connections.list", "connections.revoke", "connections.handoff",
 ];
 
-function panel(trusted = true, showSubmits?: (ids: string[]) => void) {
+function panel(trusted = true) {
   handlers.clear();
   const calls: Array<[string, unknown]> = [];
   const host = {
+    dismissWork: (id: string) => { calls.push(["dismissWork", id]); return { ok: true, result: null }; },
+    newWorkPrice: async (id: string) => { calls.push(["newWorkPrice", id]); return { ok: true, result: {} }; },
     call: async (method: string, params: unknown) => {
       calls.push([method, params]);
       return { ok: true, result: { job: { id: "earn_agent_1_Task" } } };
     },
   } as unknown as MarketHost;
-  registerMarketIpc(host, () => trusted, showSubmits);
+  registerMarketIpc(host, () => trusted);
   const mainFrame = {};
   const event = { sender: { isDestroyed: () => false, mainFrame }, senderFrame: mainFrame } as unknown as IpcMainInvokeEvent;
   const call = handlers.get("agenc:market:call")!;
@@ -92,15 +94,23 @@ function panel(trusted = true, showSubmits?: (ids: string[]) => void) {
 }
 
 describe("the Market panel's requests", () => {
-  it("only reports visible Submit ids from the trusted window, without calling the wallet", async () => {
-    const show = vi.fn();
-    await expect(panel(false, show).ask("work.visibleSubmits", ["work_1"])).rejects.toThrow("MARKET_UNTRUSTED");
-    const { ask, calls } = panel(true, show);
-    expect(await ask("work.visibleSubmits", [{ id: "work_1", approve: true }])).toMatchObject({ ok: false });
-    expect(show).not.toHaveBeenCalled();
-    expect(await ask("work.visibleSubmits", ["work_1"])).toMatchObject({ ok: true });
-    expect(show).toHaveBeenCalledWith(["work_1"]);
-    expect(calls).toEqual([]);
+  it("dismisses only by id from the trusted window without forwarding a wallet method", async () => {
+    await expect(panel(false).ask("work.dismiss", { id: "work_1" })).rejects.toThrow("MARKET_UNTRUSTED");
+    const { ask, calls } = panel();
+    for (const params of [{ id: "work_1", approve: true }, { id: "job_1" }, {}])
+      expect(await ask("work.dismiss", params)).toMatchObject({ ok: false });
+    expect(await ask("work.dismiss", { id: "work_1" })).toMatchObject({ ok: true });
+    expect(calls).toEqual([["dismissWork", "work_1"]]);
+  });
+
+  it("only lets the trusted window request a new price by id, never by job or from visibility", async () => {
+    await expect(panel(false).ask("work.requote", { id: "work_1" })).rejects.toThrow("MARKET_UNTRUSTED");
+    const { ask, calls } = panel();
+    expect(await ask("work.visibleSubmits", ["work_1"])).toMatchObject({ ok: false });
+    for (const params of [{ id: "work_1", task: "t" }, { id: "work_1", approve: true }, { id: "" }, {}])
+      expect(await ask("work.requote", params)).toMatchObject({ ok: false });
+    expect(await ask("work.requote", { id: "work_1" })).toMatchObject({ ok: true });
+    expect(calls).toEqual([["newWorkPrice", "work_1"]]);
   });
 
   it("keeps reminders on by default and only lets the trusted shell change them", async () => {

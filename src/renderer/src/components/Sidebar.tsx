@@ -84,7 +84,7 @@ function SearchIcon(): ReactNode {
   );
 }
 
-function NewSessionIcon(): ReactNode {
+export function NewSessionIcon(): ReactNode {
   return (
     <svg viewBox="0 0 18 18" width="18" height="18" aria-hidden="true">
       <path d="M4.3 3.2h7.1a2 2 0 0 1 2 2v4.1" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
@@ -269,7 +269,7 @@ function SessionTime({ session, meta }: { session: SessionInfo; meta: SessionMet
  * callbacks take the session so the parent can pass the same two functions
  * to every row instead of a fresh closure per row per render.
  */
-const SessionRow = memo(function SessionRow({
+export const SessionRow = memo(function SessionRow({
   session,
   meta,
   active,
@@ -288,7 +288,7 @@ const SessionRow = memo(function SessionRow({
   readonly attention?: "input" | "done";
   readonly pr?: SessionPrRow | null;
   readonly onSelect: (session: SessionInfo) => void;
-  readonly onMenu: (session: SessionInfo, anchor: HTMLElement) => void;
+  readonly onMenu?: (session: SessionInfo, anchor: HTMLElement) => void;
 }): ReactNode {
   const compact = timelineEnabled();
   const { fullTitle, label } = sessionRowTitle(session, meta, compact);
@@ -362,7 +362,7 @@ const SessionRow = memo(function SessionRow({
           <span className="visually-hidden">{prTitle}</span>
         )}
       </button>
-      <button
+      {onMenu && <button
         className="session-menu-btn"
         type="button"
         title="Session options"
@@ -376,7 +376,7 @@ const SessionRow = memo(function SessionRow({
         }}
       >
         <OverflowIcon />
-      </button>
+      </button>}
     </div>
   );
 });

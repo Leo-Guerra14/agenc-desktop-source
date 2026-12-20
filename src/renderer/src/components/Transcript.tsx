@@ -1782,7 +1782,8 @@ export function promptNavigationItemsFrom(
 type UserItem = Extract<TranscriptItem, { kind: "user" }>;
 const NO_MEDIA: readonly string[] = [];
 
-const ChatUserMessage = memo(function ChatUserMessage({ item, mediaPaths, onRetry, streaming, openPicture, cwd, restore, sendFailureHidden = false }: {
+const ChatUserMessage = memo(function ChatUserMessage({ item, mediaPaths, onRetry, streaming, openPicture, cwd, restore, textOnly, sendFailureHidden = false }: {
+  readonly textOnly?: boolean;
   readonly item: UserItem;
   /** The turn's own Failed line already says why this send was refused. */
   readonly sendFailureHidden?: boolean;
@@ -1807,7 +1808,7 @@ const ChatUserMessage = memo(function ChatUserMessage({ item, mediaPaths, onRetr
       {...(hasVoice ? { "data-voice-message": "true" } : {})}
     >
       {pictures.length > 0 && <PictureStrip compact part={{ id: item.id, paths: pictures, origin: "attached" }} onOpen={openPicture} />}
-      <FileCards paths={attachedFilesFrom(item.text)} inDesktop />
+      {!textOnly && <FileCards paths={attachedFilesFrom(item.text)} inDesktop />}
       <MediaStrip
         paths={mediaPaths.filter(path => mediaKind(path) !== "image")}
         align="end"
@@ -1840,7 +1841,7 @@ const EMPTY_MESSAGE_PATHS: Readonly<Record<string, ResolvedMessagePath>> = Objec
 const messagePathCache = new Map<string, Readonly<Record<string, ResolvedMessagePath>>>();
 
 type AssistantRunProps = Pick<ComponentProps<typeof Markdown>,
-  "incremental" | "runTurnComplete" | "runSessionId" | "runMessageId" | "runPlatform" | "terminalAvailable" | "runShells">;
+  "inertLinks" | "incremental" | "runTurnComplete" | "runSessionId" | "runMessageId" | "runPlatform" | "terminalAvailable" | "runShells">;
 
 const AssistantMarkdown = memo(function AssistantMarkdown({ text, live, cwd, onMedia, inDesktop = false, ...run }: {
   readonly text: string;
@@ -1898,6 +1899,7 @@ function SessionOpening({ sessionKey }: { readonly sessionKey?: string }): React
 
 export function Transcript({
   items: rawItems,
+  textOnly = false,
   opening = false,
   announcedError,
   streaming,
@@ -1929,6 +1931,8 @@ export function Transcript({
   unanswered,
 }: {
   readonly items: readonly TranscriptItem[];
+  /** A browser has no local media protocol, native file handler or browser pane. */
+  readonly textOnly?: boolean;
   /** Timeline: controls under a person's message (the turn's restore). Absent: nothing is drawn. */
   readonly userTools?: (item: Extract<TranscriptItem, { kind: "user" }>) => ReactNode;
   readonly opening?: boolean;
@@ -2006,7 +2010,7 @@ export function Transcript({
     [rawItems, streaming, timeline, timelineExtras],
   );
   // Work this chat handed to other agents (delegation): drawn on the turn that started it.
-  const delegationJobs = useDelegationJobs(timeline);
+  const delegationJobs = useDelegationJobs(timeline && !textOnly);
   const continuedNoticesRef = useRef(new Set<string>());
   useEffect(() => {
     continuedNoticesRef.current.clear();
@@ -2103,7 +2107,7 @@ export function Transcript({
   // Consecutive media-only tool items merge into one scrollable strip.
   const pictureReferences = new Map<string, string[]>();
   const mediaByItem = new Map<string, string[]>();
-  {
+  if (!textOnly) {
     let seen = new Set<string>();
     let previousMediaTool: string | null = null;
     for (const item of items) {
@@ -2176,7 +2180,7 @@ export function Transcript({
      in their closing summary, and a second card says nothing new. */
   const linksByItem = new Map<string, string[]>();
   const localPages: string[] = [];
-  {
+  if (!textOnly) {
     const seen = new Set<string>();
     for (const item of items) {
       if (item.kind !== "assistant") continue;
@@ -2883,7 +2887,7 @@ export function Transcript({
               const sentAt = times?.get(item.id);
               return <Fragment key={item.id}>
                 {sentAt !== undefined && <TurnTime at={sentAt} />}
-                <ChatUserMessage item={item} mediaPaths={mediaPaths} cwd={cwd} openPicture={openPicture}
+                <ChatUserMessage item={item} textOnly={textOnly} mediaPaths={mediaPaths} cwd={cwd} openPicture={openPicture}
                   restore={userTools?.(item)} onRetry={failed ? onRetry : undefined} streaming={failed && streaming}
                   sendFailureHidden={failed && (plan?.hiddenSendFailures.has(item.id) ?? false)} />
               </Fragment>;
@@ -2910,7 +2914,7 @@ export function Transcript({
                 {...(hasVoice ? { "data-voice-message": "true" } : {})}
               >
                 {bubble}
-                <FileCards paths={attachedFilesFrom(item.text)} />
+                {!textOnly && <FileCards paths={attachedFilesFrom(item.text)} />}
                 {item.delivery === "failed" && (
                   <div className="msg-send-failed">
                     <span>{item.failure ?? "Message was not sent."}</span>
@@ -2955,6 +2959,7 @@ export function Transcript({
               <div className="msg-assistant" key={item.id} data-item-id={item.id}>
                 <AssistantMarkdown
                   incremental={timeline}
+                  inertLinks={textOnly}
                   inDesktop={timeline}
                   text={markdownOf(item, showCostInGoals)}
                   live={streaming && lastAssistant?.id === item.id}
@@ -3015,7 +3020,7 @@ export function Transcript({
                 {paths.length > 0 ? (
                   <MediaStrip paths={paths} onOpen={openPicture} cwd={cwd} />
                 ) : null}
-                {item.displayAttachments?.filter(a => !groupedTools.has(item.id) || a.kind !== "image").map((attachment, index) => <DisplayAttachment key={`${attachment.id}:${index}`} attachment={attachment} toolName={item.toolName} sessionId={sessionKey} onOpenImage={openPicture} />)}
+                {!textOnly && item.displayAttachments?.filter(a => !groupedTools.has(item.id) || a.kind !== "image").map((attachment, index) => <DisplayAttachment key={`${attachment.id}:${index}`} attachment={attachment} toolName={item.toolName} sessionId={sessionKey} onOpenImage={openPicture} />)}
               </Fragment>
             );
           }

@@ -72,6 +72,14 @@ export class WorkAnswers {
     while (this.#asked.size > MOST) this.#asked.delete(this.#asked.keys().next().value!);
   }
 
+  /** Keep the chat's question, with the new figures and only the new id able to answer it. */
+  replace(id: string, next: string, expiresAt: number, figures?: string): void {
+    const entry = this.#asked.get(id);
+    if (!entry || entry.answer) return;
+    this.#asked.delete(id);
+    this.asked(next, entry.agentId, entry.action, entry.what, expiresAt, figures);
+  }
+
   /** The person answered the card `id` (on the card in its chat or in Market). */
   answered(id: unknown, approve: boolean, failure?: string): void {
     if (typeof id !== "string") return;
@@ -80,6 +88,7 @@ export class WorkAnswers {
     while (this.#outcomes.size > MOST) this.#outcomes.delete(this.#outcomes.keys().next().value!);
     const entry = this.#asked.get(id);
     if (entry === undefined) return;
+    entry.told = false;
     if (failure !== undefined) entry.answer = { kind: "failed", words: `The person said yes, and it did not go through: ${failure}` };
     else entry.answer = approve
       ? { kind: "approved", words: `${DONE_WORDS[entry.action] ?? "The person approved it."}${entry.figures ? ` ${entry.figures.replace(/^Its card says: Moves /, "What moved: ")}` : ""}` }
@@ -100,14 +109,14 @@ export class WorkAnswers {
       if (entry.answer !== undefined) {
         out.push({ card: entry.what, outcome: entry.answer.kind, message: entry.answer.words });
         entry.told = true;
-      } else if (entry.expiresAt !== null && now > entry.expiresAt) {
-        out.push({ card: entry.what, outcome: "lapsed", message: "Nobody answered it in time. Nothing was done; ask again for a new card." });
-        this.#asked.delete(id);
+      } else if (entry.expiresAt !== null && now >= entry.expiresAt) {
+        out.push({ card: entry.what, outcome: "lapsed", message: "The price lapsed. Tell the person to check the card in Market." });
+        entry.told = true;
       } else {
         out.push({ card: entry.what, outcome: "waiting", message: "The person has not answered its card yet. It is under Waiting for you in Market." });
       }
     }
-    for (const [id, entry] of this.#asked) if (entry.told) this.#asked.delete(id);
+    for (const [id, entry] of this.#asked) if (entry.told && entry.answer) this.#asked.delete(id);
     return out;
   }
 }

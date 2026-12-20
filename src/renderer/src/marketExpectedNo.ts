@@ -13,9 +13,10 @@
 /** A Market tool by its name in any chat: `market_work`, `mcp__agenc-market__market_work`. */
 const MARKET_TOOL = /(?:^|[_.:-])(market_(?:hire|post|work|offer))$/;
 
-/** The person's own no, and the "not yet" answers the agent can act on. */
+/** The person's own no, a card nobody answered, and the "not yet" answers the agent can act on. */
 const EXPECTED_MESSAGES: readonly RegExp[] = [
   /^The user declined this (?:hire|request)\. Nothing was spent\./,
+  /^Nobody approved this in time\. Nothing was spent\./,
   /^The user said no\. Nothing was sent\./,
   /^The user stopped service setup\./,
   /^Turn on Earns for this agent\b/,

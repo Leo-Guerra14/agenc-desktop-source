@@ -27,7 +27,7 @@ import type {
 } from "../../../../vendor/agenc-wallet/types.js";
 import type { MarketBackupInfo, MarketEarningState, MarketJobDoors, MarketJobDoorsState, MarketJobWorker, MarketJobWorkerState, MarketPlaceUse } from "../../../../shared/market.js";
 import { isOutsideAgentScope, receiptAmount, usdcUnits, validListingPeriod } from "../../../../shared/market.js";
-import { UNREAD_BALANCE, balanceUnread, dayText, dollarsText, marketBalanceTotal, marketCall, marketDollars, marketMessage, openTakeJobsSettings, parseDollars, serviceWords, timeAgo, type MarketData } from "../../market.js";
+import { UNREAD_BALANCE, balancesBusy, balanceUnread, dayText, dollarsText, marketBalanceTotal, marketCall, marketDollars, marketMessage, openTakeJobsSettings, parseDollars, serviceWords, timeAgo, type MarketData } from "../../market.js";
 import { CurrencyChoice, UsdcInput } from "./CurrencyChoice.js";
 import { exactAmount, formatUsd, parseUsdc, USDC_MINT } from "../../../../vendor/agenc-wallet/format.js";
 import { ActionError, CopyButton, DollarInput, MarketSelect, Sheet, isZero, plainDollars, useAction } from "./parts.js";
@@ -49,7 +49,10 @@ export interface MarketProject {
 const ADDRESS = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 const UNREAD_USDC = "USDC unavailable";
 /** The Solana connection is paused and no earlier figure is kept (`withLastUsdc`): never a total without a word. */
-const READING_USDC = "USDC is being read";
+function readingUsdc(overview: WalletOverview, total = false) {
+  if (balancesBusy(overview)) return total ? "Connection busy. USDC is not counted yet." : "Connection busy. USDC is not checked yet.";
+  return total ? "USDC is being read, not counted yet" : "USDC is being read";
+}
 
 function showsUsdc(overview: WalletOverview, account: Pick<AgentView, "usdcBalance"> = overview.main): boolean {
   return overview.usdcEnabled || account.usdcBalance != null;
@@ -121,6 +124,8 @@ export async function freshUsdcAmount(
 ) {
   const overview = await marketCall("overview", { fresh: true });
   const source = agentId === undefined ? overview.main : overview.agents.find(agent => agent.id === agentId);
+  if (overview.network === network && source?.address === address && balancesBusy(overview))
+    throw new Error("The connection is busy. Try again in a moment.");
   if (overview.offline || overview.network !== network || source?.address !== address || !source.usdcBalance)
     throw new Error(UNREAD_USDC);
   const units = usdcUnits(source.usdcBalance);
@@ -218,7 +223,7 @@ function BalanceCard({ data, practice, fee, onWantFee, refresh }: {
           {!unread && showUsdc && " "}
           {main.usdcBalance
             ? <><BalanceAmount amount={main.usdcBalance} />{frozen(main) && " frozen"}</>
-            : showUsdc && <span className="market-currency-unavailable">{waitsForUsdc(overview, main) ? `${READING_USDC}, not counted yet` : UNREAD_USDC}</span>}
+            : showUsdc && <span className="market-currency-unavailable">{waitsForUsdc(overview, main) ? readingUsdc(overview, true) : UNREAD_USDC}</span>}
         </small>
       )}
       {main.usdcReadAt !== undefined && <small>USDC updated {timeAgo(main.usdcReadAt)}.</small>}
@@ -249,7 +254,7 @@ function BalanceCard({ data, practice, fee, onWantFee, refresh }: {
   const agents = overview.agents.map(agent => withLastUsdc(overview.network, agent));
   const waits = agents.some(agent => waitsForUsdc(overview, agent));
   const withAgents = usdcTotal(waits || agents.some(agent => showsUsdc(overview, agent)) ? agents.map(agent => agent.usdcBalance) : [],
-    waits ? `${READING_USDC}, not counted yet` : undefined);
+    waits ? readingUsdc(overview, true) : undefined);
   const oldest = Math.min(...agents.map(agent => agent.usdcReadAt ?? Infinity));
   const groups = [
     {
@@ -339,8 +344,8 @@ function BalanceCard({ data, practice, fee, onWantFee, refresh }: {
                 </p>
                 <p className="market-muted">Use the Solana network. Keep a little SOL for fees and rent.</p>
                 {frozen(overview.main) && <p>The USDC account is frozen. It cannot receive USDC.</p>}
-                {acceptsUsdc && !overview.main.usdcBalance && <p>The USDC balance is unavailable. Check again before sending USDC.</p>}
-                {acceptsUsdc && !overview.usdcEnabled && <p>USDC jobs are unavailable.</p>}
+                {acceptsUsdc && !overview.main.usdcBalance && <p>{balancesBusy(overview) ? "The connection is busy." : "The USDC balance is unavailable."} Check again before sending USDC.</p>}
+                {acceptsUsdc && !overview.usdcEnabled && !balancesBusy(overview) && <p>USDC jobs are unavailable.</p>}
               </div>
             </div>
           )}
@@ -1228,7 +1233,7 @@ function AgentRow({ data, agent, usedInChats, projects, earning, earningState, k
     unread ? (showUsdc ? UNREAD_BALANCE : "balance unavailable") : balance ? `${balance} to spend` : exactAmount(agent.balance),
     showUsdc && (usdcBalance && usdcKnown
       ? receiptAmount(usdcBalance) + (usdcFrozen ? " frozen" : "") + (usdcReadAt === undefined ? "" : `, updated ${timeAgo(usdcReadAt)}`)
-      : waits ? READING_USDC : UNREAD_USDC),
+      : waits ? readingUsdc(data.overview) : UNREAD_USDC),
     agent.usdcHeld && !isZero(agent.usdcHeld) && `held ${receiptAmount(agent.usdcHeld)} for jobs requested by this agent`,
     agent.usdcSpent && !isZero(agent.usdcSpent) && `spent ${receiptAmount(agent.usdcSpent)} on jobs requested by this agent`,
     agent.usdcEarned && !isZero(agent.usdcEarned) && `earned ${receiptAmount(agent.usdcEarned)}`,

@@ -37,7 +37,7 @@ beforeAll(async () => {
       const out = { justShown: notes().every(Boolean) };
       await sleep(900);
       out.settledNote = notes().some(Boolean);
-      const yes = [...document.querySelectorAll("article")].map(card => [...card.querySelectorAll("button")].find(b => b.textContent.trim() === "Approve"));
+      const yes = [...document.querySelectorAll("article")].map(card => [...card.querySelectorAll("button")].find(b => b.textContent.trim() === "Approve $5.02 from Agent's own money"));
       yes[0].click(); await sleep(10); yes[1].click(); await sleep(60);
       out.heldClick = { decided: [...decided], note: notes()[1] };
       await sleep(900);
@@ -48,7 +48,7 @@ beforeAll(async () => {
       await sleep(900);
       const toast = document.querySelector(".market-toast");
       const bounds = toast.getBoundingClientRect();
-      out.fileActionsVisible = ["Approve", "No thanks"].every(label => {
+      out.fileActionsVisible = ["Approve $5.02 from Agent's own money", "No thanks"].every(label => {
         const button = [...toast.querySelectorAll("button")].find(b => b.textContent.trim() === label);
         const box = button.getBoundingClientRect();
         return !button.disabled && box.top >= bounds.top && box.bottom <= Math.min(innerHeight, bounds.bottom)

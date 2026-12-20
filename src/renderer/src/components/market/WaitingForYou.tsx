@@ -14,7 +14,7 @@
 import { jobTitle } from "../../../../shared/jobTitle.js";
 import { useId, useState, type ReactNode } from "react";
 import type { JobLink, RecoveryView, JobAction } from "../../../../vendor/agenc-wallet/business.js";
-import { formatUsd, formatWait } from "../../../../vendor/agenc-wallet/format.js";
+import { formatUsd, formatWait, USDC_MINT } from "../../../../vendor/agenc-wallet/format.js";
 import type { ApprovalView, JobView, WorkerQuote } from "../../../../vendor/agenc-wallet/types.js";
 import { setupCardId, type MarketOfferAsk, type WorkerSetupCard } from "../../../../shared/market.js";
 import { marketDollars, marketMessage, setEarning, useNow, type EarnsNotBackRow, type MarketData } from "../../market.js";
@@ -23,7 +23,9 @@ import { askedBySelf, forgetAsked, lookedAtAsked } from "./askedBySelf.js";
 import { BusinessRestore } from "./BusinessRestore.js";
 import { InboxDetails, inboxLine } from "./JobInbox.js";
 import { WorkApproval } from "./MarketWorkerJobs.js";
-import { ApprovalCard, OfferAskCard } from "./parts.js";
+import { useWorkQuote, workNeedsAnswer, workSlot } from "./workQuoteExpiry.js";
+import { ApprovalCard, LapsedPrice, OfferAskCard } from "./parts.js";
+import { shortApprovalCard } from "./chatCardWords.js";
 import { disputeNeed, jobStatusText } from "./turnDown.js";
 import { lastTryWords } from "./roomResultWords.js";
 import type { MarketNotice } from "./takeWords.js";
@@ -37,6 +39,7 @@ export const WAITING_SHOWN = 3;
 /** One thing that waits for the person. */
 export interface WaitingRow {
   readonly key: string;
+  readonly work?: WorkerQuote;
   /** What it is, in a few words. */
   readonly title: string;
   /** Who asks, the amount and when, each a short phrase; empty ones are left out. */
@@ -86,10 +89,13 @@ function approvalRow(approval: ApprovalView, onDecide: (approve: boolean) => Pro
   const postKind = approval.contestCosts ? "contest" : "request";
   const title = approval.service === null ? `Post a ${postKind}` : `Hire ${approval.service.name}`;
   const price = marketDollars(approval.price);
+  const amount = approval.price?.mint === USDC_MINT
+    ? shortApprovalCard(approval).total
+    : price === null ? null : `${price} ${approval.service === null ? "reward" : "price"}`;
   return {
     key: `approval:${approval.id}`,
     title,
-    meta: [approval.agentId === "" ? "You asked" : `${approval.agentName} asks`, price === null ? null : `${price} ${approval.service === null ? "reward" : "price"}`],
+    meta: [approval.agentId === "" ? "You asked" : `${approval.agentName} asks`, amount],
     note: null,
     action: { label: "Review", details: <ApprovalCard approval={approval} onDecide={onDecide} /> },
   };
@@ -109,14 +115,15 @@ function offerRow(ask: MarketOfferAsk, onDecide: (approve: boolean) => Promise<v
 function workRow(quote: WorkerQuote, name: string, refresh: () => void, onNotice: MarketNotice): WaitingRow {
   const reward = marketDollars(quote.job.reward);
   return {
-    key: `work:${quote.id}`,
+    key: `work:${workSlot(quote)}`,
+    work: quote,
     title: `${quote.job.cleanup ? "Close an expired claim" : WORK_TITLES[quote.action]}: ${jobTitle(quote.job.title)}`,
     meta: [`${name} asks`, reward === null ? null : `${reward} pay`],
     // A card that comes back after a try that did not go through says so first (0.1.23).
     note: lastTryWords(quote.lastTry) ?? (quote.action !== "submit" ? null
       : quote.job.proposal ? "Agent proposal. Review it before replacing your work."
       : quote.job.ownDeliveryText !== undefined ? "Your delivery is ready for review." : "The room's result is ready."),
-    action: { label: "Review", details: <WorkApproval quote={quote} name={name} refresh={refresh} onNotice={onNotice} /> },
+    action: { label: "Review", details: <WorkApproval key={quote.id} quote={quote} name={name} refresh={refresh} onNotice={onNotice} /> },
   };
 }
 
@@ -222,17 +229,18 @@ export function waitingInbox(
   });
 }
 
-/**
- * How many rows "Waiting for you" shows: the sidebar badge counts the very
- * rows the list draws, so the two never differ.
- */
+/** A closed card can still be dismissed, but needs no decision. */
+function actionableCount(rows: readonly WaitingRow[], now: number): number {
+  return rows.filter(row => !row.work || workNeedsAnswer(row.work, now)).length;
+}
+
 export type WaitingData = Pick<MarketData, "approvals" | "buying" | "working" | "inbox" | "recovery" | "workerSetup" | "workAsks" | "offerAsks" | "earnsNotBack">;
 
 export function waitingCount(data: WaitingData, now: number): number {
-  return waitingRows({
+  return actionableCount(waitingRows({
     data, names: new Map(), now, onDecide: async () => {}, onDecideOffer: async () => {},
     onLook: () => {}, open: () => {}, refresh: () => {}, onNotice: () => {},
-  }).length;
+  }), now);
 }
 
 /** Everything that waits, in the order it is shown: money first, then what to look at, then reminders. */
@@ -255,7 +263,7 @@ export function waitingRows({ data, names, now, onDecide, onDecideOffer, onLook,
   for (const approval of data.approvals) rows.push(approvalRow(approval, (approve) => onDecide(approval.id, approve)));
   // A change Market is still working on waits for nobody: it is not a row to answer.
   for (const ask of (data.offerAsks ?? []).filter((entry) => entry.underWay !== true)) rows.push(offerRow(ask, (approve) => onDecideOffer(ask.id, approve, ask.quote?.quoteId)));
-  for (const quote of data.workAsks ?? []) rows.push(workRow(quote, names.get(quote.agentId) ?? "agent", refresh, onNotice));
+  for (const quote of data.workAsks ?? []) rows.push(workRow(quote, names.get(quote.agentId) ?? quote.agentId, refresh, onNotice));
   for (const row of data.earnsNotBack ?? []) rows.push(earnsRow(row, onHome, refresh));
   const delivered = data.buying.filter((entry) => entry.status === "delivered");
   for (const job of delivered) {
@@ -305,17 +313,19 @@ export function waitingRows({ data, names, now, onDecide, onDecideOffer, onLook,
 
 function Row({ row, open, onToggle }: { readonly row: WaitingRow; readonly open: boolean; readonly onToggle: () => void }) {
   const detailsId = useId();
+  const { card, expired } = useWorkQuote<HTMLDivElement>(row.work, !!row.work);
+  const lapse = expired && row.work;
   const meta = row.meta.filter((part): part is string => part !== null && part !== "");
   const { action } = row;
   const opens = "details" in action;
   const body = opens ? action.details : row.more;
   return (
     <li className={`market-wait-row market-need${open ? " open" : ""}`} aria-label={row.title}>
-      <div className="market-wait-line">
+      <div ref={card} className="market-wait-line" data-work={row.work ? "" : undefined}>
         <div className="market-wait-text">
           <strong>{row.title}</strong>
           {meta.length > 0 && <span className="market-wait-meta">{meta.join(" · ")}</span>}
-          {row.note !== null && <span className="market-wait-note">{row.note}</span>}
+          {!lapse && row.note !== null && <span className="market-wait-note">{row.note}</span>}
         </div>
         <div className="market-wait-actions">
           {!opens && row.more !== undefined && (
@@ -323,7 +333,7 @@ function Row({ row, open, onToggle }: { readonly row: WaitingRow; readonly open:
               {open ? "Hide details" : "Details"}
             </button>
           )}
-          {opens ? (
+          {lapse && !open ? <LapsedPrice quote={lapse} onReady={onToggle} /> : opens ? (
             <button type="button" className={`market-button${open ? "" : " market-button-primary"} market-wait-more`} aria-expanded={open} aria-controls={detailsId} onClick={onToggle}>
               {open ? "Hide" : action.label}
             </button>
@@ -332,8 +342,8 @@ function Row({ row, open, onToggle }: { readonly row: WaitingRow; readonly open:
           )}
         </div>
       </div>
-      {/* Kept mounted while closed: a card keeps its own state (a quote being refreshed, an error) across a Hide. */}
-      {body !== undefined && <div className="market-wait-details" id={detailsId} hidden={!open}>{body}</div>}
+      {/* Keep live details mounted across a Hide. A closed lapsed row has one price button, in its header. */}
+      {body !== undefined && (!lapse || open) && <div className="market-wait-details" id={detailsId} hidden={!open}>{body}</div>}
     </li>
   );
 }
@@ -355,7 +365,7 @@ export function WaitingList({ rows }: { readonly rows: readonly WaitingRow[] }) 
       <h3 id="market-needs-title" tabIndex={-1}>
         <span className="market-needs-dot" aria-hidden="true" />
         Waiting for you
-        <span className="market-count">{rows.length}</span>
+        <span className="market-count">{actionableCount(rows, Date.now())}</span>
       </h3>
       <ul className="market-wait-list market-approvals">
         {shown.map((row) => <Row key={row.key} row={row} open={opened.has(row.key)} onToggle={() => toggle(row.key)} />)}

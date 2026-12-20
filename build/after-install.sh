@@ -22,14 +22,23 @@ fi
 chown root:root "$runtime"
 chmod 0755 "$runtime"
 
+app='/opt/${sanitizedProductName}/${executable}'
+launcher="$app-launcher"
 if command -v update-alternatives >/dev/null 2>&1; then
     if [ -L '/usr/bin/${executable}' ] && [ -e '/usr/bin/${executable}' ] &&
        [ "$(readlink '/usr/bin/${executable}')" != '/etc/alternatives/${executable}' ]; then
         rm -f '/usr/bin/${executable}'
     fi
-    update-alternatives --install '/usr/bin/${executable}' '${executable}' '/opt/${sanitizedProductName}/${executable}' 100
+    update-alternatives --install '/usr/bin/${executable}' '${executable}' "$launcher" 100
+    # Up to 0.1.36 the binary itself was registered at the same priority.
+    # Move a manual choice of that binary before retiring the old entry.
+    if [ "$(readlink '/etc/alternatives/${executable}')" = "$app" ] &&
+       LC_ALL=C update-alternatives --query '${executable}' | grep -qx 'Status: manual'; then
+        update-alternatives --set '${executable}' "$launcher"
+    fi
+    update-alternatives --remove '${executable}' "$app"
 else
-    ln -sf '/opt/${sanitizedProductName}/${executable}' '/usr/bin/${executable}'
+    ln -sf "$launcher" '/usr/bin/${executable}'
 fi
 
 if command -v update-mime-database >/dev/null 2>&1; then

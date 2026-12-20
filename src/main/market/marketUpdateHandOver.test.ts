@@ -30,12 +30,13 @@ type Job = "busy" | "idle" | "unreadable" | "silent";
 const PIN_031 = "05084d786762f042edbafb260b2b5e546393b7d1de18a752d0e5ed0df81f8c1e";
 const PIN_025 = "9bc296b9314117c3d9d35359fbe36bd7f6db1eab6d8d6ad123966ffa5fcfd361";
 /** The wallet programs released since, newest first (marketHost.ts). */
+const PIN_037 = "6a44d0052f24d07446c6d51504b6f6eb5bfa305f2c9a04a4e8283915d8bb904a";
 const PIN_036 = "b3012ae6dd9ec304ca298df7dba6dc6003d180a7cec8a42bb2b0aaa18e2b8526";
 const PIN_035 = "f47af632e5d6b4e73677577e21f35ba458bcfa6c4839b84ed3e7c01d5353a7fb";
 const PIN_034 = "c94358e7503c9ecf1d08ed4eaf61b049495e87d74bfc11878d2d904b9029dce0";
 const PIN_033 = "b608bcd894587bc13842fcdab99595ebe755f0e27f881641f5800e0223b365fa";
 const PIN_032 = "8e6a4f0cf7f9b82059828dd37f4dcbd0ae642568e4e3161ac90983a50648cfcb";
-const RELEASED = [PIN_036, PIN_035, PIN_034, PIN_033, PIN_032, PIN_031];
+const RELEASED = [PIN_037, PIN_036, PIN_035, PIN_034, PIN_033, PIN_032, PIN_031];
 const ROTATED = "-12345678-1234-1234-1234-123456789abc";
 type Fault = "locked" | "bad hello" | "bad proof" | "wrong socket" | "wrong owner";
 
@@ -352,7 +353,7 @@ async function profile(job: () => Job, options: Replies & {
   };
   const log: string[] = [];
   const hosts: MarketHost[] = [];
-  const open = async (awaitStartup: boolean | "closed" = true, entry?: MarketServiceEntry): Promise<MarketHost> => {
+  const open = async (awaitStartup: boolean | "closed" = true, entry?: MarketServiceEntry, desktopVersion?: string): Promise<MarketHost> => {
     const bind = async (target: WalletProcessTarget) => {
       expect(target.pid).toBe(process.pid);
       expect(target.socket).toBe(socketPath);
@@ -377,6 +378,7 @@ async function profile(job: () => Job, options: Replies & {
     };
     const host = new MarketHost({
       userDataPath,
+      desktopVersion,
       resolveService: () => entry ?? { file: reader, kind: "checkout" },
       bindUpdateProcess: options.retainedOnly ? async () => { throw new Error("backlog full"); } : bind,
       pinUpdateProcess: options.retainedOnly ? async () => ({ closed: false, close: async () => {}, bind }) : undefined,
@@ -695,6 +697,59 @@ wallets("decisions while the previous wallet finishes work", () => {
   });
 });
 
+wallets("opening an older app over a newer wallet", () => {
+  async function tryOlder(test: Awaited<ReturnType<typeof profile>>, entry: MarketServiceEntry) {
+    const host = await test.open("closed", entry, "0.1.36");
+    const opening = vi.spyOn(unlock, "openBackgroundWallet");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const start = host.ensureStarted();
+      await until(() => opening.mock.calls.length > 1 || host.state.status === "unavailable", "looking for the newer wallet");
+      vi.setSystemTime(Date.now() + 31_000);
+      await start;
+    } finally { vi.useRealTimers(); opening.mockRestore(); }
+    expect(await host.roomWalletPid()).toBeNull();
+    expect(test.stops()).toBe(0);
+    expect(test.running()).toBe(true);
+    expect(test.claims.held()).toBe(false);
+    return host.state;
+  }
+
+  it.each(["", ROTATED])("identifies 0.1.37 from its proven socket on registration '%s' without using it", async suffix => {
+    const test = await profile(() => "busy", { resident: { digest: PIN_037 }, suffix });
+    const state = await tryOlder(test, { ...test.bundle("previous"), sha256: PIN_036 });
+    expect(state).toMatchObject({ status: "unavailable", message: "The wallet from AgenC 0.1.37 is running. Open AgenC 0.1.37 or newer to use Market." });
+    expect(test.builds[0]!.frames).toEqual(["hello", "prove"]);
+    expect(test.builds[0]!.calls).toEqual([]);
+    expect(test.steps).toEqual([]);
+  });
+
+  it("does not name a newer release on a bad proof", async () => {
+    const test = await profile(() => "busy", { resident: { digest: PIN_037, fault: "bad proof" } });
+    const state = await tryOlder(test, { ...test.bundle("previous"), sha256: PIN_036 });
+    expect(test.builds[0]!.frames).toEqual(["hello", "prove"]);
+    expect(state.status).toBe("error");
+    expect(state.message).not.toContain("0.1.37");
+    expect(test.steps).toEqual([]);
+  });
+
+  it("names a later release without probing its unknown socket and forgets it on process replacement", async () => {
+    const test = await profile(() => "busy", { suffix: ROTATED });
+    const newer = await test.open(true, test.bundle("future"), "0.1.40");
+    expect(newer.state.status).toBe("ready");
+    await newer.stop();
+    const before = [...test.builds[0]!.frames];
+    const previous = test.bundle("previous");
+    const state = await tryOlder(test, previous);
+    expect(state).toMatchObject({ status: "unavailable", message: "The wallet from AgenC 0.1.40 is running. Open AgenC 0.1.40 or newer to use Market." });
+    expect(test.builds[0]!.frames).toEqual(before);
+    await test.restartResident();
+    const other = await tryOlder(test, previous);
+    expect(other.message).not.toContain("0.1.40");
+    expect(test.builds[1]!.frames).toEqual([]);
+  });
+});
+
 wallets("a change of wallet pin", () => {
   it("drains before installation and starts only the selected digest on relaunch", async () => {
     let job: Job = "idle";
@@ -740,6 +795,8 @@ wallets("a change of wallet pin", () => {
     { release: "0.1.35", digest: PIN_035, name: "rotated", suffix: ROTATED, table: "A".repeat(43) },
     { release: "0.1.36", digest: PIN_036, name: "original", suffix: "", table: "A".repeat(43) },
     { release: "0.1.36", digest: PIN_036, name: "rotated", suffix: ROTATED, table: "A".repeat(43) },
+    { release: "0.1.37", digest: PIN_037, name: "original", suffix: "", table: "A".repeat(43) },
+    { release: "0.1.37", digest: PIN_037, name: "rotated", suffix: ROTATED, table: "A".repeat(43) },
   ])("drains an open $release wallet on its $name registration", async ({ digest, suffix, table }) => {
     let job: Job = "busy";
     const test = await profile(() => job, { resident: { digest }, suffix, mainnetUsdcTable: table });
@@ -789,9 +846,10 @@ wallets("a change of wallet pin", () => {
     expect(test.stops()).toBe(1);
   }, 15_000);
 
-  it("drains another 0.1.31 generation after an earlier handover in this host", async () => {
-    const test = await profile(() => "idle", { resident: { digest: PIN_031 } });
-    const host = await test.open(true, test.bundle("successor"));
+  it.each([["0.1.31", PIN_031], ["0.1.37", PIN_037]])("drains another %s generation after an earlier handover in this host", async (_, digest) => {
+    const test = await profile(() => "idle", { resident: { digest } });
+    const host = await test.open(false, test.bundle("successor"));
+    await expect.poll(() => test.builds[0]!.frames, { timeout: 2500 }).toEqual(["hello", "prove"]);
     await until(() => test.builds.length === 2 && host.state.status === "ready", "first replacement");
     await test.restartResident();
     test.claims.job("working");
@@ -1177,6 +1235,31 @@ wallets("the background wallet at an update (0.1.20 D5)", () => {
     const test = await profile(() => "idle", { unsupported: true });
     const host = await test.open("closed");
     expect(await host.handOverForUpdate()).toEqual({ ok: false, message: HANDOVER_WORDS.unsupported });
+    expect(test.claims.held()).toBe(false);
+  });
+
+  it("closes offline with 0.1.37 only after its last delivery, without another ordinary overview", async () => {
+    const test = await profile(() => "unreadable", { resident: { digest: PIN_037 } });
+    test.claims.job("submitting");
+    const host = await test.open(true, test.bundle("successor"));
+    await until(() => test.claims.held() && host.state.message === HANDOVER_WORDS.submitting, "last delivery");
+    const cancel = new AbortController();
+    let done = false;
+    let waiting = false;
+    const quit = host.finishPaidJobs(() => { waiting = true; }, cancel.signal).then(() => { done = true; });
+    try {
+      await expect.poll(() => waiting, { timeout: 1000 }).toBe(true);
+      expect(done).toBe(false);
+      test.claims.job(null);
+      await expect.poll(() => done, { timeout: 1000 }).toBe(true);
+      expect(test.steps).toEqual([]);
+      expect(test.claims.held()).toBe(true);
+      expect(test.builds[0]!.calls.filter(([method]) => method === "overview")).toHaveLength(1);
+    } finally {
+      cancel.abort();
+      await quit;
+      host.resumeAfterQuit();
+    }
     expect(test.claims.held()).toBe(false);
   });
 
@@ -1734,4 +1817,200 @@ it("follows the shipped decimal PID through migration to a directory lock", () =
     expect(paidClaims(data).retiring).toBe(true);
     undo();
   } finally { rmSync(profile, { recursive: true, force: true }); }
+});
+
+wallets("showing a decision held by the previous wallet", () => {
+  it("replaces a stale description without changing the hold and tolerates missing details on relaunch", async () => {
+    const test = await previous({ answer: method => method === "jobs.approve" });
+    const data = dirname(test.claims.lock);
+    const generation = paidClaims(data).generation!;
+    const digest = createHash("sha256").update("job:job_1").digest("hex");
+    const file = join(data, "update-handover", `decision-${generation}-${digest}.json`);
+    writeFileSync(file, JSON.stringify({ jobId: "job_1", method: "jobs.refund", since: 1 }));
+    const start = Date.now();
+    const payment = test.host.call("jobs.approve", { jobId: "job_1", quoteId: "private" });
+    await until(() => test.old.calls.some(([m]) => m === "jobs.approve"), "payment started");
+    const waits = test.host.state.waitingDecisions;
+    await test.host.stop();
+    await payment;
+    expect(waits?.[0]?.action).toBe("Payment");
+    expect(waits![0]!.since).toBeGreaterThanOrEqual(start);
+    expect(readFileSync(file, "utf8")).not.toContain("private");
+    rmSync(file);
+    clearPreviousHolds(data);
+    test.claims.job(null);
+    const again = await test.open(true, test.entry);
+    await until(() => again.state.message === HANDOVER_WORDS.deciding, "waiting for a decision");
+    expect(again.state.waitingDecisions).toEqual([{ action: "Market decision", since: null }]);
+    expect((await again.call("jobs.refund", { jobId: "job_1" })).ok).toBe(false);
+    expect(test.stops()).toBe(0);
+  });
+
+  it("keeps the original action, job and start time across a lost answer and relaunch", async () => {
+    const test = await previous({ answer: method => method === "jobs.approve" });
+    const job = { jobId: "job_1", quoteId: "private-quote" };
+    const start = Date.now();
+    const pay = test.host.call("jobs.approve", job);
+    await until(() => test.old.calls.some(([m]) => m === "jobs.approve"), "payment started");
+    const waits = test.host.state.waitingDecisions;
+    await test.host.stop();
+    await pay;
+    expect(waits).toEqual([{ action: "Payment", jobId: "job_1", since: expect.any(Number) }]);
+    expect(waits![0]!.since).toBeGreaterThanOrEqual(start);
+    expect(waits![0]!.since).toBeLessThanOrEqual(Date.now());
+    clearPreviousHolds(dirname(test.claims.lock));
+    test.claims.job(null);
+    const again = await test.open(true, test.entry);
+    await until(() => again.state.message === HANDOVER_WORDS.deciding, "waiting for payment");
+    expect(again.state.waitingDecisions).toEqual(waits);
+    expect((await again.call("jobs.refund", { jobId: "job_1" })).ok).toBe(false);
+    expect(test.stops()).toBe(0);
+    expect(test.old.calls.filter(([method]) => method === "jobs.approve")).toHaveLength(1);
+    await test.restartResident();
+    await again.retry();
+    await until(() => test.stops() === 1 && again.state.status === "ready", "replacement");
+    expect(again.state.waitingDecisions ?? []).toEqual([]);
+  });
+
+  it("shows each outstanding action and removes only the answered one", async () => {
+    const replies = new Map<string, () => void>();
+    const test = await previous({ answer(method, _params, _agent, send) {
+      if (method !== "jobs.refund" && method !== "jobs.confirmReview") return false;
+      replies.set(method, () => send({}));
+      return true;
+    } });
+    const first = test.host.call("jobs.refund", { jobId: "other" });
+    const second = test.host.call("jobs.confirmReview", { jobId: "buyer", review: { action: "change", note: "keep private" } });
+    await until(() => replies.size === 2, "both dispatched");
+    const pending = test.host.state.waitingDecisions;
+    replies.get("jobs.refund")!();
+    await first;
+    const one = test.host.state.waitingDecisions;
+    replies.get("jobs.confirmReview")!();
+    await second;
+    expect(pending).toHaveLength(2);
+    expect(one).toEqual([{ action: "Change request", jobId: "buyer", since: expect.any(Number) }]);
+    expect(test.host.state.waitingDecisions ?? []).toEqual([]);
+    expect(test.stops()).toBe(0);
+  });
+});
+
+wallets("Market update boundaries", () => {
+  it("does not bind or stop a newer wallet during installation, even if Market was never opened", async () => {
+    const test = await profile(() => "idle");
+    const newer = await test.open(true, test.bundle("later"), "0.1.40");
+    expect(newer.state.status).toBe("ready");
+    await newer.stop();
+    const older = await test.open("closed", test.bundle("earlier"), "0.1.38");
+    const result = await older.handOverForUpdate();
+    expect(test.stops()).toBe(0);
+    expect(test.steps).toEqual(["start"]);
+    expect(test.claims.held()).toBe(false);
+    expect(result).toMatchObject({ ok: false, message: expect.stringContaining("0.1.40") });
+    await older.ensureStarted();
+    expect(older.state).toMatchObject({ status: "unavailable", message: expect.stringContaining("0.1.40") });
+  });
+
+  it("respects the newer owner's version across restarts even with an unchanged wallet program", async () => {
+    const test = await profile(() => "idle");
+    const entry = test.bundle("shared");
+    const later = await test.open(true, entry, "0.1.40");
+    await later.stop();
+    const before = [...test.builds[0]!.frames];
+    const earlier = await test.open(true, entry, "0.1.38");
+    expect(earlier.state).toMatchObject({ status: "unavailable", message: expect.stringContaining("0.1.40") });
+    expect(test.builds[0]!.frames).toEqual(before);
+    expect(test.stops()).toBe(0);
+  });
+
+  it("recognizes the packaged wallet from the next older pin on an idle registration", async () => {
+    const test = await profile(() => "idle", { resident: { digest: walletPin.bundle.sha256 } });
+    const host = await test.open("closed", { ...test.bundle("old"), sha256: PIN_037 }, "0.1.37");
+    const opening = vi.spyOn(unlock, "openBackgroundWallet");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const start = host.ensureStarted();
+      await until(() => opening.mock.calls.length > 1 || host.state.status === "unavailable", "probing a release");
+      vi.setSystemTime(Date.now() + 31_000);
+      await start;
+      expect(host.state).toMatchObject({ status: "unavailable", message: expect.stringContaining("0.1.38") });
+      expect(test.builds[0]!.calls).toEqual([]);
+      expect(test.steps).toEqual([]);
+    } finally { vi.useRealTimers(); opening.mockRestore(); }
+  });
+
+  it("names a refund already in flight when an installation starts and clears it on answer", async () => {
+    let finish: (() => void) | undefined;
+    const test = await profile(() => "idle", { answer(method, _params, _agent, send) {
+      if (method !== "jobs.refund") return false;
+      finish = () => send({});
+      return true;
+    } });
+    const host = await test.open(true, test.bundle("now"), "0.1.38");
+    const before = Date.now();
+    const refund = host.call("jobs.refund", { jobId: "job_2" });
+    await until(() => !!finish, "refund received");
+    const stop = new AbortController();
+    const lines: string[] = [];
+    const install = host.handOverForUpdate(stop.signal, line => lines.push(line));
+    await until(() => lines.includes(HANDOVER_WORDS.deciding), "install waits for refund");
+    const waits = host.state.waitingDecisions;
+    stop.abort();
+    await install;
+    finish!();
+    await refund;
+    expect(waits).toEqual([{ action: "Refund", jobId: "job_2", since: expect.any(Number) }]);
+    expect(waits![0]!.since).toBeGreaterThanOrEqual(before);
+    expect(host.state.waitingDecisions ?? []).toEqual([]);
+    expect(test.stops()).toBe(0);
+  });
+
+  it("preserves the held action through a backward clock step and a module reload", async () => {
+    const test = await profile(() => "idle", { resident: { digest: PIN_036 } });
+    const data = dirname(test.claims.lock);
+    const generation = paidClaims(data).generation!;
+    const { holdDecision } = await import("./updateHandover.js");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const since = Date.now();
+    const release = holdDecision(data, generation, "job:abc", "reject");
+    try {
+      vi.resetModules();
+      const { waitingDecisions } = await import("./updateHandover.js");
+      vi.setSystemTime(since - 60_000);
+      expect(waitingDecisions(data, generation)).toEqual([{ jobId: "abc", action: "Turn-down", since }]);
+      expect(paidClaims(data).status).toBe("deciding");
+    } finally { release(); vi.useRealTimers(); }
+  });
+});
+
+wallets("Market installation before opening the panel", () => {
+  it.each([undefined, "bad proof"] as const)("leaves an unlabelled later wallet alone with proof %s", async fault => {
+    const test = await profile(() => "idle", { resident: { digest: PIN_037, fault }, suffix: ROTATED });
+    const host = await test.open("closed", test.bundle("old"), "0.1.36");
+    const result = await host.handOverForUpdate();
+    expect(test.stops()).toBe(0);
+    expect(test.steps).toEqual([]);
+    expect(test.builds[0]!.frames).toEqual(["hello", "prove"]);
+    expect(test.builds[0]!.calls).toEqual([]);
+    expect(test.claims.held()).toBe(false);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.message.includes("0.1.37")).toBe(!fault);
+  });
+});
+
+wallets("Market installation with a later paid job", () => {
+  it("identifies a later busy wallet before pausing its admissions", async () => {
+    const test = await profile(() => "busy", { resident: { digest: PIN_037 } });
+    const host = await test.open("closed", test.bundle("old"), "0.1.36");
+    const abort = new AbortController();
+    let paused = false;
+    const result = await host.handOverForUpdate(abort.signal, line => {
+      paused ||= test.claims.held();
+      if (line === HANDOVER_WORDS.working) abort.abort();
+    });
+    expect(result).toMatchObject({ ok: false, message: expect.stringContaining("0.1.37") });
+    expect(paused).toBe(false);
+    expect(test.builds[0]!.calls).toEqual([]);
+    expect(test.steps).toEqual([]);
+  });
 });

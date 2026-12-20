@@ -28,7 +28,7 @@ import {
   spendAsk,
   type MarketToolHost,
 } from "./marketTools.js";
-import type { MarketOffersApi, OfferToolArgs } from "./marketOffers.js";
+import { MAX_OPEN_CALLS, type MarketOffersApi, type OfferToolArgs } from "./marketOffers.js";
 import { BOOK_FULL, BOOK_UNREADABLE, callKey, MarketCallBook, NOT_SAVED } from "./marketCalls.js";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1079,6 +1079,417 @@ function keyedWallet(options: { readonly needsApproval?: boolean; readonly refus
     },
   };
 }
+
+describe("busy Solana connection during a chat purchase", () => {
+  const hire = { name: "market_hire", arguments: { service: SERVICE.listing, request: "A haiku.", max_price_usd: 2 },
+    _meta: { "agenccode/toolUseId": "hire" } };
+  const post = { name: "market_post", arguments: { request: "A haiku.", reward_usd: 2 },
+    _meta: { "agenccode/toolUseId": "post" } };
+  const key = (id: string) => callKey("mainnet", "agent_1", "busy:" + id);
+  const busy = (retryAt?: number) => new WalletClientError("NETWORK", "Market could not reach the network.", undefined, retryAt);
+  const options = { sessionId: "busy" };
+  const connect = (call: Parameters<typeof walletWith>[0], calls = new MarketCallBook(null), oneJobPerKey = true) =>
+    session({ ...walletWith(call), calls, oneJobPerKey: () => oneJobPerKey }, options);
+
+  afterEach(() => { vi.useRealTimers(); });
+
+  it.each(["restored during the call", "wrong chat", "broken ID", "two keys", "missing terms"])("does not post again after an unreadable operation lookup (%s)", async fault => {
+    const folder = mkdtempSync(join(tmpdir(), "agenc-op-"));
+    closers.push(async () => rmSync(folder, { recursive: true, force: true }));
+    const file = join(folder, "calls.json");
+    const wallet = keyedWallet();
+    const args = { ...post.arguments, operation_id: "6f1c2a8e-7b9d-4c3e-9a1f-2b3c4d5e6f70" };
+    const send = (id: string) => ({ ...post, arguments: args, _meta: { "agenccode/toolUseId": id } });
+    const first = await connect(wallet.call, new MarketCallBook(file));
+    expect(textOf(await first.callTool(send("one")))).toMatchObject({ ok: true });
+    const saved = readFileSync(file, "utf8");
+    const damaged = JSON.parse(saved);
+    const entry = damaged.calls[0];
+    if (fault === "wrong chat") entry.operation = "other:" + args.operation_id;
+    if (fault === "broken ID") entry.operation = "busy:broken";
+    if (fault === "missing terms") {
+      delete entry.ask;
+      args.reward_usd = 3;
+    }
+    if (fault === "two keys") damaged.calls.push({ ...entry, key: key("other"), callId: "busy:other" });
+    writeFileSync(file, fault === "restored during the call" ? "{" : JSON.stringify(damaged));
+    const book = new MarketCallBook(file);
+    if (fault === "restored during the call") {
+      const read = book.usable.bind(book);
+      vi.spyOn(book, "usable").mockImplementationOnce(network => {
+        const usable = read(network);
+        writeFileSync(file, saved);
+        return usable;
+      });
+    }
+    const again = await connect(wallet.call, book);
+    const answer = textOf(await again.callTool(send("two")));
+    expect(wallet.jobCount()).toBe(1);
+    expect(answer).toMatchObject({ ok: false, outcome: "unknown", message: BOOK_UNREADABLE });
+    writeFileSync(file, saved);
+    args.reward_usd = post.arguments.reward_usd;
+    expect(textOf(await again.callTool(send("three")))).toMatchObject({ ok: true, job: { job_id: "job_1" } });
+    expect(wallet.posts()).toHaveLength(1);
+  });
+
+  it.each([hire, post])("does not repeat a $name without call metadata when its record returns during lookup", async tool => {
+    const folder = mkdtempSync(join(tmpdir(), "agenc-op-"));
+    closers.push(async () => rmSync(folder, { recursive: true, force: true }));
+    const file = join(folder, "calls.json");
+    const wallet = keyedWallet();
+    const request = { name: tool.name, arguments: tool.arguments };
+    const first = await connect(wallet.call, new MarketCallBook(file));
+    expect(textOf(await first.callTool(request))).toMatchObject({ ok: true, job: { job_id: "job_1" } });
+    const saved = readFileSync(file, "utf8");
+    writeFileSync(file, "{");
+    const book = new MarketCallBook(file);
+    const read = book.usable.bind(book);
+    vi.spyOn(book, "usable").mockImplementationOnce(network => {
+      const usable = read(network);
+      writeFileSync(file, saved);
+      return usable;
+    });
+    const again = await connect(wallet.call, book);
+    const answer = textOf(await again.callTool(request));
+    expect(wallet.jobCount()).toBe(1);
+    expect(answer).toMatchObject({ ok: false, outcome: "unknown", message: BOOK_UNREADABLE });
+    expect(textOf(await again.callTool(request))).toMatchObject({ ok: true, job: { job_id: "job_1" } });
+    expect(wallet.jobCount()).toBe(1);
+  });
+
+  it.each([1, MAX_OPEN_CALLS])("keeps taking orders after %i refused hires with only operation IDs", async count => {
+    const folder = mkdtempSync(join(tmpdir(), "agenc-op-"));
+    closers.push(async () => rmSync(folder, { recursive: true, force: true }));
+    const file = join(folder, "calls.json");
+    const refused = keyedWallet({ refuse: "The service changed its price." });
+    const book = new MarketCallBook(file);
+    const client = await connect(refused.call, book);
+    const request = (n: number) => ({ name: hire.name, arguments: { ...hire.arguments,
+      operation_id: "6f1c2a8e-7b9d-4c3e-9a1f-" + String(n).padStart(12, "0") } });
+    for (let n = 0; n < count; n++)
+      expect(textOf(await client.callTool(request(n)))).toMatchObject({ ok: false, message: "The service changed its price." });
+    const wallet = keyedWallet();
+    expect(textOf(await (await connect(wallet.call, book)).callTool(hire))).toMatchObject({ ok: true });
+    const restarted = await connect(wallet.call, new MarketCallBook(file));
+    expect(textOf(await restarted.callTool(post))).toMatchObject({ ok: true });
+    const first = request(0);
+    expect((await restarted.callTool({ ...first, arguments: { ...first.arguments, request: "A sonnet." } })).isError).toBe(true);
+    expect(textOf(await restarted.callTool(first))).toMatchObject({ ok: true });
+    expect(wallet.hires().at(-1)?.idempotencyKey).toBe(refused.hires()[0]!.idempotencyKey);
+  });
+
+  it("counts only unanswered hires against the limit, including on a retry of a refused operation", async () => {
+    const wallet = keyedWallet();
+    const call = vi.fn(wallet.call).mockRejectedValueOnce(new WalletClientError("PRICE_CHANGED", "Price changed."));
+    const client = await connect(call);
+    const request = { name: hire.name, arguments: { ...hire.arguments, operation_id: "6f1c2a8e-7b9d-4c3e-9a1f-2b3c4d5e6f70" } };
+    expect(textOf(await client.callTool(request))).toMatchObject({ ok: false, message: "Price changed." });
+    wallet.lose(true);
+    for (let i = 0; i < MAX_OPEN_CALLS; i++) {
+      const lost = await client.callTool({ ...hire, _meta: { "agenccode/toolUseId": "lost-" + i } });
+      expect(textOf(lost).outcome).toBe("unknown");
+    }
+    wallet.lose(false);
+    expect(textOf(await client.callTool(request)).message).toContain("have no answer");
+    expect(wallet.hires()).toHaveLength(MAX_OPEN_CALLS);
+  });
+
+  it.each([hire, post])("does not give a new $name operation the answer to an ordinary call with the same ID", async tool => {
+    const wallet = keyedWallet();
+    const client = await connect(wallet.call);
+    const args = { ...tool.arguments, operation_id: "6f1c2a8e-7b9d-4c3e-9a1f-2b3c4d5e6f70" };
+    expect(textOf(await client.callTool(tool))).toMatchObject({ ok: true, job: { job_id: "job_1" } });
+    const collision = await client.callTool({ ...tool, arguments: args });
+    expect(textOf(collision)).toMatchObject({ ok: false, message: expect.stringMatching(/already used.*market_status/) });
+    expect(wallet.jobCount()).toBe(1);
+    const retry = (id: string) => client.callTool({ ...tool, arguments: args, _meta: { "agenccode/toolUseId": id } });
+    expect(textOf(await retry("another"))).toMatchObject({ ok: true, job: { job_id: "job_2" } });
+    expect((await client.callTool({ ...tool, _meta: { "agenccode/toolUseId": "another" } })).isError).toBe(true);
+    expect(textOf(await retry("again"))).toMatchObject({ ok: true, job: { job_id: "job_2" } });
+    expect(wallet.jobCount()).toBe(2);
+  });
+
+  it.each([
+    { tool: hire, lapsed: true, message: "Nobody approved this in time. Nothing was spent." },
+    { tool: post, lapsed: true, message: "Nobody approved this in time. Nothing was spent." },
+    { tool: hire, lapsed: false, message: "The user declined this hire. Nothing was spent." },
+    { tool: post, lapsed: false, message: "The user declined this request. Nothing was spent." },
+  ])("answers a retry of $tool.name with the known outcome of its card (lapsed $lapsed)", async ({ tool, lapsed, message }) => {
+    const wallet = keyedWallet({ needsApproval: true });
+    const client = await connect(async (method, params) => {
+      const answer = await wallet.call(method, params);
+      // The wallet records a no and a card that ran out of time as declined. Only the second has a reason.
+      if (lapsed && method === "jobs.callOutcome") Object.assign((answer as { job: JobView }).job, { error: message });
+      return answer;
+    });
+    const args = { ...tool.arguments, operation_id: "6f1c2a8e-7b9d-4c3e-9a1f-2b3c4d5e6f70" };
+    const send = (id: string) => client.callTool({ ...tool, arguments: args, _meta: { "agenccode/toolUseId": id } });
+    expect(textOf(await send("first"))).toMatchObject({ ok: true, job: { status: "needs_approval" } });
+    wallet.declineAll();
+    const again = textOf(await send("again"));
+    expect(again).toMatchObject({ ok: false, job: { job_id: "job_1", status: "declined" } });
+    expect(again.message).toBe(message);
+    expect(again.outcome).toBeUndefined();
+    expect(wallet.jobCount()).toBe(1);
+  });
+
+  it.each([hire, post])("keeps an explicit $name operation when the model uses another tool call ID", async tool => {
+    vi.useFakeTimers();
+    const folder = mkdtempSync(join(tmpdir(), "agenc-op-"));
+    closers.push(async () => rmSync(folder, { recursive: true, force: true }));
+    const file = join(folder, "calls.json");
+    const wallet = keyedWallet();
+    const call = vi.fn(wallet.call).mockRejectedValueOnce(busy());
+    const args = { ...tool.arguments, operation_id: "6f1c2a8e-7b9d-4c3e-9a1f-2b3c4d5e6f70" };
+    const client = await connect(call, new MarketCallBook(file));
+    const send = (id: string) => ({ ...tool, arguments: args, _meta: { "agenccode/toolUseId": id } });
+    const first = client.callTool(send("one"));
+    await vi.advanceTimersByTimeAsync(500);
+    const second = client.callTool(send("two"));
+    await vi.advanceTimersByTimeAsync(2_000);
+    const replies = await Promise.all([first, second]);
+    expect(wallet.jobCount()).toBe(1);
+    expect(textOf(replies[1])).toEqual(textOf(replies[0]));
+    const again = await connect(call, new MarketCallBook(file));
+    expect(textOf(await again.callTool(send("three")))).toMatchObject({ ok: true, job: { job_id: "job_1" } });
+    const different = await again.callTool({ ...send("four"), arguments: { ...args, request: "Something else." } });
+    expect(different.isError).toBe(true);
+    expect(wallet.jobCount()).toBe(1);
+  });
+
+  it("shares the wait across duplicate hires, honors retryAt and keeps the original approval and price", async () => {
+    vi.useFakeTimers();
+    const wallet = keyedWallet({ needsApproval: true });
+    const calls = new MarketCallBook(null);
+    const retryAt = Date.now() + 17_000;
+    const call = vi.fn(async (method: string, params: unknown) => {
+      if (Date.now() < retryAt) throw busy(retryAt);
+      return wallet.call(method, params);
+    });
+    const first = await connect(call, calls), second = await connect(call, calls);
+    const a = first.callTool(hire), b = second.callTool(hire);
+    await vi.advanceTimersByTimeAsync(16_999);
+    expect(call).toHaveBeenCalledTimes(1);
+    expect(calls.get(key("hire"))?.state).toBe("sending");
+    await vi.advanceTimersByTimeAsync(1);
+    const [one, two] = await Promise.all([a, b]);
+    expect(textOf(one)).toMatchObject({ ok: true, job: { job_id: "job_1", status: "needs_approval" } });
+    expect(textOf(two)).toEqual(textOf(one));
+    expect(call.mock.calls.map(([method]) => method)).toEqual(["market.hire", "market.hire", "approvals.wait"]);
+    expect(call.mock.calls[1].slice(0, 2)).toEqual(call.mock.calls[0].slice(0, 2));
+    expect(wallet.hires()[0]).toMatchObject({ idempotencyKey: "chat:busy:hire", maxPriceCents: 200 });
+    expect(chatCards.sessionOf("ok_job_1")).toBe("busy");
+    expect(calls.get(key("hire"))).toMatchObject({ state: "sent", sentAt: retryAt });
+  });
+
+  it("retries a post without a hint only on a wallet that keeps one job per key", async () => {
+    vi.useFakeTimers();
+    for (const capable of [false, true]) {
+      const wallet = keyedWallet();
+      const call = vi.fn(wallet.call).mockRejectedValueOnce(busy());
+      const result = (await connect(call, new MarketCallBook(null), capable)).callTool(post);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(call).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(20_000);
+      const answer = await result;
+      expect(call).toHaveBeenCalledTimes(capable ? 2 : 1);
+      expect(answer._meta?.["agenc.desktopControl.effect"]).toBeUndefined();
+      expect(textOf(answer)).toMatchObject(capable ? { ok: true, job: { job_id: "job_1" } } : { ok: false, outcome: "unknown" });
+      if (capable) expect(call.mock.calls[1].slice(0, 2)).toEqual(call.mock.calls[0].slice(0, 2));
+    }
+  });
+
+  it.each([["hire", hire, "hired"], ["request", post, "posted"]] as const)(
+    "settles only a confirmed missing %s as unchanged, including after restart", async (kind, tool, verb) => {
+      vi.useFakeTimers();
+      const folder = mkdtempSync(join(tmpdir(), "agenc-busy-"));
+      closers.push(async () => rmSync(folder, { recursive: true, force: true }));
+      const file = join(folder, "calls.json");
+      const call = vi.fn(async (method: string, _params: unknown) => {
+        if (method === "jobs.callOutcome") throw new WalletClientError("NOT_FOUND", "There is no saved outcome for this call.");
+        throw busy();
+      });
+      const result = (await connect(call, new MarketCallBook(file))).callTool(tool);
+      await vi.advanceTimersByTimeAsync(50_000);
+      expect(call.mock.calls.length).toBeGreaterThan(1);
+      expect(call.mock.calls.every(([method]) => method !== "jobs.callOutcome")).toBe(true);
+      await vi.advanceTimersByTimeAsync(10_000);
+      const answer = await result;
+      const id = tool._meta["agenccode/toolUseId"];
+      expect(call.mock.calls.at(-1)?.slice(0, 2)).toEqual(["jobs.callOutcome", { agentId: "agent_1", kind, key: "chat:busy:" + id }]);
+      expect(textOf(answer)).toEqual({ ok: false, message: `The Solana connection is busy. Nothing was ${verb} and nothing was paid. Try again in a minute.` });
+      expect(answer._meta?.["agenc.desktopControl.effect"]).toMatchObject({ disposition: "confirmed_no_effect", toolUseId: id });
+      const restarted = new MarketCallBook(file);
+      expect(restarted.get(key(id))?.state).toBe("final");
+      call.mockClear();
+      expect(textOf(await (await connect(call, restarted)).callTool(tool))).toEqual(textOf(answer));
+      expect(call).not.toHaveBeenCalled();
+    });
+
+  it("returns the job saved under the post key when every write lost its answer", async () => {
+    vi.useFakeTimers();
+    const wallet = keyedWallet();
+    const calls = new MarketCallBook(null);
+    const call = vi.fn(async (method: string, params: unknown) => {
+      const answer = await wallet.call(method, params);
+      if (method === "market.post") throw busy();
+      return answer;
+    });
+    const client = await connect(call, calls);
+    const result = client.callTool(post);
+    await vi.advanceTimersByTimeAsync(60_000);
+    const answer = await result;
+    expect(textOf(answer)).toMatchObject({ ok: true, job: { job_id: "job_1" } });
+    expect(call.mock.calls.at(-1)?.slice(0, 2)).toEqual(["jobs.callOutcome", { agentId: "agent_1", kind: "request", key: "chat:busy:post" }]);
+    expect(calls.get(key("post"))?.state).toBe("sent");
+    call.mockClear();
+    expect(textOf(await client.callTool(post))).toEqual(textOf(answer));
+    expect(call.mock.calls.map(([method]) => method)).toEqual(["jobs.callOutcome"]);
+    expect(wallet.jobCount()).toBe(1);
+  });
+
+  it("keeps an uncertain lookup unknown and measures the replay grace from the last send", async () => {
+    vi.useFakeTimers();
+    const started = Date.now();
+    const calls = new MarketCallBook(null);
+    const call = vi.fn(async (method: string) => {
+      if (method === "jobs.callOutcome") throw new WalletClientError("NOT_AVAILABLE", "No answer.");
+      throw busy(Date.now() + 40_000);
+    });
+    const client = await connect(call, calls);
+    const result = client.callTool(hire);
+    await vi.advanceTimersByTimeAsync(60_000);
+    const answer = await result;
+    expect(textOf(answer)).toMatchObject({ outcome: "unknown", message: expect.stringContaining("never two") });
+    expect(answer._meta?.["agenc.desktopControl.effect"]).toBeUndefined();
+    expect(calls.get(key("hire"))).toMatchObject({ state: "unknown", sentAt: started + 40_000 });
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(textOf(await client.callTool(hire))).toEqual(textOf(answer));
+    expect(call.mock.calls.map(([method]) => method)).toEqual(["market.hire", "market.hire", "jobs.callOutcome"]);
+  });
+
+  it("uses the journal key throughout a busy installed connection's duplicate post", async () => {
+    vi.useFakeTimers();
+    const journal = mkdtempSync(join(tmpdir(), "agenc-post-"));
+    closers.push(async () => rmSync(journal, { recursive: true, force: true }));
+    const wallet = keyedWallet();
+    const writes: unknown[] = [];
+    const call = async (method: string, params: unknown) => {
+      if (method === "market.post" && writes.push(params) === 1) throw busy();
+      return wallet.call(method, params);
+    };
+    const installed = { ...options, installation: { id: "installed", project: "shared", journal } };
+    const host = { ...walletWith(call), oneJobPerKey: () => true, callScope: () => "mainnet" as const };
+    const first = await session(host, installed), second = await session(host, installed);
+    const a = first.callTool(post), b = second.callTool(post);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(writes).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(20_000);
+    const answer = textOf(await a);
+    expect(answer).toMatchObject({ ok: true, operation_id: expect.any(String) });
+    expect(textOf(await b)).toEqual(answer);
+    expect(writes).toEqual([wallet.posts()[0], wallet.posts()[0]]);
+    expect(wallet.posts()[0].idempotencyKey).toBe(answer.operation_id);
+    expect(wallet.jobCount()).toBe(1);
+  });
+
+  it("keeps a confirmed absence for an explicit operation ID readable after restart", async () => {
+    vi.useFakeTimers();
+    const folder = mkdtempSync(join(tmpdir(), "agenc-operation-"));
+    closers.push(async () => rmSync(folder, { recursive: true, force: true }));
+    const file = join(folder, "calls.json");
+    const id = "6f1c2a8e-7b9d-4c3e-9a1f-2b3c4d5e6f70";
+    const call = vi.fn(async (method: string) => {
+      if (method === "jobs.callOutcome") throw new WalletClientError("NOT_FOUND", "Unknown call.");
+      throw busy(Date.now() + 120_000);
+    });
+    const result = (await connect(call, new MarketCallBook(file))).callTool({
+      name: hire.name, arguments: { ...hire.arguments, operation_id: id },
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(textOf(await result).message).toContain("Nothing was hired");
+    expect(call.mock.calls.map(([method]) => method)).toEqual(["market.hire", "jobs.callOutcome"]);
+    const restarted = new MarketCallBook(file);
+    expect(restarted.usable("mainnet")).toBe(true);
+    expect(restarted.get(callKey("mainnet", "agent_1", "op:" + id))?.state).toBe("final");
+  });
+
+  it("bounds a silent first chat send and never treats its missing receipt as proof of no payment", async () => {
+    vi.useFakeTimers();
+    const calls = new MarketCallBook(null);
+    const call = vi.fn(async (method: string, _params: unknown, options?: { signal: AbortSignal }) => {
+      if (method === "jobs.callOutcome") throw new WalletClientError("NOT_FOUND", "Unknown call.");
+      return new Promise((_, reject) => options!.signal.addEventListener("abort",
+        () => reject(new WalletClientError("BUSY", "The request was cancelled.")), { once: true }));
+    });
+    const controller = new AbortController();
+    const result = (await connect(call, calls)).callTool(post, undefined, { signal: controller.signal }).catch(() => null);
+    try {
+      await vi.advanceTimersByTimeAsync(54_999);
+      expect(calls.get(key("post"))?.state).toBe("sending");
+      await vi.advanceTimersByTimeAsync(1);
+      expect(calls.get(key("post"))?.state).toBe("unknown");
+      expect(call.mock.calls.map(([method]) => method)).toEqual(["market.post", "jobs.callOutcome"]);
+      expect(textOf((await result)!).outcome).toBe("unknown");
+    } finally { controller.abort(); await result; }
+  });
+
+  it("never promises no effect if the last send was still running when the wait ended", async () => {
+    vi.useFakeTimers();
+    const call = vi.fn(async (method: string, _params: unknown, options?: { signal: AbortSignal }) => {
+      if (method === "jobs.callOutcome") throw new WalletClientError("NOT_FOUND", "Unknown call.");
+      return new Promise((_, reject) => options!.signal.addEventListener("abort",
+        () => reject(new WalletClientError("BUSY", "The request was cancelled.")), { once: true }));
+    }).mockRejectedValueOnce(busy());
+    const result = (await connect(call)).callTool(hire);
+    await vi.advanceTimersByTimeAsync(60_000);
+    const answer = await result;
+    expect(textOf(answer).outcome).toBe("unknown");
+    expect(answer._meta?.["agenc.desktopControl.effect"]).toBeUndefined();
+    expect(call.mock.calls.map(([method]) => method)).toEqual(["market.hire", "market.hire", "jobs.callOutcome"]);
+  });
+
+  it("does not resend a recovered hire when its approval wait loses the connection", async () => {
+    vi.useFakeTimers();
+    const wallet = keyedWallet({ needsApproval: true });
+    const call = vi.fn(async (method: string, params: unknown) => {
+      if (method === "approvals.wait") throw busy();
+      return wallet.call(method, params);
+    }).mockRejectedValueOnce(busy());
+    const result = (await connect(call)).callTool(hire);
+    await vi.advanceTimersByTimeAsync(60_000);
+    const answer = await result;
+    expect(textOf(answer).outcome).toBe("unknown");
+    expect(answer._meta?.["agenc.desktopControl.effect"]).toBeUndefined();
+    expect(call.mock.calls.map(([method]) => method)).toEqual(["market.hire", "market.hire", "approvals.wait"]);
+  });
+
+  it.each(["abort", "revoke", "wallet"])("stops a long wait on %s and never sends or looks up again", async stop => {
+    vi.useFakeTimers();
+    const calls = new MarketCallBook(null);
+    const call = vi.fn(async () => { throw busy(Date.now() + 50_000); });
+    const host = walletWith(call);
+    let valid = true;
+    const client = await session({ ...host, calls, oneJobPerKey: () => true,
+      agentConnection: async () => ({ ...await host.agentConnection(), canRetrySpend: () => stop !== "wallet" || valid }),
+    }, { ...options, bindingValid: () => stop !== "revoke" || valid });
+    const controller = new AbortController();
+    const result = client.callTool(hire, undefined, { signal: controller.signal }).catch(() => null);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(calls.get(key("hire"))?.state).toBe("sending");
+    valid = false;
+    if (stop === "abort") controller.abort();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(calls.get(key("hire"))?.state).toBe("unknown");
+    const answer = await result;
+    if (stop !== "abort") {
+      expect(textOf(answer).outcome).toBe("unknown");
+      expect(answer?._meta?.["agenc.desktopControl.effect"]).toBeUndefined();
+    }
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(call).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe("where to approve and posting after a decline", () => {
   it("points to Market even without a Desktop chat in descriptions, instructions and results", async () => {

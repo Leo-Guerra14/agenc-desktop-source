@@ -197,7 +197,7 @@ const warningsOffFile = () => join(app.getPath("userData"), "market-review-warni
 export const reviewWarningsEnabled = () => !existsSync(warningsOffFile());
 
 export function registerMarketIpc(host: MarketHost, isTrustedShellDocument: TrustedConnectionsSender,
-  showSubmits?: (ids: string[]) => void, onWarningsChanged?: () => void) {
+  onWarningsChanged?: () => void) {
   const guard = (event: IpcMainInvokeEvent): void => {
     const sender = event.sender;
     if (
@@ -268,12 +268,10 @@ export function registerMarketIpc(host: MarketHost, isTrustedShellDocument: Trus
     "agenc:market:call",
     async (event, method: unknown, params: unknown): Promise<MarketCallResult> => {
       guard(event);
-      // Only visibility, never a request to decide or a renderer-supplied job to quote.
-      if (method === "work.visibleSubmits") {
-        const ids = z.array(z.string().min(1).max(200)).max(48).safeParse(params);
-        if (!ids.success) return { ok: false, error: { code: "BAD_REQUEST", message: "Invalid card list." } };
-        showSubmits?.(ids.data);
-        return { ok: true, result: null };
+      if (method === "work.requote" || method === "work.dismiss") {
+        const card = z.object({ id: z.string().regex(/^work_[A-Za-z0-9_-]{1,195}$/) }).strict().safeParse(params);
+        if (!card.success) return { ok: false, error: { code: "BAD_REQUEST", message: "Choose a work card." } };
+        return method === "work.dismiss" ? host.dismissWork(card.data.id) : host.newWorkPrice(card.data.id);
       }
       if (method==="business.resume") {
         const restoredAt=(params as {restoredAt?:number})?.restoredAt;

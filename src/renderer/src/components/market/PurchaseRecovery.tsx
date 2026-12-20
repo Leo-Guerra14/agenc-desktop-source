@@ -1,43 +1,138 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { JobView } from "../../../../vendor/agenc-wallet/types.js";
 import type { MethodResult } from "../../../../vendor/agenc-wallet/protocol.js";
-import { MarketError, marketCall } from "../../market.js";
-import { purchaseJournal } from "./purchaseJournal.js";
-import { JobQuoteDetails, useAction } from "./parts.js";
+import { resting, useNow, whenMarketShown } from "../../market.js";
+import type { PurchaseCheck } from "./marketDraftStore.js";
+import { hasSavedPurchase, postedAfterRefresh, purchaseJournal } from "./purchaseJournal.js";
+import { approvalButton, JobQuoteDetails, useAction } from "./parts.js";
 
-export function PurchaseRecovery({ id, scope, finish }: { id: string; scope: string; finish: (job?: JobView) => void }) {
-  const [result, setResult] = useState<MethodResult<"approvals.outcome"> | null>(null);
+type Outcome = MethodResult<"approvals.outcome">;
+
+export function PurchaseRecovery({ id, scope, shown, finish, keep, check }: {
+  keep?: () => Promise<void>;
+  check?: PurchaseCheck;
+  id: string; scope: string; shown: boolean; finish: (job?: JobView, unfunded?: boolean) => Promise<void>;
+}) {
+  const [result, setResult] = useState<Outcome | null>(null);
+  const [refusal, setRefusal] = useState(check?.refusal);
+  const [revision, setRevision] = useState<string>();
   const [error, setError] = useState("");
-  const [gone, setGone] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const action = useAction(() => {});
+  const now = useNow(1000);
+  const generation = useRef(0);
+  useLayoutEffect(() => () => { generation.current++; }, [id, scope, shown, attempt]);
+  const detached = !!check;
   useEffect(() => {
+    if (!shown || (detached && !attempt)) return;
     let live = true;
-    purchaseJournal(scope).outcome(id).then(value => {
-      if (live) { setResult(value); setError(""); }
-    }, failure => {
-      if (live) {
-        setError(failure instanceof Error ? failure.message : "The previous purchase could not be read.");
-        setGone(failure instanceof MarketError && failure.code === "NOT_FOUND");
+    const read = async () => {
+      const journal = purchaseJournal(scope);
+      const pending = detached ? null : (await journal.read()).pending;
+      const retry = pending?.id === id ? pending.retry : undefined;
+      const reason = pending?.id === id ? pending.refusal : check?.refusal;
+      if (live) setRefusal(reason);
+      const value = await journal.outcome(id);
+      const q = value.approval;
+      if (((value.status === "pending" || q) && q?.id !== id) ||
+          (check?.jobId && value.job?.id !== check.jobId) ||
+          (q?.jobId && value.job?.id !== q.jobId) ||
+          ((value.status === "expired" || value.status === "declined") && !postedAfterRefresh(value) &&
+            !["declined", "needs_approval"].includes(value.job?.status))) {
+        throw new Error("The quote does not match your previous purchase.");
+      }
+      if ((value.status === "expired" || value.status === "declined") &&
+          value.job.status === "needs_approval" && await hasSavedPurchase(value.job.id))
+        throw new Error("This job still needs approval. Check Waiting for you.");
+      if (!live) return;
+      setRevision(value.status === "pending" && q?.jobId && retry?.jobId === q.jobId &&
+        value.job.status === "needs_approval" ? retry.revision : undefined);
+      setRefusal(value.status === "pending" && value.job.status === "needs_approval" ? reason : undefined);
+      setResult(value);
+      setError("");
+    };
+    setResult(null);
+    setRevision(undefined);
+    const cancel = whenMarketShown(() => void read().catch(failure => {
+      if (live) setError(failure instanceof Error ? failure.message : "The previous purchase could not be read.");
+    }));
+    return () => { live = false; cancel(); };
+  }, [id, scope, attempt, shown, detached, check?.jobId, check?.refusal]);
+
+  const refreshed = result && postedAfterRefresh(result);
+  const unfunded = !refreshed && (result?.status === "expired" || result?.status === "declined");
+  const approved = result?.status === "approved" || refreshed;
+  const q = result?.status === "pending" ? result.approval : undefined;
+  const payment = q && approvalButton(q, "Approve");
+  const expired = q && (!(q.expiresAt > now) || (q.terms && q.terms.deadline * 1000 <= now));
+  const displayed = JSON.stringify(q);
+  const again = () => setAttempt(n => n + 1);
+  const decide = (approve: boolean) => {
+    if (!revision || (approve && !payment) || action.busy || !shown) return;
+    const active = generation.current;
+    void action.run(async () => {
+      try {
+        const job = await purchaseJournal(scope).answer(id, revision, displayed, approve,
+          () => active === generation.current && !resting());
+        if (!job) return again();
+        if (job.status === "declined") await finish(undefined, true);
+        else await finish(job);
+      } catch (failure) {
+        again();
+        throw failure;
       }
     });
-    return () => { live = false; };
-  }, [id, scope, attempt]);
-  const decide = (approve: boolean) => action.run(async () => {
-    const { job } = await marketCall("approvals.decide", { approvalId: id, approve });
-    finish(approve ? job : undefined);
-  });
-  return <section aria-label="Previous purchase">
-    <p>{result?.status === "approved" ? "Market already received your approval." : "Checking your previous purchase."}</p>
-    {result?.approval && result.status === "pending" && <>
-      <blockquote>{result.approval.request}</blockquote>
-      <JobQuoteDetails approval={result.approval} />
-      <button disabled={action.busy} onClick={() => void decide(true)}>Approve this quote</button>
-      <button disabled={action.busy} onClick={() => void decide(false)}>Decline</button>
+  };
+  const fields = check?.draft?.fields;
+  const checkLater = keep && ((q && !revision) || error) ? keep : undefined;
+  const problem = error || (action.error !== refusal && action.error);
+  return <section className="market-approval market-purchase-check" aria-label="Previous purchase">
+    <strong>{!check || refusal || approved || unfunded ? "Previous purchase" : "Unconfirmed purchase"}</strong>
+    {refusal && <p className="market-error" role="alert">{refusal} Your request is under Waiting for you.</p>}
+    {check && <>
+      {fields && <>
+        <blockquote className="market-request">{fields.request}</blockquote>
+        {(fields.criteria || fields.fileNames) && <details className="market-details">
+          <summary>Request details</summary>
+          {fields.criteria && <p className="market-request">Checks · {fields.criteria}</p>}
+          {fields.fileNames && <p className="market-request">Required files · {fields.fileNames}</p>}
+        </details>}
+      </>}
+      <p className="market-muted">Check Jobs before repeating this purchase. Reference <code>{check.jobId ?? id}</code></p>
     </>}
-    {result && result.status !== "pending" && <button onClick={() => finish(result.job)}>View job</button>}
-    {(error || action.error) && <p role="alert">{error || action.error}</p>}
-    {gone ? <button onClick={() => finish()}>Return to services</button> :
-      (error || action.error) && <button onClick={() => setAttempt(n => n + 1)}>Check again</button>}
+    {check && !attempt && <button className="market-button" onClick={again}>Check result</button>}
+    {(!check || attempt > 0) && !result && !error && <p className="market-muted">Checking your previous purchase.</p>}
+    {q && <>
+      {q.service && <strong>Hire {q.service.name}</strong>}
+      <blockquote className="market-request">{q.request}</blockquote>
+      <JobQuoteDetails approval={q} />
+      {revision ? <>
+        <p>{action.busy ? "Waiting for the wallet." : "The connection failed. Nothing was paid."}</p>
+        {expired ? <p>The quote expired. Decline it and get a new price.</p> :
+          !q.terms && <p>The quote is incomplete. Decline it and get a new price.</p>}
+        <div className="market-actions">
+          {!expired && q.terms && <button className="market-button market-button-primary market-purchase-decision"
+            {...(payment ?? { children: "Cost unavailable" })} disabled={action.busy || !payment} onClick={() => decide(true)} />}
+          <button className="market-button" disabled={action.busy} onClick={() => decide(false)}>Decline</button>
+        </div>
+      </> : !refusal && <p>The purchase is unconfirmed. Check Waiting for you and Jobs before buying again.</p>}
+    </>}
+    {result && approved && <>
+      <p>{refreshed ? "The job went ahead on a new quote." : "Market already received your approval."}</p>
+      <button className="market-button" disabled={action.busy} onClick={() => void action.run(() => finish(result.job))}>View job</button>
+    </>}
+    {unfunded && <>
+      <p>The previous quote expired or was declined.</p>
+      <button className="market-button" disabled={action.busy} onClick={() => void action.run(() => finish(undefined, true))}>
+        {check ? "Close check" : "Return to services"}
+      </button>
+    </>}
+    {problem && <p className="market-error" role="alert">{problem}</p>}
+    {checkLater && <p className="market-muted">Check later keeps this purchase separate. You can start other work.</p>}
+    {(q || error || action.error) && <div className="market-actions">
+      <button className="market-button" disabled={action.busy} onClick={again}>Check again</button>
+      {checkLater &&
+        <button className="market-button" disabled={action.busy} onClick={() => void action.run(checkLater)}>Check later</button>}
+    </div>}
   </section>;
 }

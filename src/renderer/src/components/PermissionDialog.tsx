@@ -126,7 +126,7 @@ const GOAL_RUN_CHOICES: readonly Choice[] = PERMISSION_CHOICES.map((choice) =>
     : choice,
 );
 
-const OUTSIDE_AGENT_CHOICES: readonly Choice[] = PERMISSION_CHOICES
+const ONCE_ONLY_CHOICES: readonly Choice[] = PERMISSION_CHOICES
   .filter(choice => choice.decision.behavior === "deny" || choice.decision.scope === "once")
   .map(choice => ({ ...choice, shortcut: choice.decision.behavior === "deny" ? 2 : 1 }));
 
@@ -136,7 +136,7 @@ export function permissionChoicesFor(
 ): readonly Choice[] {
   // The person's own Claude Code or Codex asks: Desktop answers that one
   // request and grants nothing beyond what the CLI's own settings would.
-  if (isOutsideChatId(permission.sessionId)) return OUTSIDE_AGENT_CHOICES;
+  if (isOutsideChatId(permission.sessionId)) return ONCE_ONLY_CHOICES;
   return permission.goalRun !== undefined ? GOAL_RUN_CHOICES : PERMISSION_CHOICES;
 }
 
@@ -229,11 +229,13 @@ export function PermissionDialog({
   permission,
   onRespond,
   inline = false,
+  onceOnly = false,
   pathInPreview,
   cwd,
   changePreview,
   disabled = false,
 }: {
+  readonly onceOnly?: boolean;
   readonly pathInPreview?: string;
   readonly permission: PendingPermission;
   readonly inline?: boolean;
@@ -556,8 +558,8 @@ export function PermissionDialog({
   const unknownMcpTarget = inline && /^Approve only if you trust this tool to perform no filesystem writes\. AgenC cannot determine write targets for MCP tool "[^"]+" on server "[^"]+"\. Allow once approves this call; allow for session approves this tool's calls for this session\. The current filesystem and network sandbox stays enabled\.?$/i.test(reason ?? "");
   const visibleReason = unknownMcpTarget ? "Write targets unknown" : repeatedTarget ? null : meaningfulReason;
   const outside = isOutsideChatId(permission.sessionId) || isOutsideChatId(permission.subAgent?.sessionId);
-  const availableChoices = inline && outside
-    ? permission.allowsChatScope ? PERMISSION_CHOICES : OUTSIDE_AGENT_CHOICES
+  const availableChoices = onceOnly ? ONCE_ONLY_CHOICES : inline && outside
+    ? permission.allowsChatScope ? PERMISSION_CHOICES : ONCE_ONLY_CHOICES
     : permissionChoicesFor(permission);
   const allowed = [...availableChoices];
   const isSessionChoice = (choice: Choice): boolean => choice.decision.behavior === "allow" && choice.decision.scope === "session";

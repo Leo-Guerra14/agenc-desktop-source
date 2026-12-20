@@ -184,7 +184,7 @@ export function systemdRunArgs(spec: BackgroundSpec): string[] {
 
 /** The manager could not say whether a service runs: it may, so nothing may take it as stopped. */
 export class ServiceStatusUnknown extends Error {
-  constructor(manager: string, status: number | null) {
+  constructor(manager: string, status: number | null, readonly unitReported = false) {
     super(`${manager} could not say whether the service runs (${status === null ? "no answer" : `status ${status}`})`);
     this.name = "ServiceStatusUnknown";
   }
@@ -224,7 +224,7 @@ export function systemdUserManager(
         if (/^[1-9]\d*$/.test(fields.MainPID ?? "")) return "running";
       }
       // A pending restart can have no PID yet. Leave its registration alone.
-      throw new ServiceStatusUnknown("systemd", status);
+      throw new ServiceStatusUnknown("systemd", status, true);
     }
     // A session bus can run without systemd. It can also be private to this
     // session while the user manager listens on its own socket.

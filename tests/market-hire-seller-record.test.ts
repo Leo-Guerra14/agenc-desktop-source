@@ -13,6 +13,7 @@ import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mountCountedMarket, NETWORK, type Counter } from "./helpers/market-read-counter.js";
 import { MiniEvent } from "./helpers/mini-dom.js";
+import { installDraftDB } from "./helpers/market-draft-db.js";
 import type { ServiceView } from "../src/vendor/agenc-wallet/types.js";
 
 const MINUTE = 60_000;
@@ -33,6 +34,7 @@ type Answer = { ok: boolean; result?: Record<string, unknown> };
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
   vi.resetModules();
+  installDraftDB();
 });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 

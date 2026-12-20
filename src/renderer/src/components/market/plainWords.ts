@@ -1,6 +1,8 @@
 // Plain words for figures the wallet gives in raw units: lengths of time in
 // seconds, the parties of a transfer by address, a capability mask.
 import type { Money, WorkerQuote } from "../../../../vendor/agenc-wallet/types.js";
+import { receiptAmount } from "../../../../shared/market.js";
+import { usdcWork } from "../../../../shared/usdcWork.js";
 import { marketDollars } from "../../market.js";
 import { capabilityWords } from "./sellerAmounts.js";
 
@@ -69,6 +71,18 @@ export function workApprovalLabel(label: string, quote: WorkerQuote): string {
   const complete = quote.action === "submit" && quote.job.direct;
   if (quote.job.reward.mint) return complete ? "Complete job" : label;
   return workButtonLabel(complete ? "Complete job and collect pay" : label, quote.charge);
+}
+
+/** Match the transfer rows, including a token deposit outside the SOL allowance. */
+export function workPayment(label: string, quote: WorkerQuote, name?: string, retry = false) {
+  const verb = retry ? "Retry" : workApprovalLabel(label, quote);
+  const payer = (name?.trim() || quote.agentId) + "'s own money";
+  const exact = receiptAmount(quote.charge);
+  const token = usdcWork(quote);
+  const words = token || retry || marketDollars(quote.charge) === null
+    ? `${verb} for ${token?.moves ?? exact} from ${payer}` : verb;
+  const full = words === verb ? `${words} from ${payer} (${exact})` : words;
+  return { children: words, title: full, "aria-label": full, "data-market-exact-amount": token ? "" : undefined };
 }
 
 /** Above today's amount the person's yes to this exact quote covers it, for this job only (as a hire's does). */

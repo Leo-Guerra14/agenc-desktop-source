@@ -394,7 +394,6 @@ async function createWindowOnce(): Promise<void> {
   // Chromium reports the unthrottled document as visible. Publish the native
   // state for UI effects that only run on screen, including voice capture.
   watchWindowVisibility(createdWindow, process.platform, (visible) => {
-    if (!visible) roomResults.showSubmits([]);
     if (createdWindow.isDestroyed() || createdWindow.webContents.isDestroyed()) return;
     browserPane.setWindowVisible(visible);
     createdWindow.webContents.send("agenc:windowVisibilityChanged", visible);
@@ -422,7 +421,6 @@ async function createWindowOnce(): Promise<void> {
   // Shells outlive nothing: closing the window they belong to kills them.
   const windowId = createdWindow.id;
   createdWindow.on("closed", () => {
-    roomResults.showSubmits([]);
     closeNativeMarketSessions();
     browserMcp.revokeWindow(windowId);
     bridge.resetDesktopToolBindings();
@@ -645,7 +643,7 @@ if (!gotLock) {
     });
     // The shell document owns local-model tools and the Market wallet.
     registerLocalModelsIpc(trustedMainWindow);
-    peerNetworkChanged = registerMarketIpc(marketHost, trustedMainWindow, roomResults.showSubmits, () => {
+    peerNetworkChanged = registerMarketIpc(marketHost, trustedMainWindow, () => {
       if (marketHost.state.status === "ready") void notifyMarket?.catchUp();
     });
     marketHost.onWalletReplaced=()=>marketConnections?.walletReplaced("mainnet");

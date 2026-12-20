@@ -1,0 +1,73 @@
+#!/bin/sh
+# The Debian command goes through update-alternatives. The archive has
+# bin/agenc-desktop and no Electron. Resolve either without changing cwd.
+self=$(/usr/bin/readlink -f "$0") || exit 1
+case "$self" in
+    */bin/agenc-desktop) root=${self%/bin/agenc-desktop}; archive=yes ;;
+    *) root=/opt/AgenC; archive=no ;;
+esac
+
+start_web() {
+    runtime="$root/resources/agenc-core/node_modules/.agenc-node"
+    host="$root/resources/agenc-web/host.mjs"
+    if [ ! -x "$runtime/bin/node" ] || [ ! -f "$host" ]; then
+        printf '%s\n' 'AgenC Desktop is missing files. Run the installer again.' >&2
+        exit 1
+    fi
+    # Core ships libatomic alongside its own Node.
+    export LD_LIBRARY_PATH="$runtime/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    export PATH="$runtime/bin${PATH:+:$PATH}"
+    exec "$runtime/bin/node" "$host" "$@"
+}
+
+# Chromium tries a mapped user namespace before the setuid helper.
+# Limit only the checks. The helper expects the zygote's fd 7.
+check_sandbox() {
+    [ "$(/usr/bin/id -u)" != 0 ] || return 1
+    /usr/bin/timeout --foreground -s KILL 1 /usr/bin/unshare --map-current-user /bin/true ||
+        SBX_CHROME_API_RQ=1 /usr/bin/timeout --foreground -s KILL 1 /opt/AgenC/chrome-sandbox /bin/true 7</dev/null
+}
+
+# Preserve the updater's use of Electron as Node.
+if [ "$archive" = no ] && [ -n "$ELECTRON_RUN_AS_NODE" ]; then
+    exec /opt/AgenC/agenc-desktop "$@"
+fi
+case "${1:-}" in
+    --no-window) shift; start_web "$@" ;;
+    --check|--version|--help|--ask|--terminal|--folder|--allow-host|--port) start_web "$@" ;;
+esac
+
+# Never forward a request to run Chromium without its sandbox.
+refuse_unsafe_launch() {
+    printf '%s\n' 'Keep the browser sandbox on or run agenc-desktop --no-window.' >&2
+    exit 1
+}
+[ -z "$ELECTRON_DISABLE_SANDBOX" ] || refuse_unsafe_launch
+for arg do
+    case "$arg" in --no-sandbox|--no-sandbox=*) refuse_unsafe_launch ;; esac
+done
+
+if [ "$archive" = yes ] || [ "$#" = 0 ]; then
+    if [ -z "$DISPLAY" ] && [ -z "$WAYLAND_DISPLAY" ]; then
+        printf '%s\n' 'This computer has no screen, so run agenc-desktop --no-window.' >&2
+    elif [ "$archive" = yes ]; then
+        printf '%s\n' 'This copy runs without a window, so run agenc-desktop --no-window.' >&2
+    elif ! check_sandbox >/dev/null 2>&1; then
+        printf '%s\n' 'This computer cannot start the browser sandbox, so run agenc-desktop --no-window.' >&2
+    else
+        exec /opt/AgenC/agenc-desktop
+    fi
+    exit 1
+fi
+
+# Other Electron invocations can have permissions the shell lacks under
+# AppArmor. Keep the existing advice and pass through the process and status.
+show_guide() (
+    printf '%s\n' "$1" 'See https://agenc.ag/desktop/agents.md' >&2
+)
+if [ -z "$DISPLAY" ] && [ -z "$WAYLAND_DISPLAY" ]; then
+    show_guide 'AgenC Desktop needs a screen. Both DISPLAY and WAYLAND_DISPLAY are empty.'
+elif ! check_sandbox >/dev/null 2>&1; then
+    show_guide 'The AgenC Desktop check could not start the browser sandbox.'
+fi
+exec /opt/AgenC/agenc-desktop "$@"

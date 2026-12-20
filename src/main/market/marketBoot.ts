@@ -972,6 +972,7 @@ export function createMarketHost(options: {
   let keyDoorReady = Promise.resolve(false);
   const host: MarketHost = new MarketHost({
     userDataPath,
+    desktopVersion: app.getVersion?.(),
     keyDoorReady: () => keyDoorReady,
     // What this computer's room enforces for one of this wallet's sellers (its approved
     // model and the exact tools), so Market can show it before private files are released.

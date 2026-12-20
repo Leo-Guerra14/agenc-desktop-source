@@ -706,6 +706,41 @@ describe("OutsideAgentLauncher", () => {
     expect(() => assertProjectAllowed({ ...plan, cwd: home })).not.toThrow();
   });
 
+  it("gives a nonstandard temporary folder its own mount before restoring the project and bridge", () => {
+    const root = realpathSync(temp());
+    const scratch = temp(root);
+    const link = join(root, "scratch-link");
+    symlinkSync(scratch, link, "dir");
+    const plan: ConfinementPlan = { harness: "claude-code", home: root, cwd: temp(scratch), tempDir: link,
+      userDataPath: join(root, "ud"), walletSocketDir: temp(scratch), controlSocketDir: temp(scratch),
+      configDir: temp(scratch), uid: 1000 };
+    const command = bubblewrapCommand(plan, { file: "/bin/true", args: [] }, { scope: null, devices: () => [], runEntries: () => [] });
+    const args = command.args.join(" ") + " ";
+    expect(args).toContain("--tmpfs /tmp ");
+    const mount = args.indexOf(`--tmpfs ${scratch} `);
+    expect(mount).toBeGreaterThan(args.indexOf("--bind / / "));
+    for (const dir of [plan.cwd, plan.controlSocketDir, plan.configDir]) {
+      expect(args.indexOf(`--bind ${dir} ${dir} `)).toBeGreaterThan(mount);
+    }
+    expect(args).not.toContain(`--bind ${scratch} `);
+    expect(args).not.toContain(`--bind ${plan.walletSocketDir} `);
+    if (process.platform === "linux") expect(() => assertProjectAllowed({ ...plan, cwd: scratch })).toThrow("temporary files");
+  });
+
+  it("keeps a temporary folder private even inside a writable project", () => {
+    const root = realpathSync(temp());
+    const project = temp(root);
+    const scratch = temp(project);
+    const plan: ConfinementPlan = { harness: "codex", home: root, cwd: project, tempDir: scratch,
+      userDataPath: join(root, "ud"), walletSocketDir: temp(scratch), configDir: temp(scratch), uid: 1000 };
+    expect(() => assertProjectAllowed(plan)).not.toThrow();
+    const command = bubblewrapCommand(plan, { file: "/bin/true", args: [] }, { scope: null, devices: () => [], runEntries: () => [] });
+    const args = command.args.join(" ") + " ";
+    const projectBind = args.indexOf(`--bind ${project} ${project} `);
+    expect(projectBind).toBeGreaterThan(0);
+    expect(args.indexOf(`--tmpfs ${scratch} `)).toBeGreaterThan(projectBind);
+  });
+
   it("refuses a project inside a private folder", async () => {
     const home = temp(); const project = join(home, ".ssh", "inner"); mkdirSync(project, { recursive: true });
     const revoked: string[] = [];

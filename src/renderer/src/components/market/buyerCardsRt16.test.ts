@@ -18,7 +18,7 @@ import { statusLabel } from "./MarketJobs.js";
 import { jobStatusText } from "./turnDown.js";
 import { defaultHirePayer, hireButtonLabel, hirePayerOptions } from "./hireFormWords.js";
 import { netChangeRows } from "./netChanges.js";
-import { JobQuoteDetails } from "./parts.js";
+import { ApprovalCard, JobQuoteDetails } from "./parts.js";
 
 vi.mock("../../market.js", async (load) => ({ ...(await load<typeof import("../../market.js")>()), marketCall: vi.fn(async () => { throw new Error("no wallet"); }) }));
 
@@ -56,19 +56,69 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllGlobals(); });
 
 describe("hire and post cards follow their jobs (rt16-b bug 4)", () => {
+  it("shows dollars and payer on both buttons and keeps exact SOL in Details and the accessible name", () => {
+    const ask = { ...approval("priced", "job", false), total: money("16000000", 160), fromMain: money("16000000", 160) };
+    const onDecide = async () => {};
+    for (const card of [
+      createElement(ApprovalCard, { approval: ask, onDecide }),
+      createElement(ChatApprovalCard, { approval: ask, waiting: true, onDecide, onOpenMarket: () => {} }),
+    ]) {
+      const html = renderToStaticMarkup(card);
+      const button = html.match(/<button[^>]*market-purchase-decision[^>]*>[^<]*<\/button>/)?.[0] ?? "";
+      const words = "Approve $1.60 from your main balance";
+      expect.soft(button).toContain(">" + words + "</button>");
+      expect.soft(button).not.toContain("data-market-exact-amount");
+      for (const attr of ["title", "aria-label"]) expect.soft(button).toContain(attr + '="' + words + ' (0.016 SOL)"');
+      expect.soft(html).toMatch(/<summary>Details<\/summary>.*0\.016 SOL.*<\/details>/);
+    }
+  });
+
+  it.each([
+    [500, 2, 0, "$5.02 from Agent's own money"],
+    [20, 5, 26, "$0.25 from your main balance"],
+    [250, 8.12345, 258.12345, "$2.58 from your main balance"],
+    [310, 10, 320, "$3.20 from your main balance"],
+  ] as const)("uses the card total without a separate total field for %s cents", (price, deposits, main, words) => {
+    const usd = (n: number) => money(String(Math.round(n * 100000)), n);
+    const ask = { ...approval("old", "job", true), agentName: "Agent", price: usd(price), deposits: usd(deposits), fees: usd(1), fromMain: usd(main) };
+    const onDecide = async () => {};
+    for (const card of [
+      createElement(ApprovalCard, { approval: ask, onDecide, compact: true }),
+      createElement(ChatApprovalCard, { approval: ask, waiting: true, onDecide, onOpenMarket: () => {} }),
+    ]) {
+      const html = renderToStaticMarkup(card).replace(/&#x27;/g, "'");
+      expect.soft(html).toContain(">Approve " + words + "</button>");
+      const sol = html.match(/title="Approve [^"]*\(([\d.]+ SOL)\)"/)?.[1];
+      expect.soft(html.split("<summary>Details</summary>").at(-1)?.split("</details>")[0]).toContain(sol);
+      if (main && html.includes("chat-market-card")) expect.soft(html).toContain("Moves " + words);
+    }
+  });
+
+  it("disables both approvals when the total has no dollar price", () => {
+    const ask = { ...approval("missing", "job", false), total: money("16000000", null) };
+    const onDecide = async () => {};
+    for (const card of [
+      createElement(ApprovalCard, { approval: ask, onDecide }),
+      createElement(ChatApprovalCard, { approval: ask, waiting: true, onDecide, onOpenMarket: () => {} }),
+    ]) {
+      expect.soft(renderToStaticMarkup(card)).toMatch(/<button[^>]*disabled[^>]*>Cost unavailable<\/button>/);
+    }
+  });
+
   it("keeps a delivered job readable when its status text is missing", () => {
     expect(jobStatusText(bought("j", "delivered"))).toBe("");
   });
 
-  it("uses the approval reply before the first Jobs refresh", async () => {
+  it("uses the approval reply before the first Jobs refresh even on a stale card", async () => {
     vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
     const dom = installMiniDom();
     Object.assign(dom.window, { setInterval, clearInterval });
     const { createRoot } = await import("react-dom/client");
     const root = createRoot(dom.document.body.appendChild(dom.document.createElement("div")) as unknown as Element);
     try {
-      for (const status of ["starting", "failed", "waiting"] as const) {
-        const ask = approval(`reply-${status}`, `job-${status}`, false);
+      for (const approve of [true, false]) for (const status of ["starting", "failed", "waiting", "declined", "needs_approval"] as const) {
+        const ask = approval(`reply-${approve}-${status}`, `job-${status}`, false);
+        noteChatCard("chat-cc", { id: ask.id, title: "Buyer" }, null);
         const statusText = status === "starting" ? "Funded. Checking publication." : "Check the task and balances.";
         const onDecide = vi.fn(async () => ({
           ...bought(ask.jobId, status, { kind: "request", statusText }), publicationVerified: status === "waiting",
@@ -77,8 +127,22 @@ describe("hire and post cards follow their jobs (rt16-b bug 4)", () => {
           key: ask.id, approval: ask, waiting: true, onDecide, onOpenMarket: () => {},
         })));
         await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
-        await act(async () => { buttonNamed(dom, "Approve")!.dispatchEvent(new MiniEvent("click")); });
-        expect(onDecide).toHaveBeenCalledExactlyOnceWith(true);
+        await act(async () => { buttonNamed(dom, approve ? "Approve $1.60 from your main balance" : "No thanks")!.dispatchEvent(new MiniEvent("click")); });
+        expect(onDecide).toHaveBeenCalledExactlyOnceWith(approve);
+        const record = chatCardRecords("chat-cc").find(row => row.id === ask.id)!;
+        if (status === "declined") {
+          expect.soft(record.outcome).toBe("declined");
+          const retry = buttonNamed(dom, "Retry $1.60 from your main balance");
+          expect.soft(retry?.getAttribute("title")).toBe("Retry $1.60 from your main balance (0.016 SOL)");
+          continue;
+        }
+        if (status === "needs_approval") {
+          expect.soft(record.outcome).toBe("waiting");
+          expect.soft(dom.document.body.textContent).toContain("Waiting for you");
+          continue;
+        }
+        expect(record.outcome).toBe("answered");
+        expect(chatCardRecordWords(record)).not.toContain("Nothing was paid");
         const words = dom.document.querySelector(".chat-market-done")!.textContent;
         if (status === "waiting") expect(words).toContain("Posted.");
         else {

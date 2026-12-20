@@ -15,6 +15,7 @@ import { FRESH_FLOOR, fading, freshOpacity, nextBursts, renderedLength, wrapFres
 const motionCss = readFileSync(new URL("../src/renderer/motion.css", import.meta.url), "utf8");
 const styles = readFileSync(new URL("../src/renderer/styles.css", import.meta.url), "utf8");
 const entry = readFileSync(new URL("../src/renderer/index.tsx", import.meta.url), "utf8");
+const chatStyles = readFileSync(new URL("../src/renderer/chatStyles.ts", import.meta.url), "utf8");
 
 const html = (nodes: ReactNode): string => renderToStaticMarkup(createElement("div", null, nodes));
 
@@ -64,7 +65,10 @@ describe("one clock", () => {
   });
 
   it("loads after the main stylesheet and leaves it untouched", () => {
-    expect(entry.indexOf('import "./motion.css"')).toBeGreaterThan(entry.indexOf('import "./styles.css"'));
+    expect(entry).toMatch(/^import "\.\/chatStyles\.js";$/m);
+    const main = chatStyles.search(/^import "\.\/styles\.css";$/m);
+    expect(main).toBeGreaterThanOrEqual(0);
+    expect(chatStyles.search(/^import "\.\/motion\.css";$/m)).toBeGreaterThan(main);
     expect(styles).not.toContain("tl-motion");
     expect(styles).not.toContain("md-fresh");
   });

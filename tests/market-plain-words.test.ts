@@ -36,7 +36,7 @@ it("names the parties of a worker's transfer", () => {
 it("lets the person take a job above the daily amount with one yes that names the amount", () => {
   const card = renderToStaticMarkup(createElement(WorkApproval, { quote, name: "Poet", refresh() {}, onNotice() {} }));
   expect(card).toContain("This needs $2.00 of Poet&#x27;s daily amount and $1.00 is left today. Your yes covers it for this job only.");
-  expect(card).toMatch(/<button class="market-button market-button-primary">Take job for \$2\.00<\/button>/);
+  expect(card).toMatch(/<button class="market-button market-button-primary"[^>]*aria-label="Take job for \$2\.00 from Poet[^"]*0\.02 SOL[^"]*"[^>]*>Take job for \$2\.00<\/button>/);
   expect(card).toContain("Left of today&#x27;s amount");
   expect(card).toContain("Taken from today&#x27;s amount");
   expect(card).not.toContain("allowance");

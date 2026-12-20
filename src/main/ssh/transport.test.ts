@@ -31,6 +31,15 @@ describe("system SSH transport", () => {
     await expect(pending).rejects.toThrow("SSH_HOST_KEY"); expect(child.kill).toHaveBeenCalled();
     expect(sshFailure("SSH_PROXY_DAEMON_UNAVAILABLE")).toBe("SSH_CORE_OFFLINE");
   });
+  it("reports a broken diagnostic pipe without crashing the app", () => {
+    const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: vi.fn() });
+    const close = vi.fn();
+    new SshTransport({ label: "Fixture", target: "fixture" }, vi.fn(), close,
+      { spawn: (() => child) as unknown as SshSpawn });
+    child.stderr.emit("error", new Error("read failed"));
+    child.emit("close", 1);
+    expect(close).toHaveBeenCalledExactlyOnceWith("SSH_DISCONNECTED");
+  });
   it("encodes explicit remote homes as shell-neutral data and preserves Windows Path casing without secrets", () => {
     for (const coreHome of ["/Users/Test Person/Library/AgenC/core", "C:\\Users\\Test Person\\Core %literal% &safe", "/tmp/日本語"]) {
       const args = sshArguments({ label: "Home", target: "fixture", coreHome });

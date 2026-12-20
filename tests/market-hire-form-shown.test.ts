@@ -27,7 +27,7 @@ beforeAll(async () => {
         Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(area, text);
         area.dispatchEvent(new Event("input", { bubbles: true }));
       };
-      const approval = (id, service) => ({ id, terms: { deadline: Math.floor(Date.now() / 1000) + 600, reviewWindowSecs: 60, listingDurationSecs: 600 },
+      const approval = (id, service) => ({ id, jobId: "job-" + id, terms: { deadline: Math.floor(Date.now() / 1000) + 600, reviewWindowSecs: 60, listingDurationSecs: 600 },
         service, price: usd(20), fees: usd(1), deposits: usd(2), fromMain: usd(22), expiresAt: Date.now() + 60000 });
       const out = {};
 
@@ -38,7 +38,7 @@ beforeAll(async () => {
         window.agenc.marketPrivateProcessing = async () => "On this device";
         window.agenc.marketCall = async (method, params) => {
           if (method === "jobs.stageInputs") { const n = ++stages; if (hold) await new Promise(done => { hold = done; }); return { ok: true, result: { version: 1, commitment: "commit-" + n, required: true } }; }
-          if (method === "wallet.quotePost") { quotes.push(params.privateCommitment ?? null); return { ok: true, result: { approval: approval("q" + quotes.length, null) } }; }
+          if (method === "wallet.quotePost") { quotes.push(params.privateCommitment ?? null); return { ok: true, result: { approval: { ...approval("q" + quotes.length, null), request: params.request, agentId: "", price: usd(params.reward.usdCents) } } }; }
           return { ok: true, result: null };
         };
         const root = createRoot(document.getElementById("root").firstChild);
@@ -93,7 +93,7 @@ beforeAll(async () => {
         const asked = []; let confirmed = "";
         window.agenc.marketPrivateProcessing = undefined;
         window.agenc.marketCall = async (method, params) => {
-          if (method === "wallet.quoteHire") { asked.push(params.agentId); return { ok: true, result: { approval: approval("quote-for-" + params.agentId, service) } }; }
+          if (method === "wallet.quoteHire") { asked.push(params.agentId); return { ok: true, result: { approval: { ...approval("quote-for-" + params.agentId, service), request: params.request, agentId: params.agentId } } }; }
           return { ok: true, result: null };
         };
         const a = { id: "a", name: "Default agent", address: "AddrA" }, b = { id: "b", name: "Inquiry agent", address: "AddrB" };

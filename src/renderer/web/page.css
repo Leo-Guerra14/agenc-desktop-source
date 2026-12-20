@@ -1,0 +1,67 @@
+/* Desktop supplies the two chat looks. Only the browser navigation,
+   smaller viewport and the two reduced settings and Market views live here. */
+#root { height: 100dvh; }
+.web-status { align-items: center; justify-content: center; text-align: center; padding: 20px; }
+.web-status p { line-height: 1.5; max-width: 34ch; white-space: normal; }
+.web-app .topbar { justify-content: flex-start; gap: 12px; }
+.web-folder { display: flex; align-items: center; gap: 7px; color: var(--ui-text-muted); min-width: 0; }
+.web-folder bdi, .web-model span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.web-app .web-model { display: inline-flex; align-items: center; gap: 5px; max-width: min(34vw, 260px); }
+.web-app .web-model svg, .web-folder svg { flex: none; }
+.web-app .sidebar-session-list { padding-inline: 8px; }
+.web-app .welcome-title { margin: 0; font-weight: 500; }
+.web-app .tl-ask-panel-slot { min-height: 0; max-height: 52dvh; overflow-y: auto; }
+.web-app .tl-ask { width: min(100%, var(--look-read, 720px)); margin: 0 auto; }
+.web-app .tl-ask .permission-request-footer { gap: 8px; flex-wrap: wrap; }
+.web-app .tl-ask .permission-request-actions { flex-wrap: wrap; }
+.web-notice { text-align: center; margin: 8px auto; max-width: 64ch; line-height: 1.5; overflow-wrap: anywhere; }
+.web-notice button { margin-left: 8px; }
+.web-shade { display: none; }
+
+.web-section {
+  width: min(100%, 760px);
+  margin: 0 auto;
+  padding: clamp(18px, 5vw, 72px) clamp(6px, 2vw, 20px);
+  overflow-y: auto;
+  line-height: 1.5;
+}
+.web-section h1 { margin: 0; font-size: 24px; font-weight: 600; }
+.web-section p, .web-jobs time { color: var(--ui-text-muted); }
+.web-section a { color: var(--look-link, var(--ui-text)); }
+.web-heading, .web-setting { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.web-setting { padding: 14px; flex-wrap: wrap; }
+.web-section .settings-group-label { margin-top: 28px; }
+.web-jobs { padding: 0; margin-top: 28px; list-style: none; }
+.web-jobs li, .web-setting + .web-setting { border-top: 1px solid var(--ui-border); }
+.web-jobs a {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 5px 16px;
+  padding: 16px 4px;
+  color: var(--ui-text);
+  text-decoration: none;
+}
+.web-jobs a:hover bdi, .web-jobs a:focus-visible bdi { text-decoration: underline; }
+.web-jobs bdi { overflow-wrap: anywhere; }
+.web-jobs time { grid-column: 1 / -1; font-size: 13px; }
+.web-jobs strong { font-weight: 550; font-variant-numeric: tabular-nums; }
+
+@media (max-width: 1100px) {
+  .web-app:not(.sidebar-hidden) .app-sidebar { width: 280px; }
+}
+@media (max-width: 800px) {
+  html:root .web-app.app .app-sidebar { position: absolute; inset: 0 auto 0 0; z-index: 31; background: var(--look-frame, var(--wrapper)); }
+  .web-shade { display: block; position: absolute; inset: 0; z-index: 30; background: rgb(0 0 0 / 32%); }
+  .web-app .composer { padding-bottom: max(8px, env(safe-area-inset-bottom)); }
+}
+@media (max-width: 540px) {
+  :root.tl-look { --look-gutter: 12px; }
+  .web-app .panel { padding-inline: 8px; }
+  .web-app .composer-row, .web-app .composer-icons { gap: 4px; min-width: 0; }
+  .web-app .composer textarea { font-size: 16px; }
+  .web-app .composer-catalog-menu { max-width: calc(100vw - 56px); }
+  .web-app .web-model { max-width: 40vw; }
+  .web-jobs a { grid-template-columns: 1fr; }
+  .web-jobs strong { overflow-wrap: anywhere; }
+  .mp-dialog { width: calc(100vw - 24px); max-height: calc(100dvh - 24px); }
+}

@@ -51,6 +51,7 @@ import {
   type CSSProperties,
   type KeyboardEvent,
   type ReactNode,
+  type SetStateAction,
 } from "react";
 
 import { ComposerAction } from "./ComposerAction.js";
@@ -547,8 +548,9 @@ export function copyComposerDraft(draft: ComposerDraft): ComposerDraft {
 }
 
 export function Composer({
-  draftKey,
+  textDraft,
   projectCwd,
+  projectOnly,
   projectSessionId,
   sentMessages,
   onDraftChange,
@@ -583,10 +585,16 @@ export function Composer({
 }: {
   /** Discovery is scoped to this chat, or to the welcome workspace. */
   readonly projectCwd?: string;
+  /** A browser can name project files, but cannot attach, record, run commands or change policy. */
+  readonly projectOnly?: { model: ReactNode; files: (query: string) => Promise<string[]> };
   readonly projectSessionId?: string;
   readonly sentMessages?: () => readonly string[];
-  /** Keep browser drafts scoped to their session while switching chats. */
-  readonly draftKey?: string;
+  /** Browser-owned text survives when the chat view unmounts. */
+  readonly textDraft?: {
+    readonly key: string;
+    readonly value: string;
+    readonly setValue: (update: SetStateAction<string>) => void;
+  };
   /** Publish committed owned input before its welcome composer can unmount. */
   readonly onDraftChange?: (draft: ComposerDraft) => void;
   /** The message field got focus: the welcome composer makes the next chat's session then. */
@@ -660,16 +668,17 @@ export function Composer({
   const shownDisabledMessage = disabledMessage
     ?? (outsideControls !== undefined ? outsideControls.paused ?? "This chat waits." : "daemon offline, reconnect to continue");
   const [localValue, setLocalValue] = useState("");
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
-  const value = draftKey === undefined ? localValue : drafts[draftKey] ?? "";
+  const draftKey = textDraft?.key;
+  const value = textDraft?.value ?? localValue;
   const recall = useRef<Recall | null>(null);
   useEffect(() => { recall.current = null; }, [projectSessionId, draftKey]);
-  const setValue = (update: string | ((current: string) => string)): void => {
+  const setValue = (update: SetStateAction<string>): void => {
     recall.current = null;
-    if (draftKey === undefined) setLocalValue(update);
-    else setDrafts(current => ({ ...current, [draftKey]: typeof update === "function" ? update(current[draftKey] ?? "") : update }));
+    if (textDraft === undefined) setLocalValue(update);
+    else textDraft.setValue(update);
   };
   const parity = timelineEnabled();
+  const fileMenu = parity || projectOnly !== undefined;
   const outsideFiles = parity && outsideControls !== undefined;
   const attachDisabled = outsideFiles && modelSeesImages !== true
     ? (modelSeesImages === null ? "Checking picture support for this agent." : "This agent or model cannot accept pictures.")
@@ -984,7 +993,7 @@ export function Composer({
     pluginStatusSnapshot,
   );
   useEffect(() => {
-    if (mention === null || pluginStatus !== null || (parity && mention.trigger !== "/")) return;
+    if (projectOnly || mention === null || pluginStatus !== null || (parity && mention.trigger !== "/")) return;
     let cancelled = false;
     void window.agenc
       .pluginStatus()
@@ -1003,7 +1012,7 @@ export function Composer({
   const skillInventoryRef = useRef<{
     key: string; at: number; request: ReturnType<typeof window.agenc.composerSkills>;
   } | null>(null);
-  const discoveryKey = parity && mention && (mention.trigger === "@" || mention.trigger === "$")
+  const discoveryKey = fileMenu && mention && (mention.trigger === "@" || mention.trigger === "$")
     ? JSON.stringify([cwd, projectSessionId, mention.trigger, mention.query]) : "";
   useEffect(() => {
     if (!discoveryKey || !cwd || !mention) return;
@@ -1021,7 +1030,9 @@ export function Composer({
         return request;
       };
       const request = trigger === "@"
-        ? window.agenc.composerFiles(project, query).then(result => ({
+        ? (projectOnly
+            ? projectOnly.files(query).then(paths => ({ paths, limited: paths.length === 30 }))
+            : window.agenc.composerFiles(project, query)).then(result => ({
             items: result.paths.map(path => ({ slug: path, label: path, kind: "file" as const })),
             note: result.limited ? "Showing a limited set. Type more to narrow it down." : "",
           }))
@@ -1050,7 +1061,7 @@ export function Composer({
   const agentCommands = useOutsideCommands(agentSlash ? projectSessionId ?? null : null, outsideControls?.commandsSeq);
   const agentItems = useMemo(() => agentCommandItems(agentCommands), [agentCommands]);
   const agentNames = useMemo(() => new Set(agentItems.map(item => item.slug)), [agentItems]);
-  const desktopCommands = parity && !agentSlash ? composerDesktopCommands({ model: chips !== undefined,
+  const desktopCommands = !projectOnly && parity && !agentSlash ? composerDesktopCommands({ model: chips !== undefined,
     stop: running, compact: onCompact !== undefined && !running }) : [];
   const pluginCommands = useMemo(() => {
     if (!parity || agentSlash) return [];
@@ -1062,23 +1073,23 @@ export function Composer({
   }, [parity, agentSlash, pluginStatus, mentionCatalog]);
   const slashItems = agentSlash ? agentItems : [...desktopCommands, ...pluginCommands];
   const mentionMatches = mention === null ? []
-    : !parity ? matchComposerMentions(mentionCatalog.items.filter(item => mention.trigger === "/" || item.kind !== "command"), mention.query)
+    : !fileMenu ? matchComposerMentions(mentionCatalog.items.filter(item => mention.trigger === "/" || item.kind !== "command"), mention.query)
     : mention.trigger === "/" ? matchComposerMentions(slashItems, mention.query, agentSlash ? slashItems.length : 30)
     : discovery?.key === discoveryKey ? discovery.items : [];
   // The agent's menu holds its commands only: no note, and no menu when none matches.
   const agentSlashMenu = agentSlash && mention?.trigger === "/";
-  const menuOpen = mention !== null && (mentionMatches.length > 0 || (parity && !agentSlashMenu));
-  const discoveryNote = !parity || !mention || agentSlashMenu ? "" : mention.trigger === "/"
+  const menuOpen = mention !== null && (mentionMatches.length > 0 || (fileMenu && !agentSlashMenu));
+  const discoveryNote = !fileMenu || !mention || agentSlashMenu ? "" : mention.trigger === "/"
     ? mentionMatches.length === 0 ? "No matching commands." : ""
     : !cwd ? "Choose a project to see its files and skills."
     : discovery?.key !== discoveryKey ? "Searching..."
     : discovery.note || (mentionMatches.length === 0 ? "No matches." : "");
   const mentionSlugs = mentionCatalog.slugs;
   const argumentHint = composerArgumentHint(value, agentSlash ? { items: agentItems, slugs: agentNames } : mentionCatalog);
-  const activeMentionIndex = parity ? Math.min(mentionIndex, Math.max(0, mentionMatches.length - 1)) : mentionIndex;
+  const activeMentionIndex = fileMenu ? Math.min(mentionIndex, Math.max(0, mentionMatches.length - 1)) : mentionIndex;
   useEffect(() => {
-    if (parity && mention) document.getElementById(`${mentionMenuId}-${activeMentionIndex}`)?.scrollIntoView({ block: "nearest" });
-  }, [parity, mention, activeMentionIndex, mentionMenuId, mentionMatches]);
+    if (fileMenu && mention) document.getElementById(`${mentionMenuId}-${activeMentionIndex}`)?.scrollIntoView({ block: "nearest" });
+  }, [fileMenu, mention, activeMentionIndex, mentionMenuId, mentionMatches]);
 
   const actionHandlers = {
     model: openModelMenu,
@@ -1087,8 +1098,12 @@ export function Composer({
     compact: () => { onCompact?.(); },
   };
 
+  const mentionAt = (text: string, caret: number) => {
+    const found = detectComposerMention(text, caret, fileMenu, { skills: !outsideFiles });
+    return projectOnly && found?.trigger !== "@" ? null : found;
+  };
   const applyMention = (item: ComposerMentionItem): void => {
-    if (mention === null || (parity ? !mentionMatches.includes(item)
+    if (mention === null || (fileMenu ? !mentionMatches.includes(item)
       : !currentComposerMention(item, composerMentionCatalog(pluginStatusSnapshot())))) return;
     if (parity && item.kind === "command" && !item.action && item.source !== "agent" &&
         !currentComposerMention(item, composerMentionCatalog(pluginStatusSnapshot()))) return;
@@ -1466,7 +1481,7 @@ export function Composer({
   const [dropActive, setDropActive] = useState(false);
   const dropIdleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
-    if (disabled) return;
+    if (disabled || projectOnly) return;
     // dragover fires every few milliseconds while something hovers the
     // window and stops the moment the drag leaves or is cancelled, so an
     // idle timer is the one signal that never misses an exit (dragleave
@@ -1615,7 +1630,7 @@ export function Composer({
   };
 
   /** A message that starts with a plan word asks for plan mode, chip or no chip. */
-  const wantsPlan = textAsksForPlan;
+  const wantsPlan = (text: string) => !projectOnly && textAsksForPlan(text);
 
   const submitResolution = (command: ResolveToolCallCommand): void => {
     if (onResolve === undefined) return;
@@ -1643,7 +1658,7 @@ export function Composer({
       return;
     }
     // An outside agent gets its own commands as text: Core's /resolve is not one of them.
-    const submission = agentSlash ? { kind: "message" as const, text: asked } : routeComposerSubmission(asked);
+    const submission = agentSlash || projectOnly ? { kind: "message" as const, text: asked } : routeComposerSubmission(asked);
     if (pendingAttachments > 0) {
       setAttachHint("Finish processing the attachment before sending.");
       return;
@@ -1770,11 +1785,11 @@ export function Composer({
   const modifiedSend = useContext(ModifiedSend);
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-    if (parity && menuOpen && event.key === "Escape") {
+    if (fileMenu && menuOpen && event.key === "Escape") {
       event.preventDefault(); setMention(null); return;
     }
     // An agent's command it has not listed (or before it listed any) still goes to it: the agent decides.
-    if (parity && mention !== null && mentionMatches.length === 0 && !agentSlashMenu && event.key === "Enter" && !event.shiftKey) {
+    if (fileMenu && mention !== null && mentionMatches.length === 0 && !agentSlashMenu && event.key === "Enter" && !event.shiftKey) {
       event.preventDefault(); return;
     }
     if (mention !== null && mentionMatches.length > 0) {
@@ -1785,7 +1800,7 @@ export function Composer({
         );
         return;
       }
-      if ((event.key === "Enter" && (!parity || !event.shiftKey)) || event.key === "Tab") {
+      if ((event.key === "Enter" && (!fileMenu || !event.shiftKey)) || event.key === "Tab") {
         event.preventDefault();
         const item = mentionMatches[activeMentionIndex] ?? mentionMatches[0];
         // A whole command runs only on the configured send shortcut. Plain Enter otherwise completes it.
@@ -1928,8 +1943,9 @@ export function Composer({
           aria-label="Message"
           value={value}
           {...(onFocus !== undefined ? { onFocus } : {})}
-          onPaste={onPaste}
-          onDrop={onDrop}
+          onPaste={projectOnly ? undefined : onPaste}
+          onDrop={projectOnly ? event => event.preventDefault() : onDrop}
+          maxLength={projectOnly ? 65_536 : undefined}
           onDragOver={(event) => event.preventDefault()}
           placeholder={
             disabled
@@ -1968,7 +1984,7 @@ export function Composer({
               setModes(modes.filter((mode) => mode !== "plan"));
             }
             const caret = event.target.selectionStart ?? next.length;
-            setMention(detectComposerMention(next, caret, parity, { skills: !outsideFiles }));
+            setMention(mentionAt(next, caret));
             setMentionIndex(0);
           }}
           onScroll={(event) => {
@@ -1977,33 +1993,33 @@ export function Composer({
               highlight.scrollTop = event.currentTarget.scrollTop;
             }
           }}
-          onSelect={parity ? (event) => {
+          onSelect={fileMenu ? (event) => {
             const field = event.currentTarget;
             const next = field.selectionStart === field.selectionEnd
-              ? detectComposerMention(field.value, field.selectionStart, true, { skills: !outsideFiles }) : null;
+              ? mentionAt(field.value, field.selectionStart) : null;
             setMention(current => current?.start === next?.start && current?.trigger === next?.trigger && current?.query === next?.query ? current : next);
           } : undefined}
           onBlur={() => { stopTypingPulse(); window.setTimeout(() => setMention(null), 120); }}
-          {...(parity ? { role: "combobox", "aria-autocomplete": "list" as const,
+          {...(fileMenu ? { role: "combobox", "aria-autocomplete": "list" as const,
             "aria-expanded": menuOpen, "aria-controls": menuOpen ? mentionMenuId : undefined,
             "aria-activedescendant": mention && mentionMatches.length ? `${mentionMenuId}-${activeMentionIndex}` : undefined } : {})}
           onKeyDown={onKeyDown}
         />
         <ComposerCaret textareaRef={textareaRef} highlightRef={highlightRef} value={value} disabled={disabled} />
         {mention !== null && menuOpen && (
-          <div className={`add-menu composer-mention-menu${parity ? " composer-catalog-menu" : ""}`} role="listbox"
-            {...(parity ? { id: mentionMenuId, "aria-label": mention.trigger === "@" ? "Project files" : mention.trigger === "$" ? "Core skills" : "Commands" } : {})}>
-            {parity && <div className="composer-catalog-heading">{mention.trigger === "@" ? "project files" : mention.trigger === "$" ? "skills" : "commands"}</div>}
+          <div className={`add-menu composer-mention-menu${fileMenu ? " composer-catalog-menu" : ""}`} role="listbox"
+            {...(fileMenu ? { id: mentionMenuId, "aria-label": mention.trigger === "@" ? "Project files" : mention.trigger === "$" ? "Core skills" : "Commands" } : {})}>
+            {fileMenu && <div className="composer-catalog-heading">{mention.trigger === "@" ? "project files" : mention.trigger === "$" ? "skills" : "commands"}</div>}
             {discoveryNote && <div className="composer-catalog-note" role="status">{discoveryNote}</div>}
             {mentionMatches.map((item, index) => (
               <button
                 key={`${item.kind}:${item.slug}`}
                 type="button"
-                role="option" tabIndex={parity ? -1 : undefined}
+                role="option" tabIndex={fileMenu ? -1 : undefined}
                 aria-selected={index === activeMentionIndex}
-                {...(parity ? { id: `${mentionMenuId}-${index}`, title: [item.detail, item.argumentHint].filter(Boolean).join(" ") || item.slug } : {})}
+                {...(fileMenu ? { id: `${mentionMenuId}-${index}`, title: [item.detail, item.argumentHint].filter(Boolean).join(" ") || item.slug } : {})}
                 className={`add-item ${index === activeMentionIndex ? "active" : ""}`}
-                onMouseEnter={parity ? (event) => {
+                onMouseEnter={fileMenu ? (event) => {
                   const label = event.currentTarget.querySelector<HTMLElement>(".composer-catalog-label");
                   if (label?.parentElement) label.style.setProperty("--catalog-overflow", `${Math.max(0, label.scrollWidth - label.parentElement.clientWidth)}px`);
                 } : undefined}
@@ -2013,12 +2029,12 @@ export function Composer({
                 }}
               >
                 <span className="composer-mention-menu-slug">
-                  {parity ? <span className="composer-catalog-label">{mention.trigger}{item.slug}</span> : <>{mention.trigger}{item.slug}</>}
+                  {fileMenu ? <span className="composer-catalog-label">{mention.trigger}{item.slug}</span> : <>{mention.trigger}{item.slug}</>}
                 </span>
-                {(!parity || item.source === "agent") && item.detail !== undefined && (
+                {(!fileMenu || item.source === "agent") && item.detail !== undefined && (
                   <span className="composer-mention-menu-kind">{item.detail}</span>
                 )}
-                {!parity && item.argumentHint !== undefined && item.argumentHint.length > 0 && (
+                {!fileMenu && item.argumentHint !== undefined && item.argumentHint.length > 0 && (
                   <span className="composer-mention-menu-hint">{item.argumentHint}</span>
                 )}
               </button>
@@ -2028,7 +2044,18 @@ export function Composer({
         </div>
         <div className="composer-row">
           <div className="composer-icons">
-            <ComposerAdd
+            {projectOnly ? (
+              <button type="button" className="composer-chip" aria-label="Project files" title="Project files (@)"
+                disabled={disabled} onMouseDown={event => event.preventDefault()} onClick={() => {
+                  const next = value + (value && !/\s$/.test(value) ? " @" : "@");
+                  setValue(next);
+                  setMention(mentionAt(next, next.length));
+                  setMentionIndex(0);
+                  focusMessage();
+                }}>
+                <FolderIcon /> Files
+              </button>
+            ) : <ComposerAdd
               activeModes={activeModes}
               onToggleMode={(key) => {
                 // The agent owns live Plan state. Clicking its checked Add
@@ -2065,7 +2092,7 @@ export function Composer({
                   void agentModes.pick(id).then((problem) => { if (problem !== null) setAttachHint(problem); });
                 },
               } } : {})}
-            />
+            />}
             {/* An outside chat's permissions, where Desktop can change them (the chat look); else the agent's own modes. */}
             {parity && outsideControls?.permission !== undefined && <OutsidePermissionChoices {...outsideControls.permission} />}
             {modeSetInComposer && (
@@ -2126,6 +2153,7 @@ export function Composer({
                   without one, an agent's chat gets a private folder of its own. */}
               {agentPicker !== undefined && !(oneAgentPicker && (chips !== undefined || outsideControls !== undefined))
                 && <AgentPicker {...agentPicker} />}
+              {projectOnly?.model}
               {outsideControls?.trail}
               {chips?.responseDetail !== undefined && (
                 <ResponseDetailSelector

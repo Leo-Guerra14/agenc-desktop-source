@@ -15,7 +15,7 @@ import type { ApprovalView, JobView, WorkerQuote } from "../../../../vendor/agen
 import { setupCardId, type MarketOfferAsk, type WorkerSetupCard } from "../../../../shared/market.js";
 import { STILL_SAVING } from "../../../../shared/market.js";
 import { MarketError, readOfferOutcome, servicePaymentNote, useNow } from "../../market.js";
-import { CardReadyNote, RestartMarket, useCardGuard } from "./parts.js";
+import { approvalButton, CardReadyNote, hireMovesNow, RestartMarket, useCardGuard } from "./parts.js";
 import { MarketTicker } from "./MarketTicker.js";
 import {
   chatOfCard, doneWords, elapsedWords, plannedSteps, POST_LIMIT_WORDS, requiredFileSettlementNote, shortApprovalCard, shortOfferCard, SLOW_STEP_MS, type ShortCard,
@@ -23,7 +23,8 @@ import {
 import { approvalCardKey, liveApproval } from "./chatCardLive.js";
 import { offerUnpriced } from "./offerUnpriced.js";
 import { ChatSetupCard, ChatWorkCard } from "./ChatWorkCards.js";
-import { chatCardRecords, chatCardRecordWords, marketAnswer, marketAnswerWords, noteChatCard, noteChatCardAway, noteChatCardOutcome, noteWorkJobs } from "./chatCardRecords.js";
+import { approvalResult, chatCardRecords, chatCardRecordWords, marketAnswer, marketAnswerWords, noteChatCard, noteChatCardAway, noteChatCardOutcome, noteWorkJobs } from "./chatCardRecords.js";
+import { dismissedWork, workSlot } from "./workQuoteExpiry.js";
 import { workJobId, workLaterWords } from "./workLaterWords.js";
 import { buyerLaterWords } from "./buyerLaterWords.js";
 import { noteBuyerCardJob, noteBuyerJobs } from "./chatCardRecords.js";
@@ -78,6 +79,7 @@ const finished = new Map<string, { readonly ok: boolean; readonly words: string 
 
 /** A stale chat map can outlive the host. A Jobs draft never belongs in it. */
 function chatWork(quote: WorkerQuote): boolean {
+  if (dismissedWork.has(quote.id)) return false;
   const job = quote.job as WorkerQuote["job"] & { jobsOnly?: boolean; proposal?: boolean; ownDeliveryText?: string };
   return quote.action !== "submit" || (!job.jobsOnly && (job.ownDeliveryText === undefined || job.proposal === true));
 }
@@ -113,6 +115,11 @@ export function keepChatCards(cards: MarketChatCards): void {
     if (!chatWork(quote)) continue;
     const session = chatOfCard(quote.id, cards.chats);
     if (session === undefined) continue;
+    // Market can replace and answer a card while its chat is away. Do not keep the old id beside its record.
+    const kept = keptCards.get(session);
+    if (kept?.work && workSlot(quote) !== quote.id) {
+      keptCards.set(session, { ...kept, work: kept.work.filter(old => old.id === quote.id || workSlot(old) !== workSlot(quote)) });
+    }
     noteChatCardAway(session, { id: quote.id, title: recordTitle({ kind: "work", quote, agentName: cards.agentNames?.[quote.agentId] }),
       expiresAt: quote.expiresAt, job: workJobId(quote.agentId, quote.job.task), action: quote.action });
   }
@@ -222,7 +229,7 @@ export function ChatMarketCards({ sessionId, at, last = false, userIds, latestUs
       const offers = [...base.offers.filter((ask) => !mine.offers.some((now) => now.id === ask.id)), ...mine.offers].sort((a, b) => a.createdAt - b.createdAt);
       const approvals = [...base.approvals.filter((one) => !mine.approvals.some((now) => now.id === one.id)), ...mine.approvals].sort((a, b) => a.createdAt - b.createdAt);
       // A worker card stays too after its yes, so its end is read where it was asked (real test 4).
-      const work = [...(base.work ?? []).filter((quote) => !mine.work.some((now) => now.id === quote.id)), ...mine.work];
+      const work = [...(base.work ?? []).filter((quote) => !dismissedWork.has(quote.id) && !mine.work.some((now) => workSlot(now) === workSlot(quote))), ...mine.work];
       const setup = [...(base.setup ?? []).filter((card) => !mine.setup.some((now) => now.agentId === card.agentId)), ...mine.setup];
       return { session: sessionId, offers, approvals, work, setup };
     });
@@ -233,7 +240,7 @@ export function ChatMarketCards({ sessionId, at, last = false, userIds, latestUs
   const base = kept.session === sessionId ? kept : keptCards.get(sessionId);
   const offers = [...(base?.offers ?? []).filter((ask) => !mine.offers.some((now) => now.id === ask.id)), ...mine.offers].sort((a, b) => a.createdAt - b.createdAt);
   const approvals = [...(base?.approvals ?? []).filter((one) => !mine.approvals.some((now) => now.id === one.id)), ...mine.approvals].sort((a, b) => a.createdAt - b.createdAt);
-  const work = [...(base?.work ?? []).filter((quote) => !mine.work.some((now) => now.id === quote.id)), ...mine.work];
+  const work = [...(base?.work ?? []).filter((quote) => !dismissedWork.has(quote.id) && !mine.work.some((now) => workSlot(now) === workSlot(quote))), ...mine.work];
   const setup = [...(base?.setup ?? []).filter((card) => !mine.setup.some((now) => now.agentId === card.agentId)), ...mine.setup];
   // Where each card goes: the turn it was first seen in, kept across relaunches (`chatCardRecords.ts`).
   const latest = latestUserId === undefined ? (userIds?.at(-1) ?? null) : latestUserId;
@@ -304,7 +311,7 @@ export function ChatMarketCards({ sessionId, at, last = false, userIds, latestUs
         chatId={workerSetupChatId(card.agentId)} onOpenMarket={cards.openMarket} /> };
     }),
     ...shownWork.map((quote) => ({ id: quote.id, node: (
-      <ChatWorkCard key={quote.id} quote={quote} waiting={mine.work.some((now) => now.id === quote.id)} onOpenMarket={cards.openMarket}
+      <ChatWorkCard key={quote.id} quote={quote} name={cards.agentNames?.[quote.agentId]} waiting={mine.work.some((now) => now.id === quote.id)} onOpenMarket={cards.openMarket}
         job={cards.working?.find((one) => one.id === workJobId(quote.agentId, quote.job.task))} />
     ) })),
   ];
@@ -585,24 +592,25 @@ export function ChatApprovalCard({ approval, waiting, job, onDecide, onOpenMarke
   const ended = finished.get(approval.id);
   const [phase, setPhase] = useState<Phase>(ended ? (ended.ok ? { kind: "done", words: ended.words } : { kind: "failed", message: ended.words, code: null, reached: 0 }) : { kind: "asking" });
   const now = useNow(1000);
-  const card = shortApprovalCard(approval);
+  const card = shortApprovalCard(approval, hireMovesNow(approval));
   const paymentNote = servicePaymentNote(approval);
   const fileNote = waiting ? requiredFileSettlementNote(approval) : null;
   const service = approval.service;
   const what = service === null ? `wants to post a ${approval.contestCosts ? "contest" : "request"}` : `wants to hire ${service.name}`;
-  const priced = (!!approval.price.mint || approval.price.usdCents !== null) && approval.fees.usdCents !== null;
+  const priced = approvalButton(approval, phase.kind === "failed" ? "Retry" : "Approve");
   const steps = [service === null ? "Posting the request" : `Hiring ${service.name}`];
   const answer = async (approve: boolean): Promise<void> => {
-    if (!guard.take()) return;
+    if ((approve && approval.expiresAt <= Date.now()) || !guard.take()) return;
     if (approve) setPhase({ kind: "working", since: Date.now() });
     try {
       const decided = await onDecide(approve);
-      const words = approve
+      const accepted = decided ? approvalResult(decided) : approve;
+      const words = accepted
         ? buyerLaterWords(decided || undefined) ?? "Check Market for the job status."
-        : "You said no. Nothing was paid.";
-      finished.set(approval.id, { ok: approve, words });
-      noteChatCardOutcome(approval.id, approve ? "answered" : "declined", words);
-      setPhase(approve ? { kind: "done", words } : { kind: "failed", message: words, code: null, reached: 0 });
+        : approve ? "This purchase was declined. Nothing was paid." : "You said no. Nothing was paid.";
+      finished.set(approval.id, { ok: accepted, words });
+      noteChatCardOutcome(approval.id, accepted ? "answered" : "declined", words);
+      setPhase(accepted ? { kind: "done", words } : { kind: "failed", message: words, code: null, reached: 0 });
     } catch (failure) {
       setPhase({ kind: "failed", message: failure instanceof Error ? failure.message : "That did not work. Try again.", code: null, reached: 0 });
     } finally {
@@ -634,13 +642,14 @@ export function ChatApprovalCard({ approval, waiting, job, onDecide, onOpenMarke
       {phase.kind === "failed" && <p className={waiting ? "market-error" : "market-muted"} role={waiting ? "alert" : undefined}>{phase.message}</p>}
       {waiting && phase.kind !== "done" && phase.kind !== "working" && (
         <div className="market-actions">
-          <button type="button" className="market-button market-button-primary" disabled={!guard.settled || !priced || !approval.terms || approval.expiresAt <= now} onClick={() => void answer(true)}>
-            {!priced ? "Cost unavailable" : phase.kind === "failed" ? "Retry" : "Approve"}
-          </button>
+          <button type="button" className="market-button market-button-primary market-purchase-decision"
+            {...(priced ?? { children: "Cost unavailable" })}
+            disabled={!guard.settled || !priced || !approval.terms || approval.expiresAt <= now} onClick={() => void answer(true)} />
           <button type="button" className="market-button" disabled={!guard.settled} onClick={() => void answer(false)}>No thanks</button>
           <CardReadyNote guard={guard} />
         </div>
       )}
+      {waiting && approval.expiresAt <= now && <p className="market-muted">This quote expired. Decline it and ask for a new quote.</p>}
       {!approval.terms && <p className="market-muted">This quote came from an older wallet. Decline it and ask for a new quote.</p>}
     </article>
   );

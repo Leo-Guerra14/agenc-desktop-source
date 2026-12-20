@@ -16,6 +16,11 @@
 .market-wait-meta { color: var(--text-secondary); font-size: 12px; font-variant-numeric: tabular-nums; }
 .market-wait-note { color: var(--text-secondary); font-size: 12px; }
 .market-wait-actions { display: flex; align-items: center; gap: 12px; flex: 0 0 auto; margin-left: auto; }
+/* Reserve room for the price button before a work row lapses. */
+.market-wait-line[data-work] .market-wait-actions { justify-content: flex-end; width: 218px; max-width: 100%; }
+.market-wait-line .market-actions.market-work-price { flex-direction: column; align-items: flex-end; gap: 2px; margin: 0; font-size: 12px; text-align: right; }
+.market-price-buttons { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+.market-actions.market-work-price { min-height: var(--market-control-h); flex-wrap: wrap; }
 .market-wait-details { padding: 2px 2px 16px; min-width: 0; overflow-wrap: anywhere; }
 .market-wait-details[hidden] { display: none; }
 /* The asking cards keep every line and button; only their frame goes. */

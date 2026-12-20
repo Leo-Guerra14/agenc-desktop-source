@@ -1,5 +1,8 @@
+import type { MarketToolConnection } from "./marketTools.js";
 import { servicePidFile } from "../../vendor/agenc-wallet/service-lock.js";
 import { legacyPidBlocksStart } from "./legacyPid.js";
+import { compareVersions, isValidVersion } from "../updateManifest.js";
+import walletPin from "../../../packaging/wallet-service.json";
 import { walletArguments } from "./pinnedWallet.js";
 import { roomLoginWords, CODEX_PLAN_UNAVAILABLE, isCodexChoice, paidJobsOff } from "../../shared/paidAgent.js";
 import { LoginRefused } from "./hostLogin/types.js";
@@ -30,9 +33,10 @@ import {captureBusiness,installRestoredDrafts,readRestoredBusiness,withBusinessS
  */
 
 import { walletConnection, type PinnedWallet, type WalletPeer, type WalletProcess, type WalletProcessTarget } from "./walletProcess.js";
-import { holdDecision, onlySavedDecisions, rotateEmptyRegistration, registration, retiringRegistration, cancelRegistration, rotateRegistration, collectedRegistration, serviceGeneration, HANDOVER_WORDS, holdNewClaims, inactiveClaims, liveService, paidClaims, retireWallet } from "./updateHandover.js";
+import { holdDecision, waitingDecisions, labelWallet, newerWallet, onlySavedDecisions, rotateEmptyRegistration, registration, retiringRegistration, cancelRegistration, rotateRegistration, collectedRegistration, serviceGeneration, HANDOVER_WORDS, holdNewClaims, inactiveClaims, liveService, paidClaims, retireWallet } from "./updateHandover.js";
 import { createPublicCatalogClient } from "./marketFind.js";
 import {setupHalted, setupRefusalLine, WorkerSetupController} from "./workerSetup.js";
+import { WorkPrices } from "./workPrices.js";
 import { noteWorkAnswer } from "./workAnswers.js";
 import { noteSubmitCard, noteSubmitReady } from "./roomResultReady.js";
 import { namesChosenRoom } from "./chosenRoom.js";
@@ -55,7 +59,7 @@ import { matchesCreditQuote, type CreditQuote } from "../../shared/usdcCredits.j
 import { AGENT_METHODS, type MethodParams, type MethodResult, type PriceInput, type WalletEvent, type WalletMethod } from "../../vendor/agenc-wallet/protocol.js";
 import type { AgentView, JobView, WalletOverview } from "../../vendor/agenc-wallet/types.js";
 import { scopedChildCall } from "./childRoomHost.js";
-import { openBackgroundWallet, unlockServerKeyFile } from "../../vendor/agenc-wallet/unlock.js";
+import { openBackgroundWallet, UnlockRefused, unlockServerKeyFile } from "../../vendor/agenc-wallet/unlock.js";
 import {
   DEFAULT_MARKET_AGENT_NAME,
   isOutsideAgentScope,
@@ -98,6 +102,7 @@ import {
   backgroundUnitState,
   forgetEarlierFiles,
   plainSettings,
+  ServiceStatusUnknown,
   unlockSocketPath,
   type BackgroundServiceManager,
   type BackgroundSpec,
@@ -186,18 +191,29 @@ export const UPDATE_WAITS_FOR_MARKET_STOP = "Market is still stopping, so the up
 
 const LEGACY_WALLET_SOCKET_DIGEST = "9bc296b9314117c3d9d35359fbe36bd7f6db1eab6d8d6ad123966ffa5fcfd361";
 /**
- * The wallet programs released before this build's, newest first. A wallet's unlock socket is named after its program, so
- * one that still runs after a new version was installed by hand is found only by these. Each new wallet pin adds the last
- * released one here.
+ * The wallet programs in release order, newest first. Include the current pin for
+ * builds selecting an older one. Only older pins can enter the handover path.
  */
-const RELEASED_WALLET_DIGESTS = [
-  "b3012ae6dd9ec304ca298df7dba6dc6003d180a7cec8a42bb2b0aaa18e2b8526", // 0.1.36
-  "f47af632e5d6b4e73677577e21f35ba458bcfa6c4839b84ed3e7c01d5353a7fb", // 0.1.35
-  "c94358e7503c9ecf1d08ed4eaf61b049495e87d74bfc11878d2d904b9029dce0", // 0.1.34
-  "b608bcd894587bc13842fcdab99595ebe755f0e27f881641f5800e0223b365fa", // 0.1.33
-  "8e6a4f0cf7f9b82059828dd37f4dcbd0ae642568e4e3161ac90983a50648cfcb", // 0.1.32
-  "05084d786762f042edbafb260b2b5e546393b7d1de18a752d0e5ed0df81f8c1e", // 0.1.31
-];
+const WALLET_RELEASES = [
+  ["0.1.38", walletPin.bundle.sha256],
+  ["0.1.37", "6a44d0052f24d07446c6d51504b6f6eb5bfa305f2c9a04a4e8283915d8bb904a"],
+  ["0.1.36", "b3012ae6dd9ec304ca298df7dba6dc6003d180a7cec8a42bb2b0aaa18e2b8526"],
+  ["0.1.35", "f47af632e5d6b4e73677577e21f35ba458bcfa6c4839b84ed3e7c01d5353a7fb"],
+  ["0.1.34", "c94358e7503c9ecf1d08ed4eaf61b049495e87d74bfc11878d2d904b9029dce0"],
+  ["0.1.33", "b608bcd894587bc13842fcdab99595ebe755f0e27f881641f5800e0223b365fa"],
+  ["0.1.32", "8e6a4f0cf7f9b82059828dd37f4dcbd0ae642568e4e3161ac90983a50648cfcb"],
+  ["0.1.31", "05084d786762f042edbafb260b2b5e546393b7d1de18a752d0e5ed0df81f8c1e"],
+] as const;
+
+function laterReleases(pin?: string, version?: string) {
+  const index = WALLET_RELEASES.findIndex(([, digest]) => digest === pin);
+  if (index >= 0) return WALLET_RELEASES.slice(0, index);
+  return isValidVersion(version) ? WALLET_RELEASES.filter(([v]) => compareVersions(v, version) > 0) : [];
+}
+
+function newerWalletMessage(version: string): string {
+  return `The wallet from AgenC ${version} is running. Open AgenC ${version} or newer to use Market.`;
+}
 
 /** Allow a slow graceful shutdown two intervals before forcing the same process to exit. */
 const UPDATE_STOP_WAIT_MS = 30_000;
@@ -351,6 +367,7 @@ export interface DeliveryStoreConfig {
 }
 
 export interface MarketHostDeps {
+  readonly desktopVersion?: string;
   /** Settles after the local key socket is listening and its per-start token has been written. */
   readonly keyDoorReady?: () => Promise<boolean>;
   pinUpdateProcess?(peer: WalletPeer): Promise<PinnedWallet>;
@@ -583,6 +600,11 @@ export function isBusy(agent: Pick<AgentView, "earn">): boolean {
   return state === "working" || state === "finishing";
 }
 
+// A switch can outlive the connection that sent it. Older wallets omit this local detail.
+function switchPending(agent: AgentView): boolean {
+  return "switchPending" in agent.earn && agent.earn.switchPending === true;
+}
+
 /**
  * The wallet's word, in its overview's `capabilities`, for the contract the
  * rules here are built on: `earn.set(false)` answers at once, and an agent
@@ -674,10 +696,13 @@ export function readMarketBackupInfo(text: string): MarketBackupInfo | null {
 interface Running {
   panelOverview: WalletOverview;
   panelRevision: number;
+  /** Negotiated on this connection. Older wallets get the original control requests. */
+  readonly controlRead: MethodParams<"overview"> & { readonly localOnly?: true };
   readonly checksRoom: boolean;
   readonly updateStatus: boolean;
   readonly generation?: string;
   decisionReads: number;
+  waitingDecisions?: MarketHostState["waitingDecisions"];
   /** Only a collection quoted on this connection can cross the transfer pause. */
   readonly collections: Map<string, CreditQuote>;
   legacy?: boolean;
@@ -727,6 +752,7 @@ interface Running {
   readonly chosenWork: boolean;
   /** It takes a delivery written outside the job room (`work.write`, 0.1.37). */
   readonly ownDelivery: boolean;
+  readonly workPrices: WorkPrices;
   /** The service process this connection reaches: a change of unknown outcome waits for it to be gone (`WalletInstance`). */
   instance: WalletInstance;
 }
@@ -1289,6 +1315,7 @@ export class MarketHost {
   #restoreLooks = 0;
   /** Quitting waits for paid jobs (`finishPaidJobs`): admissions stay stopped until the app goes, or stays open. */
   #quitting = false;
+  #quitHold: (() => void) | null = null;
   /**
    * The update took the wallet down before it quits to install (`handOverForUpdate`): nothing starts it again
    * in this build, and quitting has nothing left to release. Cleared when the install is called off.
@@ -1309,6 +1336,8 @@ export class MarketHost {
   #readerEntry: MarketServiceEntry | null = null;
   readonly #installWaiters = new Set<(line: string) => void>();
   readonly #unlocking = new Set<NonNullable<WalletPeer["connection"]>>();
+  /** The service may still act on an unlock whose answer never reached us. */
+  #unansweredUnlock = false;
   #capabilityRetry?: NodeJS.Timeout;
   #probeTimeout: number;
   #readerProblem: string = HANDOVER_WORDS.probing;
@@ -1553,6 +1582,7 @@ export class MarketHost {
       agentId: this.#running?.agentId ?? null,
       ...(this.#status === "ready" && this.#running?.panelOverview.network === this.#network && {
         panelOverview: this.#running.panelOverview, panelRevision: this.#running.panelRevision,
+        ...(this.#running.waitingDecisions?.length && { waitingDecisions: this.#running.waitingDecisions }),
       }),
       places: this.#places[this.#network] ?? {},
       ...(this.#agencLimited() ? { agencLimitReached: true } : {}),
@@ -1714,6 +1744,8 @@ export class MarketHost {
     this.#leftovers ??= this.#stopWhereNotAllowed(manager, join(this.#deps.userDataPath, "wallet"))
       .then(async () => {
         const data = join(this.#deps.userDataPath, "wallet", "mainnet");
+        const newer = newerWallet(data, this.#deps.desktopVersion);
+        if (newer) { this.#set("unavailable", newerWalletMessage(newer)); return; }
         const retiring = registration(data).retiring;
         if (retiring || (liveService(data) !== null && paidClaims(data).retiring)) {
           writeFileSync(join(data, "update-handover", "resume-background"), "", { mode: 0o600 });
@@ -1790,6 +1822,13 @@ export class MarketHost {
     if (network === "sandbox" && entry.kind !== "checkout") {
       this.#set("unavailable", "Practice money is not available in this build. Switch to real money.");
       return;
+    }
+    if (network === "mainnet") {
+      const newer = newerWallet(join(this.#deps.userDataPath, "wallet", network), this.#deps.desktopVersion);
+      if (newer) {
+        this.#set("unavailable", newerWalletMessage(newer));
+        return;
+      }
     }
     try {
       const rpc = network === "mainnet" ? this.#resolveRpc() : null;
@@ -1999,10 +2038,11 @@ export class MarketHost {
     const checksRoom = Array.isArray(overview.capabilities) && overview.capabilities.includes("room-ready");
     this.#running = {
       panelOverview, panelRevision: ++this.#panelRead,
+      controlRead: Array.isArray(overview.capabilities) && overview.capabilities.includes("local-overview") ? { localOnly: true } : {},
       checksRoom,
       ...base, legacy, owner, agentId, projectAgents, outsideAgents, agents: new Map(), earning, update, reviewCapable,
       acpAdmission, resident: !startedHere, updateStatus, generation: handover?.generation, decisionReads: 0, collections: new Map(),
-      oneJobPerKey: isSellingWallet(overview), discovery, chosenWork, ownDelivery, instance,
+      oneJobPerKey: isSellingWallet(overview), discovery, chosenWork, ownDelivery, instance, workPrices: new WorkPrices(),
     };
     if (network === "mainnet" && !handover?.retiring && !registration(join(this.#deps.userDataPath, "wallet", "mainnet")).retiring) {
       const flag = join(this.#deps.userDataPath, "wallet", "mainnet", "update-handover", "resume-background");
@@ -2018,6 +2058,9 @@ export class MarketHost {
     if (checksRoom && network === "mainnet" && this.#doorOpen && !update && !base.staleConnection &&
         !this.#stopped && !this.#quitting && !this.#updateHold && overview.earning === this.#expectedEarning()) {
       void this.#checkRoom(owner, { ready: true }).catch(() => this.#deps.log("market: the wallet did not answer the room check request"));
+    }
+    if (handover?.generation && update) {
+      this.#running.waitingDecisions = waitingDecisions(join(this.#deps.userDataPath, "wallet", "mainnet"), handover.generation);
     }
     this.#set("ready");
     if (!this.#stopped) this.#deps.sharedReads?.attach((method, params) => this.call(method, params));
@@ -2379,9 +2422,13 @@ export class MarketHost {
       // Since 0.1.31 the socket name includes the live registration suffix. Only
       // the original registration used the 0.1.24/25 and unversioned sockets.
       const suffix = spec.name.slice(backgroundName(this.#deps.userDataPath, network).length);
+      const index = Math.max(0, WALLET_RELEASES.findIndex(([, digest]) => digest === entry.sha256));
       const released = network === "mainnet" && entry.sha256
-        ? RELEASED_WALLET_DIGESTS.map(digest => unlockSocketPath(socketPath, digest + suffix)) : [];
+        ? WALLET_RELEASES.slice(index + 1).map(([, digest]) => unlockSocketPath(socketPath, digest + suffix)) : [];
+      const later = new Map(network === "mainnet" ? laterReleases(entry.sha256, this.#deps.desktopVersion).map(([version, digest]) =>
+        [unlockSocketPath(socketPath, digest + suffix), version] as const) : []);
       const previous = [
+        ...later.keys(),
         ...released,
         ...(suffix === "" ? [unlockSocketPath(socketPath, LEGACY_WALLET_SOCKET_DIGEST), unlockSocketPath(socketPath)] : []),
       ].filter(path => path !== selected);
@@ -2414,6 +2461,17 @@ export class MarketHost {
       // whatever the unlock socket says.
       if (opened.socket !== socketPath) throw new Error("the background wallet named a socket that is not its own");
       const paid = network === "mainnet" ? serviceGeneration(join(dataDir, "mainnet")) : null;
+      const newer = (paid && newerWallet(join(dataDir, "mainnet"), this.#deps.desktopVersion)) ||
+        (opened.legacySocket && later.get(opened.legacySocket));
+      if (newer) {
+        // The reconnect-only proof identifies this release. Never adopt it,
+        // send a startup line or obtain a handle for stopping its process.
+        if (!paid || (manager.pid && await manager.pid(spec) !== paid.pid) ||
+            paidClaims(join(dataDir, "mainnet")).generation !== paid.generation ||
+            spec.name !== this.#unitOf(network).name) throw new Error("The running wallet changed.");
+        if (this.#canStart(network)) this.#set("unavailable", newerWalletMessage(newer));
+        return true;
+      }
       const predecessor = opened.legacySocket !== undefined && released.includes(opened.legacySocket);
       if (predecessor && !paid) throw new Error("Missing previous wallet process.");
       const background = { manager, spec, predecessor: predecessor ? paid : null };
@@ -2452,6 +2510,9 @@ export class MarketHost {
         if (paid) this.#paidBackground = { ...background, ...paid };
         if (!this.#canStart(network)) { owner.close(); return true; }
         await this.#ready(owner, { child: null, background, socketPath, ownerToken: opened.ownerToken, staleConnection }, created, !!opened.legacySocket);
+        if (paid && !opened.legacySocket && entry.sha256 && this.#running?.owner === owner) {
+          labelWallet(join(dataDir, "mainnet"), paid.generation, entry.sha256, this.#deps.desktopVersion);
+        }
       } catch (error) {
         // It runs and opened to this app's secret, so it may be doing a paid
         // job: never stop it for not answering. Keep it and connect again.
@@ -2571,6 +2632,7 @@ export class MarketHost {
         try {
           const opened = await opening.result;
           if (network !== "mainnet" || opened.socket !== marketSocketPath(this.#deps.userDataPath, network)) return opened;
+          this.#unansweredUnlock = false;
           // A registration and its sockets can be reused. Only the fresh token
           // sent with this line can carry its mark through a later owner hello.
           const ownerHash = createHash("sha256").update(opened.ownerToken).digest("hex");
@@ -2580,6 +2642,9 @@ export class MarketHost {
           const pending = this.#pendingConnection;
           return pending?.unit === spec.name && pending.socket === socketPath && pending.ownerHash === ownerHash
             ? { ...opened, mark: pending.mark } : opened;
+        } catch (error) {
+          if (startup && !(error instanceof UnlockRefused)) this.#unansweredUnlock = true;
+          throw error;
         } finally { if (opening.socket) this.#unlocking.delete(opening.socket); }
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
@@ -2735,6 +2800,24 @@ export class MarketHost {
     });
   }
 
+  dismissWork(id: string): MarketCallResult {
+    return this.#running?.workPrices.dismiss(id) ??
+      { ok: false, error: { code: "WORK_ENDED", message: "The wallet changed. Check Market." } };
+  }
+
+  /** Only the trusted window can name a lapsed card. Pin both reads to this wallet. */
+  async newWorkPrice(id: string): Promise<MarketCallResult> {
+    const running = this.#running;
+    const current = () => running === this.#running;
+    const changed = { ok: false, error: { code: "WORK_ENDED", message: "The wallet changed. Check Market." } } as const;
+    if (!running) return changed;
+    return running.workPrices.renew(id, running.ownDelivery, async (method, params) => {
+      if (!current()) return changed;
+      const answer = await this.#panelCall(method, params, current);
+      return current() ? answer : changed;
+    });
+  }
+
   /**
    * A request from the Market panel, as the owner. A change to an agent's
    * services (`earn.offer`, `earn.set`, `agents.retire`) takes that agent's
@@ -2745,6 +2828,10 @@ export class MarketHost {
    * still being saved, the panel's is refused with a plain sentence.
    */
   async call(method: WalletMethod, params: unknown): Promise<MarketCallResult> {
+    return this.#panelCall(method, params);
+  }
+
+  async #panelCall(method: WalletMethod, params: unknown, allowed?: () => boolean): Promise<MarketCallResult> {
     if (method === "connections.revoke" && typeof (params as {id?: unknown})?.id === "string") {
       this.#revoked.add((params as {id:string}).id);
     }
@@ -2786,7 +2873,7 @@ export class MarketHost {
     if (SERVICE_CHANGES.has(method) && typeof agentId === "string") {
       return this.offers.serialized(agentId, () => this.#ownerCall(method, params));
     }
-    const answer = await this.#ownerCall(method, params);
+    const answer = await this.#ownerCall(method, params, allowed);
     if (method !== "jobs.list" && method !== "jobs.get") return answer;
     const words = answer.ok ? ({ ...answer, result: withAutoTurnedDownWords(answer.result) } as MarketCallResult) : answer;
     return this.#withFailureReasons(words);
@@ -3068,11 +3155,17 @@ export class MarketHost {
     } catch { /* The next window reads the wallet again. */ }
   }
 
-  #showAgent(owner: WalletClient, agent: AgentView): void {
+  #showAgent(owner: WalletClient, agent: AgentView, localOnly = false): void {
     const running = this.#running;
     if (running?.owner !== owner || !agent?.earn || !running.panelOverview.agents.some(a => a.id === agent.id)) return;
     running.panelRevision = ++this.#panelRead;
-    running.panelOverview = { ...running.panelOverview, agents: running.panelOverview.agents.map(a => a.id === agent.id ? agent : a) };
+    // A control Off confirms the switch without refreshing the panel's financial figures.
+    const agents = running.panelOverview.agents.map(current => {
+      if (current.id !== agent.id) return current;
+      if (!localOnly) return agent;
+      return { ...current, earn: { ...current.earn, enabled: agent.earn.enabled, state: agent.earn.state } };
+    });
+    running.panelOverview = { ...running.panelOverview, agents };
     this.#publishPanel();
   }
 
@@ -3190,11 +3283,13 @@ export class MarketHost {
       const quote = result as MethodResult<"work.quote">;
       note(quote.id, quote.agentId);
       noteAction(quote);
+      this.#running?.workPrices.note(quote);
       noteSubmitCard(quote);
     }
     if (method === "work.pending" && Array.isArray(result)) for (const quote of result) {
       note(quote?.id, quote?.agentId);
       noteAction(quote);
+      this.#running?.workPrices.note(quote);
       // The panel may see an existing card before the watch gets its first successful overview.
       if (quote?.action === "submit") noteSubmitCard(quote);
     }
@@ -3221,6 +3316,15 @@ export class MarketHost {
 
   #spendingPause(running: Running): string | null {
     return running.update ?? (this.#networkOf(running) === "mainnet" && (this.#checkingUpdate || this.#updateHold) ? WALLET_UPDATE_LINE : null);
+  }
+
+  #showWaitingDecisions(running: Running): void {
+    if (this.#running !== running || !running.generation) return;
+    const waits = this.#spendingPause(running)
+      ? waitingDecisions(join(this.#deps.userDataPath, "wallet", "mainnet"), running.generation) : [];
+    if (JSON.stringify(running.waitingDecisions ?? []) === JSON.stringify(waits)) return;
+    running.waitingDecisions = waits;
+    try { this.#deps.onState(this.state); } catch { /* A closed panel cannot affect a decision. */ }
   }
 
   #walletSwitching(running: Running | null): boolean {
@@ -3293,6 +3397,14 @@ export class MarketHost {
         if (this.#walletSwitching(running)) throw switching();
       } finally { running.decisionReads--; }
     }
+    if (method === "work.decide" && typeof asked.id === "string") running.workPrices.answered(asked.id);
+    if (client !== running.owner && method === "work.quote") {
+      if (client.agentId && running.workPrices.lapsed(client.agentId, params as MethodParams<"work.quote">))
+        throw new WalletClientError("NOT_ALLOWED", "The price lapsed. Ask the person to check the card in Market.");
+      const quote = await client.call(method, params as MethodParams<"work.quote">, options);
+      running.workPrices.note(quote);
+      return quote;
+    }
     if (!capability || !generation || (method === "wallet.confirmTransfer" && !collection))
       return client.call(method, params as never, options);
 
@@ -3313,7 +3425,9 @@ export class MarketHost {
     if (options?.signal?.aborted) throw new WalletClientError("BUSY", "Cancelled before sending.");
     let release: () => void;
     try {
-      release = holdDecision(data, generation, key);
+      const action = method === "jobs.confirmReview" ? (params as MethodParams<"jobs.confirmReview">).review?.action : undefined;
+      const done = holdDecision(data, generation, key, action ?? method);
+      release = () => { done(); this.#showWaitingDecisions(running); };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new WalletClientError("BUSY", HANDOVER_WORDS.deciding);
       throw switching();
@@ -3322,7 +3436,9 @@ export class MarketHost {
     // its answer. A lost connection leaves the same generation fenced on disk.
     let result: unknown;
     try {
-      result = await client.call(method, params as never);
+      const answer = client.call(method, params as never);
+      this.#showWaitingDecisions(running);
+      result = await answer;
     } catch (error) {
       // Socket shutdown detaches the owner or agent before this catch runs.
       // A NETWORK reply on a live socket is the wallet's answer.
@@ -3504,7 +3620,7 @@ export class MarketHost {
    * its own budget and its own record of what was spent. Every other chat
    * uses the person's first agent.
    */
-  async agentConnection(project?: string | null): Promise<{ client: WalletClient; agentId: string }> {
+  async agentConnection(project?: string | null): Promise<MarketToolConnection> {
     if (this.#walletSwitching(this.#running)) throw new WalletClientError("NOT_AVAILABLE", HANDOVER_WORDS.switching);
     await this.ensureStarted();
     const running = this.#running;
@@ -3530,7 +3646,7 @@ export class MarketHost {
    * is spent without a click. `place` is where this use comes from; without
    * it (making the agent's line on Connect) no use is noted.
    */
-  async outsideAgentConnection(agent: { scope: string; name: string }, place?: MarketPlace): Promise<{ client: WalletClient; agentId: string }> {
+  async outsideAgentConnection(agent: { scope: string; name: string }, place?: MarketPlace): Promise<MarketToolConnection> {
     if (!isOutsideAgentScope(agent.scope)) throw new Error("Not an outside agent.");
     if (this.#walletSwitching(this.#running)) throw new WalletClientError("NOT_AVAILABLE", HANDOVER_WORDS.switching);
     await this.ensureStarted();
@@ -3560,7 +3676,7 @@ export class MarketHost {
     return running.socketPath === marketSocketPath(this.#deps.userDataPath, "sandbox") ? "sandbox" : "mainnet";
   }
 
-  async #connectAs(running: Running, agentId: string): Promise<{ client: WalletClient; agentId: string }> {
+  async #connectAs(running: Running, agentId: string): Promise<MarketToolConnection> {
     if (this.#walletSwitching(running)) throw new WalletClientError("NOT_AVAILABLE", HANDOVER_WORDS.switching);
     let connection = running.agents.get(agentId);
     if (connection === undefined) {
@@ -3580,7 +3696,8 @@ export class MarketHost {
         client.close();
         throw new WalletClientError("NOT_ALLOWED", "Reconnect this agent in Market.");
       }
-      return { agentId, client: {
+      const canRetrySpend = () => !this.#quitting && !this.#walletSwitching(running) && running.agents.get(agentId) === connection;
+      return { agentId, canRetrySpend, client: {
         role: client.role, agentId, close: () => client.close(),
         call: ((method, params, options) => running.agents.get(agentId) === connection
           ? this.#dispatch(running, client, method, params, options)
@@ -3862,7 +3979,7 @@ export class MarketHost {
     await this.#starting?.catch(() => undefined);
     const running = this.#running;
     if (running === null || this.#networkOf(running) !== "mainnet") return null;
-    const read = await this.#ask(running.owner, "overview", {});
+    const read = await this.#ask(running.owner, "overview", running.controlRead);
     if (!read.ok || this.#running !== running) return EARNING_WORDS.unknown;
     const jobs = this.#jobsNow(running, read.result);
     return jobs === "none" ? null : jobs === "some" ? EARNING_WORDS.paidJob : EARNING_WORDS.olderNow;
@@ -4553,10 +4670,10 @@ export class MarketHost {
     }
     const running = this.#running;
     if (running === null || this.#networkOf(running) !== "mainnet") return { ok: false, message: EARNING_WORDS.unknown };
-    const read = await this.#ask(running.owner, "overview", {});
-    if (!read.ok) return { ok: false, message: EARNING_WORDS.unknown };
-    for (const agentId of this.#withEarnsOn(read.result.agents)) this.#offNotKept.add(agentId);
-    const stopped = await this.#disableEarns(running, read.result.agents);
+    const word = await this.#drainWord(running);
+    if (word.kind === "noAnswer" || !word.fresh) return { ok: false, message: EARNING_WORDS.unknown };
+    for (const agentId of this.#withEarnsOn(word.overview.agents)) this.#offNotKept.add(agentId);
+    const stopped = await this.#disableEarns(running, word.overview.agents, word.ons);
     if (stopped.refused + stopped.unknown === 0) return { ok: true, busy: stopped.busy };
     if (stopped.acked > 0) return { ok: false, message: EARNING_WORDS.partlyStopped };
     if (stopped.unknown > 0) return { ok: false, message: EARNING_WORDS.maybeStopped };
@@ -4568,15 +4685,14 @@ export class MarketHost {
    * before with no answer yet is not among them: the person switched it off, or the Off that told it knows it already.
    */
   #withEarnsOn(agents: readonly AgentView[], ons: readonly string[] = []): string[] {
-    return agents.filter((agent) => (agent.earn.enabled || ons.includes(agent.id)) && !this.#unanswered.has(agent.id)).map((agent) => agent.id);
+    return agents.filter((agent) => (agent.earn.enabled || ons.includes(agent.id)) && !switchPending(agent) && !this.#unanswered.has(agent.id)).map((agent) => agent.id);
   }
 
   /**
-   * Tell every agent that takes jobs, and every one told before with no
-   * answer yet (`#unanswered`), to claim no new one, all at once, each answer
-   * within the deadline: how many answered so, refused, or did not answer,
-   * and whether an agent is still doing or finishing a job. Only a real
-   * answer counts: an agent that looks stopped is not taken as one that said so.
+   * Tell every agent that takes jobs, has an Earns On on its way (`ons`), or
+   * was told before with no answer yet (`#unanswered`) to claim no new job.
+   * Give each answer a deadline. Report how many answered, refused, or did
+   * not answer, and whether an agent is still doing or finishing a job.
    */
   async #disableEarns(running: Running, agents: readonly AgentView[], ons: readonly string[] = []): Promise<{
     readonly acked: number;
@@ -4663,7 +4779,7 @@ export class MarketHost {
     const sent = this.#offSent(agentId);
     const told = (offs !== null
       ? this.#queuedOff(running, agentId)
-      : this.#ask(running.owner, "earn.set", { agentId, enabled: false }, deadlineMs, signal))
+      : this.#ask(running.owner, "earn.set", { agentId, enabled: false, ...running.controlRead }, deadlineMs, signal))
       // Refused while the Off confirming it may still be carried out: the agent stays told to take no new job (review
       // of 0.1.24). An update's, answered after it ended, settles nothing.
       .then((answer) => offs?.over.aborted === true ? "unknown" : this.#offAnswer(running, agentId, sent, answer, offs?.byAgent.get(agentId)?.confirmed === true));
@@ -4684,7 +4800,7 @@ export class MarketHost {
     { readonly ok: true; readonly result: MethodResult<"earn.set"> } | { readonly ok: false; readonly unknown: boolean; readonly refusal?: WalletRefusalWords }
   > {
     this.#offsQueued.set(agentId, (this.#offsQueued.get(agentId) ?? 0) + 1);
-    return this.#ask(running.owner, "earn.set", { agentId, enabled: false }, OFF_ANSWER_MS).finally(() => {
+    return this.#ask(running.owner, "earn.set", { agentId, enabled: false, ...running.controlRead }, OFF_ANSWER_MS).finally(() => {
       const left = (this.#offsQueued.get(agentId) ?? 1) - 1;
       if (left > 0) this.#offsQueued.set(agentId, left);
       else this.#offsQueued.delete(agentId);
@@ -5085,7 +5201,11 @@ export class MarketHost {
    */
   #jobsNow(running: Running, overview: Pick<WalletOverview, "agents" | "earning">): "none" | "some" | "unknowable" {
     if (overview.agents.some((agent) => isBusy(agent) || this.#unanswered.has(agent.id))) return "some";
-    if (running.generation && paidClaims(join(this.#deps.userDataPath, "wallet", "mainnet")).status === "deciding") return "some";
+    if (running.generation) {
+      const data = join(this.#deps.userDataPath, "wallet", "mainnet");
+      // Another seller's saved job takes precedence in the summary, even during a payment.
+      if (paidClaims(data).status === "deciding" || waitingDecisions(data, running.generation).length) return "some";
+    }
     const older = running.child === null && this.#networkOf(running) === "mainnet" && !showsEveryJob(overview);
     return older ? "unknowable" : "none";
   }
@@ -5113,7 +5233,7 @@ export class MarketHost {
     try {
       const asked = Date.now();
       const result = await owner.call(method, params, { signal: controller.signal });
-      if (method === "earn.set") this.#showAgent(owner, result as AgentView);
+      if (method === "earn.set") this.#showAgent(owner, result as AgentView, "localOnly" in params && params.localOnly === true);
       if (method === "overview") this.#noteDisplayPrice(result as WalletOverview);
       if (method === "overview") this.noteAgentStates(result as Pick<WalletOverview, "agents">, asked);
       return { ok: true, result };
@@ -5129,11 +5249,45 @@ export class MarketHost {
     }
   }
 
-  /** Whether a real-money wallet runs in the background. When the manager cannot tell, it may. */
-  async #realMoneyInBackground(): Promise<boolean> {
+  /** Quit and Off can check the wallet itself. An update must also account for a locked service. */
+  async #realMoneyInBackground(forUpdate = false): Promise<boolean> {
     const manager = this.#deps.background?.() ?? null;
-    if (manager && await manager.running(this.#unitOf("mainnet")).catch(() => true)) return true;
+    if (manager) {
+      const spec = this.#unitOf("mainnet");
+      try {
+        if (await manager.running(spec)) return true;
+        this.#unansweredUnlock = false;
+      } catch (error) {
+        if (forUpdate || (error instanceof ServiceStatusUnknown && error.unitReported)) return true;
+        return this.#checkDisconnectedWallet();
+      }
+    }
     return this.#walletMayBeRunning("mainnet");
+  }
+
+  async #checkDisconnectedWallet(): Promise<boolean> {
+    const data = join(this.#deps.userDataPath, "wallet", "mainnet");
+    try {
+      if (liveService(data) !== null) return true;
+      // The service locks SQLite before publishing its PID. Even a stale PID
+      // can still be there. Read the existing database with the wallet runtime.
+      const file = join(data, "service-lock.sqlite");
+      const stat = lstatSync(file, { throwIfNoEntry: false });
+      if (stat) {
+        if (!stat.isFile()) return true;
+        const probe = `
+          const { DatabaseSync } = require("node:sqlite");
+          const db = new DatabaseSync(process.argv[1], { readOnly: true });
+          db.prepare("PRAGMA schema_version").get();
+          db.close();
+        `;
+        await execFileAsync(this.#deps.resolveNode(), ["-e", probe, "--", file],
+          { env: this.#deps.serviceEnv(), timeout: 3000, windowsHide: true });
+      }
+      // A start or a paid wallet resuming behind practice can race either check.
+      if (this.#starting || this.#resumingPaidBackground || this.#unconnectedChild || this.#unansweredUnlock) return true;
+      return liveService(data) !== null;
+    } catch { return true; }
   }
 
   /** Finding, checking or stopping a background wallet takes only its name and folder. */
@@ -5409,7 +5563,20 @@ export class MarketHost {
         // A real-money start under way may hand over a wallet with a job.
         if (this.#network === "mainnet" && this.#starting !== null) return "noAnswer";
         // Not connected to real money: one in the background may be doing a job this app cannot see.
-        return (await untilAborted(this.#realMoneyInBackground(), signal, true)) ? "noAnswer" : "drained";
+        return (await untilAborted(this.#realMoneyInBackground(offs !== null), signal, true)) ? "noAnswer" : "drained";
+      }
+      // Released wallets without local overviews publish every job before checking this
+      // fence. Keep it through Core shutdown, even if the updater gives up its own hold.
+      if (!offs && running.background?.predecessor && !running.controlRead.localOnly &&
+          !this.#onsOnTheirWay.size && !this.#unanswered.size) {
+        const data = join(this.#deps.userDataPath, "wallet", "mainnet");
+        this.#quitHold ??= holdNewClaims(data);
+        const live = paidClaims(data);
+        if (!this.#samePredecessor(running.background, live) || !live.generation || live.status === "unknown") return "noAnswer";
+        if (waitingDecisions(data, live.generation).length) return "busy";
+        if (live.status === "idle" || ((live.status === "decision" || live.status === "restoreConsent") && onlySavedDecisions(data)))
+          return "drained";
+        return "busy";
       }
       const word = await this.#drainWord(running, { deadlineMs, signal, offs, retell: true });
       if (signal.aborted || word.kind === "noAnswer") return "noAnswer";
@@ -5419,6 +5586,16 @@ export class MarketHost {
       if (word.earning) return (await this.#stopAdmissions(running, word.stop, deadlineMs, signal, offs, word.unconfirmed)) ? "again" : "stoppingEarns";
       if (word.jobs === "unknowable") return "noAnswer";
       if (word.jobs !== "none" && word.overview.agents.some(agent => this.#unanswered.has(agent.id))) return "stoppingEarns";
+      // Work saved for the owner still reads as finishing after Off. A restore
+      // pauses every seller until consent. Otherwise check each busy agent.
+      if (!offs && word.fresh && word.jobs === "some" && running.background && running.generation) {
+        const data = join(this.#deps.userDataPath, "wallet", "mainnet");
+        const live = paidClaims(data);
+        const saved = live.status === "restoreConsent" || (live.status === "decision" &&
+          word.overview.agents.every(agent => !isBusy(agent) || agent.earn.heldChosenJob));
+        if (live.generation === running.generation && saved && onlySavedDecisions(data) &&
+            !waitingDecisions(data, running.generation).length) return "drained";
+      }
       return word.jobs === "none" ? "drained" : "busy";
     } catch (error) {
       this.#deps.log(`market: could not look for a paid job at quit (${String(error)})`);
@@ -5447,7 +5624,7 @@ export class MarketHost {
     const { deadlineMs, signal, offs = null, retell = false } = how;
     const answered = this.#switchesAnswered;
     const asked = this.#earnRequests;
-    const read = await this.#ask(running.owner, "overview", {}, deadlineMs, signal);
+    const read = await this.#ask(running.owner, "overview", running.controlRead, deadlineMs, signal);
     if (signal?.aborted === true || this.#running !== running || !read.ok) return { kind: "noAnswer" };
     const overview = read.result;
     // An agent with an Earns On on its way may start a job after this overview was read: it counts as taking jobs, and
@@ -5457,9 +5634,10 @@ export class MarketHost {
       if (!overview.agents.some((agent) => agent.id === agentId)) this.#onsSettled(agentId, (request) => request <= asked);
       if (sent.size === 0) this.#onsOnTheirWay.delete(agentId);
     }
-    const ons = [...this.#onsOnTheirWay.keys()];
+    const pending = overview.agents.filter(switchPending).map(agent => agent.id);
+    const ons = [...new Set([...this.#onsOnTheirWay.keys(), ...pending])];
     const on = overview.agents.filter((agent) => agent.earn.enabled).map((agent) => agent.id);
-    const unconfirmed = ons.filter((agentId) => !on.includes(agentId));
+    const unconfirmed = ons.filter((agentId) => !on.includes(agentId) || pending.includes(agentId));
     const stop = [...new Set([...on, ...ons])];
     const earning = stop.length > 0;
     if (retell && !earning && this.#unanswered.size > 0) await this.#answerUnanswered(running, overview.agents, deadlineMs, signal, offs);
@@ -5663,6 +5841,23 @@ export class MarketHost {
     const until = Date.now() + (this.#deps.quitWaitMaxMs ?? QUIT_WAIT_MAX_MS);
     if (cancelled?.aborted) return { ok: false, message: this.#updateMessage };
     const data = join(this.#deps.userDataPath, "wallet", "mainnet");
+    const newer = newerWallet(data, this.#deps.desktopVersion);
+    if (newer) return { ok: false, message: newerWalletMessage(newer) };
+    let checkedGeneration: string | undefined;
+    try {
+      const pin = this.#deps.resolveService()?.sha256;
+      if (pin && isValidVersion(this.#deps.desktopVersion) && !this.#unconnectedChild &&
+          (!this.#running || this.#networkOf(this.#running) !== "mainnet")) {
+        const live = serviceGeneration(data);
+        if (live && live.generation === paidClaims(data).generation) {
+          const deadline = AbortSignal.timeout(Math.max(1, until - Date.now()));
+          const signal = cancelled ? AbortSignal.any([cancelled, deadline]) : deadline;
+          const refusal = await untilAborted(this.#checkUnopenedWallet(pin, live.generation, until, signal), signal, HANDOVER_WORDS.unknown);
+          if (refusal) return { ok: false, message: refusal };
+          checkedGeneration = live.generation;
+        }
+      }
+    } catch { return { ok: false, message: HANDOVER_WORDS.unknown }; }
     const legacyResident = () => {
       const connected = this.#running;
       if (connected && this.#networkOf(connected) === "mainnet") return !connected.updateStatus;
@@ -5722,11 +5917,11 @@ export class MarketHost {
         if (signal.aborted && !this.#checkingUpdate && !this.#installWaiters.size) await this.resumeAfterUpdate();
       }
     }
-    return this.#handOver(cancelled, waiting, until, false, true);
+    return this.#handOver(cancelled, waiting, until, false, true, checkedGeneration);
   }
 
   async #handOver(cancelled?: AbortSignal, waiting?: (message: string) => void,
-    until = Date.now() + (this.#deps.quitWaitMaxMs ?? QUIT_WAIT_MAX_MS), recoveringStartup = false, install = false):
+    until = Date.now() + (this.#deps.quitWaitMaxMs ?? QUIT_WAIT_MAX_MS), recoveringStartup = false, install = false, checkedGeneration?: string):
     Promise<{ readonly ok: true } | { readonly ok: false; readonly message: string }> {
     if (this.#handedOver && !cancelled?.aborted) return { ok: true };
     if ((!install && this.#updateHold) || this.#checkingUpdate) return { ok: false, message: this.#updateMessage };
@@ -5737,7 +5932,7 @@ export class MarketHost {
     const cancel = () => stop.abort();
     cancelled?.addEventListener("abort", cancel, { once: true });
     if (cancelled?.aborted) cancel();
-    const expired = () => stop.signal.aborted || Date.now() >= until;
+    const expired = () => stop.signal.aborted || Date.now() >= until || (!install && this.#quitHold !== null);
     let message: string = HANDOVER_WORDS.checking;
     let last = "";
     const say = (line: string) => {
@@ -5807,6 +6002,9 @@ export class MarketHost {
           return { ok: true };
         }
         const live = paidClaims(data);
+        if (main) this.#showWaitingDecisions(main);
+        const newer = newerWallet(data, this.#deps.desktopVersion);
+        if (newer) { say(newerWalletMessage(newer)); break; }
         if (main && !this.#samePredecessor(main.background, live)) { say(HANDOVER_WORDS.unknown); break; }
         if (live.status === "older") {
           if (!main && child && this.#knownStartingChild(child) && !liveService(data)) {
@@ -5868,8 +6066,14 @@ export class MarketHost {
         };
         try {
           if (background) {
+            if (!main && generation !== checkedGeneration && entry.sha256 && isValidVersion(this.#deps.desktopVersion)) {
+              const refusal = await this.#checkUnopenedWallet(entry.sha256, generation, until, stop.signal);
+              if (refusal) { say(refusal); break; }
+            }
             if (this.#pinning?.generation === generation) await untilAborted(this.#pinning.done, stop.signal, undefined);
             stop.signal.throwIfAborted();
+            const owner = newerWallet(data, this.#deps.desktopVersion);
+            if (owner) { say(newerWalletMessage(owner)); break; }
             const pin = (this.#paidPin?.generation === generation && !this.#paidPin.handle.closed ? this.#paidPin.handle : null);
             const target = { pid, generation, lock: servicePidFile(data), socket: marketSocketPath(this.#deps.userDataPath, "mainnet"), until, grace };
             handle = pin ? await pin.bind(target, stop.signal) : await this.#deps.bindUpdateProcess?.(target, stop.signal);
@@ -5883,6 +6087,8 @@ export class MarketHost {
           const final = paidClaims(data);
           if (final.generation !== generation || (main && !this.#samePredecessor(main.background, final))) { say(HANDOVER_WORDS.unknown); break; }
           if (final.status !== "idle" || main?.decisionReads) continue;
+          const owner = newerWallet(data, this.#deps.desktopVersion);
+          if (owner) { say(newerWalletMessage(owner)); break; }
           if (background) {
             writeFileSync(join(data, "update-handover", "resume-background"), "", { mode: 0o600 });
             retiringRegistration(data, pid, generation);
@@ -5942,6 +6148,42 @@ export class MarketHost {
       if (!this.#handedOver && (install || !this.#installWaiters.size)) void this.resumeAfterUpdate();
     }
     return { ok: false, message };
+  }
+
+  // Installation can run before Market has connected. A PID and an idle
+  // journal alone do not identify a wallet version. Never unlock or adopt it.
+  async #checkUnopenedWallet(pin: string, generation: string, until: number, signal: AbortSignal) {
+    const base = join(this.#deps.userDataPath, "wallet");
+    const data = join(base, "mainnet");
+    const socket = marketSocketPath(this.#deps.userDataPath, "mainnet");
+    const { suffix } = registration(data);
+    const later = new Map<string, string>(laterReleases(pin, this.#deps.desktopVersion).map(([v, digest]) => [digest, v]));
+    const pins = new Set([...later.keys(), pin, ...WALLET_RELEASES.map(([, digest]) => digest),
+      ...(suffix ? [] : [LEGACY_WALLET_SOCKET_DIGEST, ""])]);
+    const secret = this.#deps.unlockSecret();
+    try {
+      for (const digest of pins) {
+        if (signal.aborted || Date.now() >= until) break;
+        try {
+          const opened = await openBackgroundWallet({
+            socketPath: unlockSocketPath(socket, digest + suffix), unlockSecret: secret, serverKeyFile: unlockServerKeyFile(base),
+            reconnectOnly: true, startup: () => { throw new Error("Cannot start a wallet during installation."); },
+            timeoutMs: Math.min(READY_TIMEOUT_MS, until - Date.now()),
+          });
+          const live = serviceGeneration(data);
+          const unit = this.#backgroundUnit();
+          if (signal.aborted || opened.socket !== socket || registration(data).suffix !== suffix ||
+              live?.generation !== generation || (unit?.manager.pid && await unit.manager.pid(unit.spec) !== live.pid) ||
+              paidClaims(data).generation !== generation) break;
+          const version = later.get(digest);
+          return version ? newerWalletMessage(version) : null;
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException).code;
+          if (code !== "ENOENT" && code !== "ECONNREFUSED") break;
+        }
+      }
+      return HANDOVER_WORDS.unknown;
+    } finally { secret.fill(0); }
   }
 
   #knownStartingChild(child: ChildProcess): boolean {
@@ -6014,6 +6256,8 @@ export class MarketHost {
     const base = join(this.#deps.userDataPath, "wallet");
     const flag = join(base, "mainnet", "update-handover", "resume-background");
     if (this.#updateHold || !existsSync(flag)) return;
+    const newer = newerWallet(join(base, "mainnet"), this.#deps.desktopVersion);
+    if (newer) { this.#set(this.#status, newerWalletMessage(newer)); return; }
     if (this.#network === "mainnet") return; // Its normal startup clears the flag.
     if (!this.#backgroundAllowed("mainnet")) {
       this.#set(this.#status, "Open Market on mainnet to resume earning after the update.");
@@ -6068,6 +6312,7 @@ export class MarketHost {
     this.#handedOver = false;
     hold();
     this.#updateHold = null;
+    if (this.#running) this.#showWaitingDecisions(this.#running);
     const restart = this.#ranBeforeUpdate;
     this.#ranBeforeUpdate = false;
     if (restart && !this.#stopped) {
@@ -6084,6 +6329,8 @@ export class MarketHost {
    * Never throws.
    */
   resumeAfterQuit(): void {
+    this.#quitHold?.();
+    this.#quitHold = null;
     if (!this.#quitting) return;
     this.#quitting = false;
     void this.#restoreWhenFree();
@@ -6276,5 +6523,7 @@ export class MarketHost {
       await this.#release(running);
     }
     await this.#shutdown();
+    this.#quitHold?.();
+    this.#quitHold = null;
   }
 }

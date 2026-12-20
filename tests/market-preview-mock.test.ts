@@ -10,10 +10,13 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { installDraftDB } from "./helpers/market-draft-db.js";
 import type { MarketCallResult } from "../src/shared/market.js";
 import type { ApprovalView, JobView } from "../src/vendor/agenc-wallet/types.js";
 
 type Hooks = {
+  __mockMarketWaiting: (mode: "lapsed") => void;
+  __mockMarketReadyToPost: () => Promise<void>;
   __mockMarketTurnedDown: () => void;
   __mockMarketDispute: () => void;
   __mockMarketRule: (payProvider: boolean) => void;
@@ -61,6 +64,46 @@ afterEach(() => {
 });
 
 describe("the preview's pretend Market", () => {
+  it("prepares the walk's expired and ended cards without an approval", async () => {
+    const { call, page } = await market();
+    page.__mockMarketWaiting("lapsed");
+    expect(await call("work.pending")).toMatchObject([
+      { action: "claim", expiresAt: expect.any(Number) },
+      { price: "ended", reason: "Someone else took this job." },
+    ]);
+    expect((await call<{ expiresAt: number }[]>("work.pending")).every(q => q.expiresAt <= Date.now())).toBe(true);
+    expect(await call("approvals.list")).toEqual({ approvals: [] });
+  });
+
+  it("loads the walk's two dollar requests and USDC request through the saved list reader", async () => {
+    installDraftDB();
+    const { page, call } = await market();
+    const { network, main } = await call<{ network: string; main: { address: string } }>("overview");
+    await page.__mockMarketReadyToPost();
+    const { readPosts } = await import("../src/renderer/src/components/market/postList.js");
+    const { rows } = await readPosts(network + ":" + main.address);
+    expect(rows.map(row => row.fields.usdc)).toEqual([false, false, true]);
+    const { costText, totals } = await import("../src/renderer/src/components/market/postListQuote.js");
+    expect(costText(totals(rows))).toBe("3.00 USDC + 0.0501 SOL");
+  });
+
+  it.each(["main", "agent"])("keeps a refused agent request waiting and saves no form job or approval (%s balance)", async payer => {
+    const { call, raw, jobOf } = await market();
+    const params = { agentId: "agent_1", listing: HAIKU, request: "A haiku." };
+    if (payer === "agent") await call("agents.fund", { agentId: params.agentId, amount: { usdCents: 500 } });
+    const agent = await call<{ approval: ApprovalView }>("market.hire", params);
+    const form = await call<{ approval: ApprovalView }>("wallet.quoteHire", params);
+    if (payer === "agent") await call("agents.reclaim", { agentId: params.agentId });
+    else await call("wallet.withdraw", { amount: "all" });
+    for (const { approval } of [form, agent]) {
+      expect(await raw("approvals.decide", { approvalId: approval.id, approve: true }))
+        .toMatchObject({ ok: false, error: { code: "NOT_ENOUGH_MONEY" } });
+    }
+    expect.soft(await raw("jobs.get", { jobId: form.approval.jobId })).toMatchObject({ ok: false, error: { code: "NOT_FOUND" } });
+    expect.soft(await call("approvals.list")).toEqual({ approvals: [agent.approval] });
+    expect((await jobOf(agent.approval.jobId)).status).toBe("needs_approval");
+  });
+
   it("keeps only a small fee per job and sets the rest aside to come back", async () => {
     const { call } = await market();
     const found = await call<{ networkFee: { usdCents: number } }>("market.find", { query: "haiku" });

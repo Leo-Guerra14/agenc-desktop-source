@@ -94,6 +94,22 @@ describe("what waits for the person in Market", () => {
     expect(shown).not.toContain("your agent");
   });
 
+  it("counts renewable lapses but excludes dismiss-only cards from both badges", () => {
+    const take = { id: "work_take", agentId: "agent_1", action: "claim", expiresAt: 1,
+      job: { title: "Sea", reward: usd(10) } } as unknown as WorkerQuote;
+    const value = data({ workAsks: [take,
+      { ...take, id: "work_closed", price: "ended", reason: "Someone else took this job." },
+      { ...take, id: "work_missing", action: "submit", job: { ...take.job, proposal: true } }] });
+    const list = rows(value);
+    expect(list).toHaveLength(3);
+    expect(waitingCount(value, Date.now())).toBe(1);
+    const shown = visible(renderToStaticMarkup(createElement(WaitingList, { rows: list })));
+    expect(shown).toContain("Waiting for you 1");
+    expect(shown.match(/Get a new price/g)).toHaveLength(1);
+    expect(shown.match(/Dismiss/g)).toHaveLength(3);
+    expect(shown).toContain("Someone else took this job.");
+  });
+
   it("says the room's result is ready on a Submit row (rt14-a 1)", () => {
     const work = (action: "claim" | "submit") => ({
       id: `work_${action}`, agentId: "agent_1", action, expiresAt: 60_000, flows: [], balances: [],
@@ -230,4 +246,20 @@ describe("a change Market asked for by itself", () => {
     expect(rows(data({ buying: [own] }))).toHaveLength(0);
     expect(rows(data({ working: [{ ...asked, id: "job_sold", role: "working" } as JobView] }))).toHaveLength(0);
   });
+});
+
+it("shows which previous wallet action is waiting, since when, and safe next steps without controls", async () => {
+  const { DecisionWaits } = await import("../src/renderer/src/components/market/MarketPane.js");
+  const since = new Date(2026, 11, 18, 12, 34).getTime();
+  const html = renderToStaticMarkup(createElement(DecisionWaits, {
+    waits: [{ action: "Payment", jobId: delivered.id, since }, { action: "USDC credit", since: null }],
+    data: data({ buying: [delivered] }),
+  }));
+  const shown = text(html);
+  expect(shown).toContain(delivered.title);
+  expect(shown).toMatch(/Payment.*since Dec 18.*12:34/);
+  expect(shown).toMatch(/USDC credit.*time.*unknown/i);
+  expect(shown).toMatch(/Jobs.*Home.*paid work.*restart your computer/i);
+  expect(html).not.toContain("<button");
+  expect(shown).not.toMatch(FORBIDDEN);
 });

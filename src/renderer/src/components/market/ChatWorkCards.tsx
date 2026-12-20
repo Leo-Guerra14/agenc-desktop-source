@@ -15,9 +15,9 @@ import { jobRoomSize, paidSetupSteps, setupCardId, type WorkerSetupCard } from "
 import { usdcWork, workAmount } from "../../../../shared/usdcWork.js";
 import { SetupSignIn } from "./WorkerSetup.js";
 import { businessCall, marketCall, selectMarketJob, useNow } from "../../market.js";
-import { CardReadyNote, useCardGuard } from "./parts.js";
+import { CardReadyNote, LapsedPrice, useCardGuard } from "./parts.js";
 import { detailMoneyText, moneyText, quoteDetailRows, sellerLines, type DetailRow, type ShortLine } from "./chatCardWords.js";
-import { dailyAmountYesWords, durationWords, partyWords, workApprovalLabel } from "./plainWords.js";
+import { dailyAmountYesWords, durationWords, partyWords, workPayment } from "./plainWords.js";
 import { whenWords } from "./JobTerms.js";
 import { releaseNoticeWords } from "./releaseWords.js";
 import { noteChatCardOutcome } from "./chatCardRecords.js";
@@ -129,8 +129,9 @@ export function openWorkJob(quote: WorkerQuote, onOpenMarket: () => void): void 
 }
 
 /** Take a job, submit the room's result or give a job back, in the chat. */
-export function ChatWorkCard({ quote, waiting, onOpenMarket, job: worked }: {
+export function ChatWorkCard({ quote, name, waiting, onOpenMarket, job: worked }: {
   readonly quote: WorkerQuote;
+  readonly name?: string | undefined;
   /** False once the quote left the queue: the card keeps its end. */
   readonly waiting: boolean;
   readonly onOpenMarket: () => void;
@@ -186,7 +187,7 @@ export function ChatWorkCard({ quote, waiting, onOpenMarket, job: worked }: {
       {job.request !== "" && <blockquote className="market-request">{job.request}</blockquote>}
       {(job as typeof job & { proposal?: boolean }).proposal && <p>Agent proposal. Submitting it replaces any saved work in Jobs.</p>}
       {quote.action === "submit" && preview !== null && preview.text !== "" && <blockquote className="market-request" aria-label="Result" style={{ whiteSpace: "pre-wrap", userSelect: "text" }}>{preview.text}</blockquote>}
-      {cut && <p className="market-warn">Only the first part is shown. Open the job in Market to read all of it before you submit.
+      {cut && !expired && <p className="market-warn">Only the first part is shown. Open the job in Market to read all of it before you submit.
         {" "}<button type="button" className="market-link" onClick={() => openWorkJob(quote, onOpenMarket)}>Open job</button></p>}
       <Lines lines={card.lines} />
       {card.note !== null && <p className="market-muted">{card.note}</p>}
@@ -200,16 +201,14 @@ export function ChatWorkCard({ quote, waiting, onOpenMarket, job: worked }: {
       {phase.kind === "working" && <p className="market-muted" role="status">{sendingWords(quote.action, job.cleanup === true && quote.action === "release")}</p>}
       {(phase.kind === "done" || takenSince) && <p className="chat-market-done" role="status">{later ?? (phase.kind === "done" ? phase.words : JOB_TAKEN)} <button type="button" className="market-link" onClick={() => openWorkJob(quote, onOpenMarket)}>Follow it in Market</button></p>}
       {phase.kind === "failed" && !takenSince && <p className={waiting ? "market-error" : "market-muted"} role={waiting ? "alert" : undefined}>{phase.message}</p>}
-      {waiting && phase.kind !== "done" && phase.kind !== "working" && (
+      {waiting && phase.kind !== "done" && phase.kind !== "working" && (expired ? <LapsedPrice quote={quote} /> : (
         <div className="market-actions">
-          <button type="button" className="market-button market-button-primary" disabled={!guard.settled || expired || cut} onClick={() => void answer(true)}>
-            {phase.kind === "failed" ? "Retry" : workApprovalLabel(title, quote)}
-          </button>
+          <button type="button" className="market-button market-button-primary" disabled={!guard.settled || expired || cut} onClick={() => void answer(true)}
+            {...workPayment(title, quote, name, phase.kind === "failed")} />
           <button type="button" className="market-button" disabled={!guard.settled || expired} onClick={() => void answer(false)}>Decline</button>
           <CardReadyNote guard={guard} />
         </div>
-      )}
-      {expired && waiting && phase.kind !== "working" && phase.kind !== "done" && <p className="market-muted" role="status">This quote expired.</p>}
+      ))}
     </article>
   );
 }

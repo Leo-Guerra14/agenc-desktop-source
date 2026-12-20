@@ -25,7 +25,7 @@ let dom: MiniDom;
 beforeEach(() => { vi.resetModules(); dom = installMiniDom(); });
 afterEach(() => { vi.unstubAllGlobals(); });
 
-async function mount(job: WorkerJobView, ownDelivery: boolean, refuse?: string, refuseQuote?: string, previous?: string) {
+async function mount(job: WorkerJobView, ownDelivery: boolean, refuse?: string, refuseQuote?: string, previous?: string, keep = false) {
   const calls: [string, unknown][] = [];
   dom.window.agenc = { timeline: true, platform: "darwin", marketCall: async (method: string, params: unknown) => {
     calls.push([method, params]);
@@ -38,7 +38,7 @@ async function mount(job: WorkerJobView, ownDelivery: boolean, refuse?: string, 
   } };
   const { createRoot } = await import("react-dom/client");
   const { MarketWorkerJobs } = await import("../src/renderer/src/components/market/MarketWorkerJobs.js");
-  (await import("../src/renderer/src/components/market/openJobsMemory.js")).resetOpenJobsMemoryForTest();
+  if (!keep) (await import("../src/renderer/src/components/market/openJobsMemory.js")).resetOpenJobsMemoryForTest();
   const box = dom.document.body.appendChild(dom.document.createElement("div"));
   const root = createRoot(box as unknown as Element);
   await act(async () => root.render(createElement(MarketWorkerJobs, { supported: true, ownDelivery, agents: [agent], refresh() {} })));
@@ -47,7 +47,7 @@ async function mount(job: WorkerJobView, ownDelivery: boolean, refuse?: string, 
     if (!button) throw new Error(`no ${label} button in: ${box.textContent}`);
     button.dispatchEvent(new MiniEvent("click"));
   });
-  await press("Browse open jobs");
+  await press(keep ? "Refresh jobs" : "Browse open jobs");
   return { calls, box, press, sent: () => calls.filter(([method]) => method === "work.write" || method === "work.quote"),
     type: (words: string) => act(async () => { const field = box.querySelector("textarea")!; field.value = words; field.dispatchEvent(new MiniEvent("input")); }),
     unmount: () => act(async () => root.unmount()) };
@@ -162,4 +162,24 @@ it("asks to review the held hash even if the person left the editor", async () =
     await view.press("Review submission");
     expect(view.sent()).toEqual([["work.quote", { agentId: "worker", task: TASK, action: "submit", expectedResultHash: hash }]]);
   } finally { await view.unmount(); }
+});
+
+it("keeps a person's own delivery in this window only for the same claim, without creating a card", async () => {
+  const job = { ...held(), claimId: "first" };
+  const first = await mount(job, true);
+  await first.press("Write the delivery myself");
+  await first.type(PULL);
+  await first.unmount();
+  const back = await mount(job, true, undefined, undefined, undefined, true);
+  try {
+    expect(back.box.querySelector("textarea")?.value).toBe(PULL);
+    expect(back.sent()).toEqual([]);
+  } finally { await back.unmount(); }
+  const other = await mount({ ...job, claimId: "second" } as WorkerJobView, true, undefined, undefined, undefined, true);
+  try {
+    expect(other.box.querySelector("textarea")).toBeNull();
+    await other.press("Write the delivery myself");
+    expect(other.box.querySelector("textarea")!.value).toBe("");
+    expect(other.sent()).toEqual([]);
+  } finally { await other.unmount(); }
 });

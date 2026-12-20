@@ -58,6 +58,7 @@ export const NON_PUBLIC_DAEMON_METHOD = {
   // runtime/src/app-server/protocol/index.ts at the pinned commit). They
   // change a live session's model or permission mode; see AGENTS.md.
   sessionSetModel: "session.setModel",
+  sessionPermissionRule: "session.permissions.mutateRule",
   sessionSetPermissionMode: "session.setPermissionMode",
   // Rollback (timeline switch): takes a live session's history back to before
   // one of its prompts, the seam behind the TUI's rewind.

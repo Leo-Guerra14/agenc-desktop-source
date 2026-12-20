@@ -106,6 +106,80 @@ it("names the open jobs list and options and lets the keyboard change agents or 
   }
 });
 
+it("keeps the agent chosen for open jobs on the way through other lists and chats, and falls back when it is gone", async () => {
+  const { window, document } = installMiniDom();
+  window.agenc = { timeline: true, platform: "darwin" };
+  vi.stubGlobal("getComputedStyle", (node: Element) => {
+    Object.assign(node, { offsetTop: 0, offsetLeft: 0 });
+    return { width: "200px", height: "64px" };
+  });
+  const { createRoot } = await import("react-dom/client");
+  const agent = (name: string, retired = false) => ({ id: name, name, address: name, balance: small, earn: { enabled: false, retired } } as AgentView);
+  const all = [agent("Writer"), agent("Editor"), agent("Reader")];
+  resetOpenJobsMemoryForTest();
+  // Every visit is a new mount: another list or a chat takes this part off the page.
+  const visit = async (agents: AgentView[], choose?: string) => {
+    const root = createRoot(document.body.appendChild(document.createElement("div")) as unknown as Element);
+    await act(async () => root.render(createElement(MarketWorkerJobs, { supported: true, agents, refresh() {} })));
+    const trigger = document.querySelector('[role="combobox"][aria-label="Agent for open jobs"]')!;
+    if (choose) {
+      await act(async () => { trigger.dispatchEvent(new MiniEvent("click")); });
+      const option = document.querySelectorAll('[role="option"]').find(o => o.getAttribute("aria-label") === choose)!;
+      await act(async () => { option.dispatchEvent(new MiniEvent("click")); });
+    }
+    const shown = trigger.textContent;
+    await act(async () => root.unmount());
+    return shown;
+  };
+  try {
+    expect(await visit(all)).toContain("Writer");
+    expect(await visit(all, "Editor")).toContain("Editor");
+    expect(await visit(all)).toContain("Editor");
+    // The order in which the wallet names the agents does not matter.
+    expect(await visit([all[2]!, all[1]!, all[0]!])).toContain("Editor");
+    expect(await visit([all[0]!, all[2]!])).toContain("Writer");
+    expect(await visit([all[0]!, agent("Editor", true), all[2]!])).toContain("Writer");
+    expect(await visit(all, "Reader")).toContain("Reader");
+    expect(await visit(all)).toContain("Reader");
+  } finally {
+    resetOpenJobsMemoryForTest();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("keeps a pending setup and its refusal with the agent that requested it", async () => {
+  const { window, document } = installMiniDom();
+  const first = Promise.withResolvers<unknown>();
+  const calls: string[] = [];
+  window.agenc = { timeline: true, marketCall: async (method: string, params: { agentId: string }) => {
+    if (method !== "work.setupRequest") throw Error(method);
+    calls.push(params.agentId);
+    return calls.length === 1 ? first.promise : { ok: true, result: null };
+  } };
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(document.body.appendChild(document.createElement("div")) as unknown as Element);
+  const agents = ["Writer", "Editor"].map(id => ({ id, name: id, address: id, balance: small, earn: { enabled: false } } as AgentView));
+  const draw = (start: number) => act(async () => root.render(createElement(MarketWorkerJobs, {
+    supported: true, agents: agents.slice(start), refresh() {},
+  })));
+  const setup = () => document.querySelectorAll("button").find(b => b.textContent === "Set up to take work")!;
+  resetOpenJobsMemoryForTest();
+  try {
+    await draw(0);
+    await act(async () => { setup().dispatchEvent(new MiniEvent("click")); });
+    await draw(1);
+    expect(setup().hasAttribute("disabled")).toBe(false);
+    await act(async () => { first.resolve({ ok: false, error: { code: "NOT_ALLOWED", message: "Writer cannot start." } }); });
+    expect(document.body.textContent).not.toContain("Writer cannot start.");
+    await act(async () => { setup().dispatchEvent(new MiniEvent("click")); });
+    expect(calls).toEqual(["Writer", "Editor"]);
+  } finally {
+    await act(async () => root.unmount());
+    resetOpenJobsMemoryForTest();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("leaves a job out of the kept list once this person's agent has taken it, until it is given back", async () => {
   const { window, document } = installMiniDom();
   window.agenc = { timeline: true, platform: "darwin" };

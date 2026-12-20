@@ -2,7 +2,7 @@ import { jobTitle } from "../../../../shared/jobTitle.js";
 import { usdcDepositNote, usdcWork, workAmount } from "../../../../shared/usdcWork.js";
 import { beginDecisionWatch } from "../../readGate.js";
 import { useEffect, useRef, useState } from "react";
-import { keepOpenJobs, keptOpenJobs, rereadForMoney, stillOpen, type KeptWorkPage } from "./openJobsMemory.js";
+import { keepOpenJobs, keepOpenJobsAgent, keptOpenJobs, keptOpenJobsAgent, ownDeliveries, rereadForMoney, stillOpen, type KeptWorkPage } from "./openJobsMemory.js";
 import { formatUsd } from "../../../../vendor/agenc-wallet/format.js";
 import type { AgentView, JobView, Money, WorkerJobView, WorkerQuote, WorkAction } from "../../../../vendor/agenc-wallet/types.js";
 import { HeldResult } from "./HeldResult.js";
@@ -10,8 +10,8 @@ import { OwnDelivery } from "./OwnDelivery.js";
 import { emptyOpenJobsLine, nextWorkPage } from "./workPages.js";
 import { businessCall, marketCall, marketDollars, MarketError, scheduleMarketRead, whenMarketShown } from "../../market.js";
 import { boundaryRetryMs } from "./readPace.js";
-import { ActionError, MarketSelect, useAction } from "./parts.js";
-import { dailyAmountYesWords, durationWords, partyWords, workApprovalLabel } from "./plainWords.js";
+import { ActionError, CardReadyNote, LapsedPrice, MarketSelect, useAction, useCardGuard } from "./parts.js";
+import { dailyAmountYesWords, durationWords, partyWords, workPayment } from "./plainWords.js";
 import { whenWords } from "./JobTerms.js";
 import { releaseNoticeWords } from "./releaseWords.js";
 import { previewIsCut, submitPreview } from "./deliveryPreview.js";
@@ -20,7 +20,7 @@ import { netChangeRows } from "./netChanges.js";
 import { exactSol } from "./DollarsFirst.js";
 import { lastTryWords } from "./roomResultWords.js";
 import { OpenJobRows, PublicOpenJobs, type PublicJob } from "./PublicOpenJobs.js";
-import { useWorkQuote } from "./workQuoteExpiry.js";
+import { useWorkQuote, type WorkCard } from "./workQuoteExpiry.js";
 import { doneWords, sendingWords, type FollowedTake, type MarketNotice } from "./takeWords.js";
 
 function amount(money: Money, exact = false) {
@@ -96,8 +96,11 @@ export function RoomResultPreview({ job }: { job: Pick<WorkerJobView, "preview" 
   </details>;
 }
 
-export function WorkApproval({ quote, name, refresh, onNotice }: { quote: WorkerQuote; name: string; refresh: () => void; onNotice: MarketNotice }) {
+export function WorkApproval({ quote, name, refresh, onNotice }: { quote: WorkCard; name: string; refresh: () => void; onNotice: MarketNotice }) {
   const action = useAction(refresh);
+  // A replacement opens where the price button was. The second click must never approve it.
+  const guard = useCardGuard();
+  const renewed = quote.slot !== undefined;
   const { card, expired, live } = useWorkQuote(quote, !action.busy);
   const { job } = quote;
   const [opened, setOpened] = useState<string>();
@@ -114,7 +117,7 @@ export function WorkApproval({ quote, name, refresh, onNotice }: { quote: Worker
   // take read "Job taken" and an old error while it was still under way (0.1.23, "Write a haiku about spring rain").
   // "Job taken" comes only with the wallet's yes, which it gives once the claim is confirmed; a take that did not
   // end so is followed until Market knows (`takeOutcomeWords`).
-  const decide = (approve: boolean) => (!approve || !cut) && live() && action.run(async () => {
+  const decide = (approve: boolean) => (!approve || !cut) && live() && (!renewed || guard.take()) && action.run(async () => {
     const take: FollowedTake | undefined = approve && quote.action === "claim" ? { agentId: quote.agentId, task: job.task } : undefined;
     onNotice(approve ? sendingWords(quote.action, job.cleanup) : null);
     try {
@@ -125,6 +128,7 @@ export function WorkApproval({ quote, name, refresh, onNotice }: { quote: Worker
       onNotice(error instanceof Error ? error.message : "Refresh the jobs to check what happened.", take);
       throw error;
     } finally {
+      if (renewed) guard.answered();
       refresh();
     }
   });
@@ -140,7 +144,7 @@ export function WorkApproval({ quote, name, refresh, onNotice }: { quote: Worker
       {!token && quote.action === "release" && <ReleaseNoticeText job={job} />}
       {(job as typeof job & { proposal?: boolean }).proposal && <p>Agent proposal. Submitting it replaces any saved work in Jobs.</p>}
       {quote.action === "submit" && <RoomResultPreview job={job} />}
-      {quote.action === "submit" && job.resultHash && <HeldResult key={resultKey} onRead={() => setOpened(resultKey)} agentId={quote.agentId} task={job.task} hash={job.resultHash} correctionEndsAt={job.correctionEndsAt} refresh={refresh}/>}
+      {quote.action === "submit" && !expired && job.resultHash && <HeldResult key={resultKey} onRead={() => setOpened(resultKey)} agentId={quote.agentId} task={job.task} hash={job.resultHash} correctionEndsAt={job.correctionEndsAt} refresh={refresh}/>}
       {quote.afterWindow && <h4>If the release lands within the return window</h4>}
       <dl className="market-costs" style={{ overflowWrap: "anywhere" }}><TransferRows {...quote} token={token} /></dl>
       {quote.afterWindow && <>
@@ -161,12 +165,12 @@ export function WorkApproval({ quote, name, refresh, onNotice }: { quote: Worker
         <div><dt>Left of today's amount</dt><dd>{amount(quote.dailyRemaining, !!token)}</dd></div>
         <div><dt>{expired ? "Quote expired" : "Quote expires"}</dt><dd>{whenWords(quote.expiresAt)}</dd></div>
       </dl>
-      {expired && !action.busy && <p className="market-muted" role="status">This quote expired.</p>}
-      <div className="market-actions">
-        <button className="market-button market-button-primary" disabled={action.busy || expired || cut}
-          onClick={() => void decide(true)}>{workApprovalLabel(label, quote)}</button>
-        <button className="market-button" disabled={action.busy || expired} onClick={() => void decide(false)}>Decline</button>
-      </div>
+      {expired && !action.busy ? <LapsedPrice quote={quote} /> : <div className="market-actions">
+        <button className="market-button market-button-primary" disabled={(renewed && !guard.settled) || action.busy || expired || cut}
+          onClick={() => void decide(true)} {...workPayment(label, quote, name)} />
+        <button className="market-button" disabled={(renewed && !guard.settled) || action.busy || expired} onClick={() => void decide(false)}>Decline</button>
+        {renewed && <CardReadyNote guard={guard} />}
+      </div>}
       {overDaily && <p>{dailyAmountYesWords(name, quote.charge, quote.dailyRemaining)}</p>}
       <ActionError error={action.error} detail={action.detail} />
     </div>
@@ -221,9 +225,10 @@ export function ShortOfMoneyNote({ agent, short, refresh }: { agent: AgentView; 
 const NONE: readonly JobView[] = [];
 type ListedPage = KeptWorkPage & { stale?: boolean; requested?: string; publicJob?: PublicJob };
 
-function AgentJobs({ agent, initialTask, working, buying, refresh, ownDelivery, drafts }: { drafts: Map<string, string>; initialTask?:string; agent: AgentView; working: readonly JobView[]; buying: readonly JobView[]; refresh: () => void; ownDelivery: boolean }) {
+function AgentJobs({ agent, initialTask, working, buying, refresh, ownDelivery }: { initialTask?:string; agent: AgentView; working: readonly JobView[]; buying: readonly JobView[]; refresh: () => void; ownDelivery: boolean }) {
   const action = useAction(refresh);
   const choosing = useAction(refresh);
+  const setup = useAction(refresh);
   const listing = useAction(refresh);
   // rt17-b 2: what was shown comes back after a chat, while Market stays in this window. A job to open
   // (initialTask) is read fresh instead.
@@ -241,11 +246,14 @@ function AgentJobs({ agent, initialTask, working, buying, refresh, ownDelivery, 
   /** The held job whose delivery the person is writing. */
   const claimId = (page?.held as (WorkerJobView & { claimId?: string }) | null)?.claimId;
   const editor = JSON.stringify([agent.id, agent.address, page?.held?.task, claimId ?? page?.held?.expiresAt]);
-  const [writing, setWriting] = useState<string | null>(() => drafts.has(editor) ? editor : null);
+  const worker = JSON.stringify([agent.id, agent.address]);
+  const draft = ownDeliveries.get(worker);
+  const [writing, setWriting] = useState<string | null>(() => draft?.claim === editor ? editor : null);
   const stale = page?.stale === true;
   const revision = useRef(0);
   useEffect(() => {
     keepOpenJobs(agent, { page, eligibility, short, address, balanceRead: balanceRead.current });
+    if (page && !page.stale && draft && draft.claim !== editor) ownDeliveries.delete(worker);
   }, [agent, page, eligibility, short, address]);
   // The chain can still show the same claim or release window after our clock passed its end.
   // Check a new boundary promptly, then slow down only while that same boundary stays past.
@@ -321,6 +329,12 @@ function AgentJobs({ agent, initialTask, working, buying, refresh, ownDelivery, 
   }, operation === "claim" ? job.task : undefined);
   const canWrite = (job: WorkerJobView) => page?.held != null && ownDelivery && !job.cleanup;
   return <>
+    {!agent.earn.enabled && !agent.earn.heldChosenJob && <div className="market-actions">
+      <button className="market-button" disabled={setup.busy} onClick={() => void setup.run(() => businessCall("work.setupRequest", { agentId: agent.id }))}>
+        {setup.busy ? "Checking setup…" : "Set up to take work"}
+      </button>
+      <ActionError error={setup.error} detail={setup.detail}/>
+    </div>}
     <div className="market-actions"><label><input type="checkbox" checked={agent.earn.chooseOpenJobs === true} disabled={choosing.busy || agent.earn.chooseOpenJobs === undefined}
       onChange={e => { const manual = e.currentTarget.checked; void choosing.run(() => marketCall("work.choose", { agentId: agent.id, manual })); }} />
       Choose open jobs myself</label>
@@ -379,9 +393,12 @@ function AgentJobs({ agent, initialTask, working, buying, refresh, ownDelivery, 
           </div>
           {canWrite(job) && writing === editor &&
             <OwnDelivery agentId={agent.id} task={job.task} claimId={claimId} stale={stale}
-              initialText={drafts.get(editor) ?? ""} remember={text => drafts.set(editor, text)}
+              initialText={draft?.claim === editor ? draft.text : ""} remember={text => ownDeliveries.set(worker, { claim: editor, text })}
               previousTextHash={(job as WorkerJobView & { previousTextHash?: string }).previousTextHash}
-              refresh={() => { void browse(0, job.task); refresh(); }} onClose={() => { drafts.delete(editor); setWriting(null); }} />}
+              refresh={() => { void browse(0, job.task); refresh(); }} onClose={() => {
+                if (ownDeliveries.get(worker)?.claim === editor) ownDeliveries.delete(worker);
+                setWriting(null);
+              }} />}
           {action.errorScope === job.task && <ActionError error={action.error} detail={action.detail} />}
         </div>
       </article>)}
@@ -405,9 +422,8 @@ export function MarketWorkerJobs({ initialTask, agents, working = NONE, buying =
   buying?: readonly JobView[];
   refresh: () => void;
 }) {
-  const [picked, setPicked] = useState("");
-  const [drafts] = useState(() => new Map<string, string>());
-  const setup = useAction(refresh);
+  const [picked, setPicked] = useState(keptOpenJobsAgent);
+  const choose = (id: string) => { keepOpenJobsAgent(id); setPicked(id); };
   const eligible = agents.filter(agent => !agent.earn.retired);
   const agent = eligible.find(a => a.id === picked) ?? eligible[0];
   if (!supported) return <p className="market-muted">Choosing work needs the updated wallet. Market replaces it when paid jobs are idle.</p>;
@@ -419,11 +435,7 @@ export function MarketWorkerJobs({ initialTask, agents, working = NONE, buying =
   return <section className="market-section market-open-jobs" aria-label="Open jobs">
     <h3>Open jobs</h3>
     {eligible.length > 1 && <MarketSelect value={agent.id} options={eligible.map(a => ({ value: a.id, label: a.name }))}
-      ariaLabel="Agent for open jobs" onChange={setPicked} />}
-    {!agent.earn.enabled && !agent.earn.heldChosenJob && <div className="market-actions">
-      <button className="market-button" disabled={setup.busy} onClick={() => void setup.run(() => businessCall("work.setupRequest", {agentId:agent.id}))}>Set up to take work</button>
-      <ActionError error={setup.error} detail={setup.detail}/>
-    </div>}
-    <AgentJobs drafts={drafts} initialTask={initialTask} key={agent.id + agent.address} agent={agent} working={working} buying={buying} refresh={refresh} ownDelivery={ownDelivery} />
+      ariaLabel="Agent for open jobs" onChange={choose} />}
+    <AgentJobs initialTask={initialTask} key={agent.id + agent.address} agent={agent} working={working} buying={buying} refresh={refresh} ownDelivery={ownDelivery} />
   </section>;
 }

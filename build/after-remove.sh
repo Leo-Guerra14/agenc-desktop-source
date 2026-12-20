@@ -1,10 +1,12 @@
 #!/bin/bash
 
-# Delete the link to the binary (electron-builder's own after-remove step).
-if type update-alternatives >/dev/null 2>&1; then
-    update-alternatives --remove '${executable}' '/usr/bin/${executable}'
-else
-    rm -f '/usr/bin/${executable}'
+# Keep the command in place during an upgrade.
+if [ "$1" = remove ] || [ "$1" = purge ]; then
+    if command -v update-alternatives >/dev/null 2>&1; then
+        update-alternatives --remove '${executable}' '/opt/${sanitizedProductName}/${executable}-launcher'
+    elif [ "$(readlink '/usr/bin/${executable}')" = '/opt/${sanitizedProductName}/${executable}-launcher' ]; then
+        rm -f '/usr/bin/${executable}'
+    fi
 fi
 
 # The AppArmor profile build/after-install.sh put in place. On remove and

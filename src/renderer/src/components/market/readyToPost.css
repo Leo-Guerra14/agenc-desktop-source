@@ -1,0 +1,25 @@
+.market-post-list {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 14px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-surface);
+  background: var(--section);
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.market-post-list h3 { margin: 0; font-size: 14px; }
+.market-post-list ol { margin: 0; padding: 0; list-style: none; }
+.market-post-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border);
+}
+.market-post-list .market-service-main { flex: 1 1 220px; }
+.market-post-list .market-details p { white-space: pre-wrap; }
+.market-post-list .market-actions, .market-post .market-actions { flex-wrap: wrap; }
+.market-post-list > button { justify-self: start; white-space: normal; max-width: 100%; }

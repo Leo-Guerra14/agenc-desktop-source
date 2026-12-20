@@ -165,7 +165,8 @@ describe("the header's call sites", () => {
   });
 
   it("loads the icons stylesheet with the other look files, every rule under the switch", () => {
-    expect(index).toContain('import "./src/look/icons.css";');
+    expect(index).toMatch(/^import "\.\/chatStyles\.js";$/m);
+    expect(source("chatStyles.ts")).toMatch(/^import "\.\/src\/look\/icons\.css";$/m);
     const rules = css.replace(/\/\*[\s\S]*?\*\//g, "").split("}").map(rule => rule.trim()).filter(Boolean);
     expect(rules.length).toBeGreaterThan(0);
     for (const rule of rules) expect(rule.startsWith(":root.tl-look ")).toBe(true);

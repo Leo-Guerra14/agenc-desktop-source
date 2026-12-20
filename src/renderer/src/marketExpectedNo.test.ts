@@ -26,6 +26,7 @@ describe("a Market tool's expected no in the work fold", () => {
       tool("mcp__agenc-market__market_work", earnsOff),
       tool("market_work", earnsOff),
       tool("mcp__agenc-market__market_post", declined),
+      tool("market_hire", { ok: false, message: "Nobody approved this in time. Nothing was spent.", job: { id: "job_1" } }),
       tool("market_offer", { ok: false, outcome: "declined", message: "The user said no. Nothing was sent." }),
     ), verb);
     expect(summary?.failed).toBe(0);

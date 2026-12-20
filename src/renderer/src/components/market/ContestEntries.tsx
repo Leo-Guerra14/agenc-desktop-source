@@ -1,8 +1,10 @@
 import { useState } from "react";
 import type { ContestAction, ContestEntry, ContestReceipt, JobResult, JobView, Money } from "../../../../vendor/agenc-wallet/types.js";
 import { marketCall, marketDollars, readWholeDelivery, shownDelivery, useNow } from "../../market.js";
+import { amountKey, useCurrentQuote, useQuoteChanges } from "./quoteChanges.js";
 import { whenWords } from "./JobTerms.js";
-import { ActionError, openWebAddress, useAction } from "./parts.js";
+import { useFundingScope, type ReviewPayer } from "./reviewMoney.js";
+import { ActionError, add, openWebAddress, useAction } from "./parts.js";
 import { DeliveryAddresses, DeliveryText } from "./DeliveryText.js";
 import { MissingDeliveryFiles, missingFromDelivery, needsUnnamedFile, type CheckedDeliveryFiles } from "./MissingDeliveryFiles.js";
 import { capital, contestDollars, contestExact, contestPartyWords, entrantWords, type WalletNames } from "./contestWords.js";
@@ -94,12 +96,12 @@ function OwnEntry({ job }: { job: JobView }) {
   </section>;
 }
 
-export function ContestEntries({ job, refresh, names = new Map(), fileReview = true }: { job: JobView; refresh: () => void; names?: WalletNames; fileReview?: boolean }) {
+export function ContestEntries({ job, refresh, names = new Map(), fileReview = true, payers = [] }: { job: JobView; payers?: readonly ReviewPayer[]; refresh: () => void; names?: WalletNames; fileReview?: boolean }) {
   if (job.role === "working") return <OwnEntry job={job} />;
-  return <PosterEntries job={job} refresh={refresh} names={names} held={!fileReview && needsUnnamedFile(job.acceptance)} />;
+  return <PosterEntries job={job} payers={payers} refresh={refresh} names={names} held={!fileReview && needsUnnamedFile(job.acceptance)} />;
 }
 
-function PosterEntries({ job, refresh, names, held }: { job: JobView; refresh: () => void; names: WalletNames; held: boolean }) {
+function PosterEntries({ job, refresh, names, held, payers }: { job: JobView; payers: readonly ReviewPayer[]; refresh: () => void; names: WalletNames; held: boolean }) {
   const action = useAction(refresh);
   const [page, setPage] = useState<{ entries: ContestEntry[]; next: string | null } | null>(null);
   const [receipts, setReceipts] = useState<{ receipts: ContestReceipt[]; next: string | null } | null>(null);
@@ -113,12 +115,27 @@ function PosterEntries({ job, refresh, names, held }: { job: JobView; refresh: (
   const [opened, setOpened] = useState(new Map<string, JobResult>());
   const key = (entry: ContestEntry) => JSON.stringify([job.id, entry.id, entry.hash]);
   const quote = job.contestQuote;
+  const funds = useFundingScope(action, payers.find(p => p.address === quote?.payer),
+    quote && add(quote.networkFee, quote.recordCost));
   const payout = quote?.action === "winner" || quote?.action === "release";
   const selected = entries.find(e => e.id === quote?.entryId && e.hash === quote.proof && e.status === "submitted");
   const full = selected && opened.get(key(selected));
   const shown = full ?? (selected && !selected.textTruncated && selected.text !== null
     ? { text: selected.text, uri: selected.uri, files: selected.files ?? [], hash: selected.hash, verified: true } : undefined);
   const blocked = payout && (held || job.previewTruncated || !shown || !selected || incomplete(selected, job.acceptance, full));
+  const facts = quote ? {
+    costs: JSON.stringify([[quote.gross, quote.grossLimit, quote.feeLimit, quote.prize, quote.marketFee, quote.entryRefund,
+      quote.networkFee, quote.recordCost].map(amountKey), quote.transfers?.map(t => [t.label, amountKey(t.amount)]),
+      quote.allowanceExceeded, quote.overageMicrocents]),
+    payer: quote.payer,
+    recipient: JSON.stringify([quote.treasury, quote.recipient, quote.transfers?.map(t => t.recipient)]),
+    deadline: JSON.stringify([job.terms?.contest?.releaseAt]),
+    delivery: JSON.stringify([quote.entryId, quote.proof, quote.claim, quote.claimGeneration, quote.submissionCount]),
+  } : null;
+  const changes = useQuoteChanges(quote?.action ?? null, facts);
+  const decision = JSON.stringify([job.id, quote?.id, quote?.action, quote?.reason, quote?.stateHash, quote?.chainExpiry,
+    quote?.expiresAt, facts, blocked, shown?.text, shown?.files]);
+  const current = useCurrentQuote(decision);
   const who = (address: string): string => contestPartyWords(address, names, { treasury: quote?.treasury, entrant: quote?.recipient });
   const now = useNow(1000);
   const draft = (entry: ContestEntry, choice: ContestAction, reason?: string) => {
@@ -149,8 +166,9 @@ function PosterEntries({ job, refresh, names, held }: { job: JobView; refresh: (
       </section>)}
       {(!receipts || receipts.next) && <button type="button" onClick={() => void action.run(async () => setReceipts(await marketCall("jobs.contestReceipts", { jobId: job.id, ...(receipts?.next && { after: receipts.next }) })))}>Read receipt history</button>}
     </details>}
-    {quote && <section className="market-warn-box" aria-label="Contest decision quote">
+    {quote && <section key={decision} className="market-warn-box" aria-label="Contest decision quote">
       <h4>{labels[quote.action]}</h4>
+      {changes && <p role="status">{changes} Check the new terms before confirming.</p>}
       {payout && !shown && <p role="status">Open the current entry and choose Read full entry before paying.</p>}
       {quote.entryId && <p>Entry from {who(quote.recipient)}</p>}
       {quote.reason && <p>Reason for rejection: {quote.reason}</p>}
@@ -173,9 +191,13 @@ function PosterEntries({ job, refresh, names, held }: { job: JobView; refresh: (
       </details>
       <div className="market-actions">
         <button type="button" className="market-button market-button-primary" disabled={action.busy || blocked || quote.expiresAt <= now || quote.prize.usdCents === null}
-          onClick={() => !blocked && void action.run(async () => marketCall("jobs.decideContest", {
-            jobId: job.id, quoteId: quote.id, approve: true, ...(payout && await shownDelivery(job.id, quote, shown!, quote.entryId)),
-          }))}>
+          onClick={() => !blocked && void action.run(async () => {
+            const proof = payout ? await shownDelivery(job.id, quote, shown!, quote.entryId) : {};
+            if (!current() || quote.expiresAt <= Date.now()) {
+              throw new Error("The entry or quote changed. Review it again.");
+            }
+            return marketCall("jobs.decideContest", { jobId: job.id, quoteId: quote.id, approve: true, ...proof });
+          }, funds)}>
           {quote.action === "winner" ? "Confirm and pay winner" : quote.action === "release" ? "Confirm and release share" : quote.action === "reject" ? "Confirm rejection" : `Confirm ${labels[quote.action].toLowerCase()}`}
         </button>
         <button type="button" className="market-button" disabled={action.busy}

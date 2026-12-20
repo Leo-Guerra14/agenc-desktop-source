@@ -165,6 +165,8 @@ describe("daemon bridge method surface", () => {
     "SKILL.md", // skill manifest file name
     "config.toml", // runtime config file under AGENC_HOME
     "providers.agenc.default_model", // canonical config key, not a daemon RPC
+    "chats.db", // Desktop without a window, local chat index
+    "daemon.methods", // negotiated Core capabilities
     "auth.json", // runtime auth file under AGENC_HOME
     "github.com", // gh CLI --hostname argument
     "routine.updated.v1", // initialize notification capability, not an RPC
@@ -192,6 +194,7 @@ describe("daemon bridge method surface", () => {
   /** The bridge and the modules its CLI, auth and plugin methods live in. */
   const BRIDGE_SOURCES = [
     "src/main/daemon.ts",
+    "src/main/web/core.ts",
     "src/main/daemon/cli.ts",
     "src/main/daemon/plugins.ts",
     "src/main/daemon/routines.ts",

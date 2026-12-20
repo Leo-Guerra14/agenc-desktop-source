@@ -27,6 +27,8 @@ html:root .market-workspace-panel { min-height: 0; overflow: auto; scrollbar-gut
 .market-button:hover:not(:disabled) { background: var(--hover); border-color: var(--border-hover); }
 .market-button:active:not(:disabled) { transform: translateY(0.5px); }
 .market-button-primary { background: var(--text); color: var(--bg); border-color: transparent; font-weight: 500; }
+.market-button.market-purchase-decision { min-width: 0; max-width: 100%; flex-shrink: 1; white-space: normal; overflow-wrap: anywhere; }
+.market-purchase-check { overflow-wrap: anywhere; }
 .market-button-primary:hover:not(:disabled) { background: var(--text); opacity: .86; }
 .market-button-danger { border-color: color-mix(in srgb, var(--err) 55%, transparent); color: var(--err); }
 .market-button-danger:hover:not(:disabled) { background: var(--err-soft); border-color: var(--err); }
@@ -289,6 +291,7 @@ html:root .market-workspace .market-search input:focus { outline: none; }
 .market-job-main .market-muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .market-job-row[aria-expanded="true"] .market-job-main .market-muted { white-space: normal; }
 .market-job-price { flex: 0 0 auto; font-weight: 500; font-variant-numeric: tabular-nums; }
+.market-job-price .market-muted { display: block; max-width: 18ch; overflow-wrap: anywhere; }
 .market-chevron { flex: 0 0 auto; color: var(--text-secondary); transition: transform 160ms ease; }
 .market-job-row[aria-expanded="true"] .market-chevron { transform: rotate(180deg); }
 .market-status { display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex: 0 0 108px; width: 108px; padding: 2px 9px; border-radius: var(--radius-pill); background: var(--section); color: var(--text-secondary); font-size: 11px; }

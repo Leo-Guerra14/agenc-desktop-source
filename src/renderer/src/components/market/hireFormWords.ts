@@ -6,10 +6,11 @@
  * never chosen for them; the form asks which agent hires.
  */
 
-import type { AgentView, ApprovalView, Money } from "../../../../vendor/agenc-wallet/types.js";
+import type { AgentView } from "../../../../vendor/agenc-wallet/types.js";
 import { marketDollars } from "../../market.js";
 import { exactAmount } from "../../../../vendor/agenc-wallet/format.js";
-import { add, subtract } from "./parts.js";
+import { hireMovesNow } from "./parts.js";
+export { hireMovesNow };
 
 /** The agent a new hire form starts with: the chats' own agent when it can pay, else none (the person picks). */
 export function defaultHirePayer(payers: readonly Pick<AgentView, "id">[], chatAgentId: string | null): string {
@@ -19,15 +20,6 @@ export function defaultHirePayer(payers: readonly Pick<AgentView, "id">[], chatA
 /** The "Hire for" choices, with a first "Choose an agent" while none is picked. */
 export function hirePayerOptions(payers: readonly Pick<AgentView, "id" | "name">[], agentId: string): { value: string; label: string }[] {
   return [...(agentId === "" ? [{ value: "", label: "Choose an agent" }] : []), ...payers.map((agent) => ({ value: agent.id, label: agent.name }))];
-}
-
-const isZero = (money: Money | undefined): boolean => money === undefined || /^0+$/u.test(money.lamports);
-
-/** What moves now, as the form's Together line says: the total less the record cost paid only if needed. */
-export function hireMovesNow(quote: Pick<ApprovalView, "total" | "price" | "deposits" | "networkFees" | "retainedRent" | "cancellationRent">): Money {
-  const together = quote.total ?? (quote.price.mint ? quote.deposits : add(quote.price, quote.deposits));
-  const ifNeeded = quote.networkFees && quote.retainedRent && quote.cancellationRent && !isZero(quote.cancellationRent) ? quote.cancellationRent : null;
-  return ifNeeded === null ? together : subtract(together, ifNeeded);
 }
 
 /** "Hire for $1.73 in all": the button names what leaves, not only the price. */

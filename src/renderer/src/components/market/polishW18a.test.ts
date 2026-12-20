@@ -99,7 +99,7 @@ describe("rt17-a 5 and rt17-b 1: the post button names what leaves in all", () =
   });
   it("is the Post form's button", () => {
     const source = readFileSync(new URL("./MarketHire.tsx", import.meta.url), "utf8");
-    expect(source).toContain("{postButtonLabel(quote, action.busy)}");
+    expect(source).toContain("approvalButton(quote, { form: postButtonLabel(quote, action.busy) })");
     expect(source).not.toMatch(/`Post for \$\{formatUsd\(quote\.price/u);
   });
 });

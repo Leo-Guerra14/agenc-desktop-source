@@ -24,6 +24,8 @@
  * and costs one Solana request a time (agenc-protocol `hire-list-fresh.e2e.test.ts`).
  */
 import { act } from "react";
+import { installDraftDB } from "./helpers/market-draft-db.js";
+import { MiniEvent } from "./helpers/mini-dom.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { deliveredJob, mountCountedMarket, type Counter, type MarketPlace } from "./helpers/market-read-counter.js";
 import { TERMS_UNREAD } from "../src/renderer/src/components/market/approveBlocked.js";
@@ -284,4 +286,69 @@ describe("Market's wallet requests a minute (0.1.20 D4)", () => {
     await market.advance(11_000);
     expect(market.calls()["market.find"]).toBe(1);
   }, 60_000);
+});
+
+it("retires the post price while Offline and quotes the edited draft on recovery", async () => {
+  installDraftDB();
+  const market = await openOn("hire", "answers");
+  try {
+    await market.press("Post a request", "#market-place-hire");
+    const form = market.dom.document.querySelector(".market-post")!;
+    const button = () => form.querySelector(".market-purchase-decision")!;
+    const text = form.querySelector("textarea")!;
+    const amount = form.querySelector(".market-dollar")!.querySelector("input")!;
+    await act(async () => {
+      text.value = "Write a summary.";
+      text.dispatchEvent(new MiniEvent("input"));
+      Object.assign(amount, { type: "text", value: "1.20" });
+      amount.dispatchEvent(new MiniEvent("input"));
+    });
+    await market.advance(500);
+    expect(button().hasAttribute("disabled")).toBe(false);
+    market.mood("slow");
+    await market.advance(20_000);
+    expect(market.textOf(".market-heading .market-warn")).toBe("Offline");
+    expect(button().hasAttribute("disabled")).toBe(true);
+    expect(button().textContent).toBe("Post");
+    expect(form.textContent).toContain("The quote will wait.");
+    await act(async () => {
+      text.value = "Write a shorter summary.";
+      text.dispatchEvent(new MiniEvent("input"));
+    });
+    await market.advance(500);
+    expect(market.calls()["wallet.quotePost"]).toBe(1);
+    market.mood("answers");
+    await market.advance(21_000);
+    expect(market.calls()["wallet.quotePost"]).toBe(2);
+    expect(button().hasAttribute("disabled")).toBe(false);
+    expect(text.value).toBe("Write a shorter summary.");
+    expect(amount.value).toBe("1.20");
+    expect(market.calls()["approvals.decide"]).toBeUndefined();
+  } finally { await market.unmount(); }
+});
+
+it("holds the delivery card for busy and offline balances, then recovers without a click", async () => {
+  const market = await openOn("jobs", "answers");
+  try {
+    const api = market.dom.window.agenc as {
+      marketCall: (method: string, params: unknown) => Promise<{ ok: boolean; result: object }>;
+    };
+    const call = api.marketCall;
+    const held = () => market.dom.document.querySelector(".market-job-panel")?.hasAttribute("disabled");
+    expect(held()).toBe(false);
+    for (const busy of [true, false]) {
+      api.marketCall = async (method, params) => {
+        const answer = await call(method, params);
+        if (method !== "overview") return answer;
+        return { ...answer, result: { ...answer.result, offline: true, rpcBusy: busy } };
+      };
+      await market.advance(20_000);
+      expect(market.textOf(".market-heading .market-warn")).toBe(busy ? "Busy" : "Offline");
+      expect(held()).toBe(true);
+      api.marketCall = call;
+      await market.advance(20_000);
+      expect(market.textOf(".market-heading .market-warn")).toBe("");
+      expect(held()).toBe(false);
+    }
+  } finally { await market.unmount(); }
 });

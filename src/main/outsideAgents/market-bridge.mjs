@@ -42,6 +42,7 @@ const MAX_LINE_BYTES = 4 * 1024 * 1024;
 const OFFLINE = JSON.parse(readFileSync(new URL("./market-tools.json",import.meta.url),"utf8"));
 
 const OPEN_DESKTOP = "Open AgenC Desktop to use Market.";
+const LOST_WRITE = "The request may have gone through. Check Market status before you try again.";
 const PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05", "2024-10-07"];
 
 function flag(name) {
@@ -93,7 +94,58 @@ function runChatPlan() {
   }, () => {});
 }
 
-/** Read one SSE stream and hand every `data` payload to onMessage. */
+function mayWrite(message) {
+  return message?.method === "tools/call" &&
+    !OFFLINE.tools.some(tool => tool.name === message.params?.name && tool.annotations?.readOnlyHint);
+}
+
+// Before headers the request owns the wait. After headers the response owns it.
+// A normal end also emits close. Only the first outcome may write to stdout.
+function desktopRequest(options, onResponse, onFailure) {
+  let received = false;
+  let settled = false;
+  const finish = (callback) => {
+    if (settled) return;
+    settled = true;
+    callback();
+  };
+  const fail = () => finish(() => onFailure(received || req.writableFinished));
+  const req = request(options, (response) => {
+    if (settled) { response.resume(); return; }
+    received = true;
+    const end = onResponse(response);
+    if (!end) { settled = true; return; } // The event stream handles its own close.
+    response.on("end", () => finish(end));
+    response.on("error", fail);
+    response.on("close", fail);
+  });
+  req.on("error", () => { if (!received) fail(); });
+  req.on("close", () => { if (!received) fail(); });
+  return req;
+}
+
+// Match the exact JSON-RPC ID, including its type. Progress notifications
+// can accompany the reply. A duplicate or another call's reply cannot.
+function repliesFor(message, write) {
+  let answered = false;
+  return {
+    get answered() { return answered; },
+    emit(parsed) {
+      for (const item of Array.isArray(parsed) ? parsed : [parsed]) {
+        if (!item || typeof item !== "object") continue;
+        if (typeof item.method === "string" && item.id === undefined) { write(item); continue; }
+        if (answered || message?.id == null || item.id !== message.id || item.method !== undefined) continue;
+        if (("result" in item) === ("error" in item)) continue;
+        if ("error" in item && (!Number.isInteger(item.error?.code) || typeof item.error?.message !== "string")) continue;
+        answered = true;
+        write(item);
+      }
+      return answered;
+    },
+  };
+}
+
+/** A matching answer finishes this one request even if its event stream stays open. */
 function readEvents(response, onMessage) {
   return new Promise((resolve) => {
     let buffer = "";
@@ -102,7 +154,12 @@ function readEvents(response, onMessage) {
       if (data.length === 0) return;
       const payload = data.join("\n");
       data = [];
-      try { onMessage(JSON.parse(payload)); } catch { /* not JSON-RPC: ignore */ }
+      try {
+        if (onMessage(JSON.parse(payload)) === true) {
+          resolve();
+          response.destroy();
+        }
+      } catch { /* Ignore incomplete JSON. */ }
     };
     response.setEncoding("utf8");
     response.on("data", (chunk) => {
@@ -195,7 +252,7 @@ function runExternal(agent, desktopData, paired = null) {
   function call(socket, method, path, { token = null, session = null, version = null, body = undefined } = {}) {
     return new Promise((resolve) => {
       const text = body === undefined ? "" : JSON.stringify(body);
-      const req = request({
+      const req = desktopRequest({
         socketPath: socket, path, method,
         headers: {
           Host: HOST, Accept: "application/json, text/event-stream",
@@ -206,20 +263,20 @@ function runExternal(agent, desktopData, paired = null) {
         },
       }, (response) => {
         const messages = [];
+        const collect = path === "/mcp" ? repliesFor(body, item => messages.push(item)).emit : item => messages.push(item);
         const done = () => resolve({ status: response.statusCode ?? 0, headers: response.headers, messages });
         if (String(response.headers["content-type"] ?? "").startsWith("text/event-stream")) {
-          void readEvents(response, (item) => messages.push(item)).then(done);
+          void readEvents(response, collect).then(done);
           return;
         }
         let raw = "";
         response.setEncoding("utf8");
         response.on("data", (chunk) => { if (raw.length < MAX_LINE_BYTES) raw += chunk; });
-        response.on("end", () => {
-          try { if (raw.length > 0) messages.push(JSON.parse(raw)); } catch { /* not JSON */ }
+        return () => {
+          try { if (raw.length > 0) collect(JSON.parse(raw)); } catch { /* not JSON */ }
           done();
-        });
-      });
-      req.on("error", () => resolve({ status: 0, headers: {}, messages: [] }));
+        };
+      }, () => resolve({ status: 0, headers: {}, messages: [] }));
       req.setTimeout(10 * 60_000, () => req.destroy());
       req.end(text);
     });
@@ -290,12 +347,15 @@ function runExternal(agent, desktopData, paired = null) {
       const live = ready.upstream;
       const answer = await call(live.socket, "POST", "/mcp", { token: live.token, session: live.session, version: live.version, body: message });
       if (answer.status === 200) {
-        for (const item of answer.messages) for (const entry of Array.isArray(item) ? item : [item]) write(entry);
-        if (!answer.messages.some((item) => item?.id === message.id)) toolError(message.id, "AgenC Desktop sent no answer.");
+        const entries = answer.messages.flat();
+        for (const entry of entries) write(entry);
+        if (!entries.some((entry) => entry?.id === message.id)) toolError(message.id, mayWrite(message) ? LOST_WRITE : "AgenC Desktop sent no answer.");
         return;
       }
-      // Desktop restarted, or this agent was disconnected: drop what we held and ask again once.
+      // Only a read can be replayed. A close can beat the local finish event,
+      // and even a complete refusal can follow a dispatched write.
       if (upstream === live) upstream = null;
+      if (mayWrite(message)) { toolError(message.id, LOST_WRITE); return; }
       if (answer.status !== 0 && answer.status !== 401 && answer.status !== 403 && answer.status !== 404) {
         toolError(message.id, `AgenC Desktop refused the request (HTTP ${answer.status}).`);
         return;
@@ -352,6 +412,7 @@ function runExternal(agent, desktopData, paired = null) {
         new Promise((resolve) => setTimeout(resolve, 1_000)),
       ]);
     }
+    await new Promise(resolve => process.stdout.write("", resolve));
     process.exit(0);
   }
 
@@ -445,75 +506,56 @@ function runFromEnvironment(binding) {
     };
   }
 
-  /** Read one SSE stream and write every `data` payload as a stdio message. */
-  function pumpEvents(response, onMessage) {
-    return new Promise((resolve) => {
-      let buffer = "";
-      let data = [];
-      const flush = () => {
-        if (data.length === 0) return;
-        const payload = data.join("\n");
-        data = [];
-        try { onMessage(JSON.parse(payload)); } catch { /* not JSON-RPC: ignore */ }
-      };
-      response.setEncoding("utf8");
-      response.on("data", (chunk) => {
-        buffer += chunk;
-        let newline;
-        while ((newline = buffer.indexOf("\n")) !== -1) {
-          const line = buffer.slice(0, newline).replace(/\r$/, "");
-          buffer = buffer.slice(newline + 1);
-          if (line === "") flush();
-          else if (line.startsWith("data:")) data.push(line.slice(5).replace(/^ /, ""));
-        }
-      });
-      response.on("end", () => { flush(); resolve(); });
-      response.on("error", () => resolve());
-      response.on("close", () => { flush(); resolve(); });
-    });
-  }
-
-  function emit(parsed) {
-    for (const item of Array.isArray(parsed) ? parsed : [parsed]) {
-      if (item && typeof item === "object" && item.result && typeof item.result.protocolVersion === "string") {
-        protocolVersion = item.result.protocolVersion;
-      }
-      write(item);
-    }
-  }
-
   function post(message) {
     return new Promise((resolve) => {
       const body = JSON.stringify(message);
-      const req = request({
+      const replies = repliesFor(message, item => {
+        if (message.method === "initialize" && typeof item.result?.protocolVersion === "string") {
+          protocolVersion = item.result.protocolVersion;
+        }
+        write(item);
+      });
+      let refused = false;
+      const failed = () => {
+        if (!refused && !replies.answered) replyError(message, -32000, mayWrite(message)
+          ? LOST_WRITE : "AgenC Desktop is not reachable. Is the app still open?");
+        resolve();
+      };
+      const req = desktopRequest({
         socketPath, path: "/mcp", method: "POST",
         headers: headers({ "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) }),
       }, (response) => {
         const id = response.headers["mcp-session-id"];
         if (typeof id === "string" && id.length > 0 && id.length <= 256) sessionId = id;
         const type = String(response.headers["content-type"] ?? "");
-        if (response.statusCode === 202) { response.resume(); response.on("end", resolve); return; }
+        // A notification expects silence. A request still needs an answer with its ID.
+        if (response.statusCode === 202) { response.resume(); return failed; }
         if (response.statusCode !== 200) {
           response.resume();
-          replyError(message, -32001, response.statusCode === 401 || response.statusCode === 403
+          refused = true;
+          replyError(message, -32001, mayWrite(message) ? LOST_WRITE : response.statusCode === 401 || response.statusCode === 403
             ? "AgenC Desktop closed this agent's connection to Market."
             : `AgenC Desktop refused the request (HTTP ${response.statusCode}).`);
-          response.on("end", resolve);
+          return resolve;
+        }
+        if (type.startsWith("text/event-stream")) {
+          void readEvents(response, replies.emit).then(() => replies.answered ? resolve() : failed());
           return;
         }
-        if (type.startsWith("text/event-stream")) { void pumpEvents(response, emit).then(resolve); return; }
         let text = "";
         response.setEncoding("utf8");
         response.on("data", (chunk) => { text += chunk; });
-        response.on("end", () => {
-          try { if (text.length > 0) emit(JSON.parse(text)); } catch { replyError(message, -32603, "AgenC Desktop sent an answer that is not JSON."); }
+        return () => {
+          if (!text) return failed();
+          try {
+            if (!replies.emit(JSON.parse(text))) return failed();
+          } catch {
+            replyError(message, -32603, mayWrite(message) ? LOST_WRITE : "AgenC Desktop sent an answer that is not JSON.");
+          }
           resolve();
-        });
-      });
-      req.on("error", () => {
-        replyError(message, -32000, "AgenC Desktop is not reachable. Is the app still open?");
-        resolve();
-      });
+        };
+      }, failed);
+      req.setTimeout(10 * 60_000, () => req.destroy());
       req.end(body);
     });
   }
@@ -542,14 +584,15 @@ function runFromEnvironment(binding) {
     closing = true;
     if (sessionId !== null) {
       await new Promise((resolve) => {
-        const req = request({ socketPath, path: "/mcp", method: "DELETE", headers: headers() }, (response) => {
-          response.resume(); response.on("end", resolve);
-        });
-        req.on("error", resolve);
-        req.setTimeout(1_000, () => { req.destroy(); resolve(); });
+        const req = desktopRequest({ socketPath, path: "/mcp", method: "DELETE", headers: headers() }, (response) => {
+          response.resume();
+          return resolve;
+        }, resolve);
+        req.setTimeout(1_000, () => req.destroy());
         req.end();
       });
     }
+    await new Promise(resolve => process.stdout.write("", resolve));
     process.exit(0);
   }
 

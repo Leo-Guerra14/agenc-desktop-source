@@ -87,7 +87,7 @@ it("enables the combined hire card only for the signed terms selected by its pay
       window.agenc.marketCall = async (method, params) => {
         if (method !== "wallet.quoteHire" || JSON.stringify(params.listingAgreement) !== JSON.stringify(agreement)) throw Error("Missing inquiry on quote");
         const inquiry = mismatch ? {...terms, agreementHash: "0".repeat(64)} : terms;
-        return {ok:true,result:{approval:{id:"approved-quote", terms:{inquiry,deadline:Math.floor(Date.now()/1000)+600,reviewWindowSecs:60,listingDurationSecs:600}, service, price:usd(20), fees:usd(1), deposits:usd(2), fromMain:usd(22), expiresAt:Date.now()+60000}}};
+        return {ok:true,result:{approval:{id:mismatch ? "unverified-quote" : "approved-quote", jobId:mismatch ? "stale" : "current", request:params.request, agentId:params.agentId, terms:{inquiry,deadline:Math.floor(Date.now()/1000)+600,reviewWindowSecs:60,listingDurationSecs:600}, service, price:usd(20), fees:usd(1), deposits:usd(2), fromMain:usd(22), expiresAt:Date.now()+60000}}};
       };
       const root=createRoot(document.getElementById("root"));
       flushSync(()=>root.render(<HireForm listingAgreement={agreement} service={service} payers={[buyer]} chatAgentId="buyer"

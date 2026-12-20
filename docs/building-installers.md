@@ -92,7 +92,7 @@ corruption in transit, not against a publisher who replaces both.
 | --- | --- | --- |
 | `darwin-arm64` dmg | Apple silicon macOS | Whisper engine refuses a non-native target |
 | `darwin-x64` dmg | Apple silicon macOS with an x86_64 Node under Rosetta | see [Intel on Apple silicon](#intel-on-apple-silicon) |
-| `linux-x64` AppImage + deb | x86_64 Linux | native |
+| `linux-x64` AppImage + deb + archive | x86_64 Linux | native |
 | `win32-x64` nsis | x86_64 Linux with wine | the Whisper engine cross-compiles with mingw-w64; there is no supported native Windows build host |
 
 ## Once per host
@@ -247,15 +247,19 @@ x86_64 Node.
 ## Linux
 
 ```bash
-npm run private-core:fetch:linux
-npm run whisper-engine:ensure
-npx electron-vite build
-node scripts/build-update-artifacts.mjs --platform linux
+npm run dist:linux
 ```
 
-Output lands in `dist/updates/linux-x64/`: an AppImage and a `.deb`, and, for
+The build writes `out/agenc-web` before packaging. The deb and AppImage carry
+it under `resources/`. After packaging, `scripts/build-no-window-archive.mjs`
+combines that folder with the same staged Core, legal files and shell launcher.
+It uses GNU tar and gzip on Linux. A throwaway archive has `-test` in its
+name and a marker inside. The home installer uses the public release checksums.
+
+Output lands in `dist/updates/linux-x64/`. It includes the AppImage, `.deb`
+and `AgenC-<version>-linux-x64-no-window.tar.gz`. For
 each package whose feed is configured in `packaging/desktop-update-source.json`,
-its channel file: `latest-linux.yml` lists only the AppImage (which carries its
+the builder writes a channel file. `latest-linux.yml` lists only the AppImage (which carries its
 own blockmap) and `latest-deb-linux.yml` only the `.deb`. Nothing is signed at
 build time; the channel files are signed afterwards on the release Mac
 ([update-releases.md](update-releases.md)).

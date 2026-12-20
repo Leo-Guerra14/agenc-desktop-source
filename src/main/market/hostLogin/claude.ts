@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { LoginRefused, RenewalNotRun, type HostLogin, type HostLoginCredential } from "./types.js";
 import { loginEnv, refuseRealHomeInTests, sellerClaudeDir } from "./home.js";
 
@@ -79,6 +80,24 @@ const runSecurity: SecurityRun = (args, signal) => new Promise(resolve => {
   child.once("error", () => resolve({ code: null, out: "" }));
   child.once("close", code => resolve({ code, out }));
 });
+
+// Keep only the sign-in verdict. The rest of the status can identify the account.
+function authStatus(binary: string, env: NodeJS.ProcessEnv, signal: AbortSignal) {
+  return new Promise<"not-started" | "signed-in" | "ran">(resolve => {
+    const child = spawn(binary, ["auth", "status", "--json"], { env, stdio: ["ignore", "pipe", "ignore"], signal, killSignal: "SIGKILL" });
+    let out = "";
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+      if (out.length <= 64 * 1024) out += chunk;
+    });
+    child.once("error", () => { if (child.pid === undefined) resolve("not-started"); });
+    child.once("close", code => {
+      if (code === 0 && out.length <= 64 * 1024) {
+        try { if (JSON.parse(out)?.loggedIn === true) return resolve("signed-in"); } catch { /* No confirmation. */ }
+      }
+      resolve("ran");
+    });
+  });
+}
 
 export interface ClaudeLoginDeps {
   /** The seller's own Claude Code binary, found on PATH the way signInState does. Null when not installed. */
@@ -158,23 +177,29 @@ export function claudeLogin(deps: ClaudeLoginDeps): HostLogin {
       // `claude auth status --json` is Claude Code's own check. It renews an expired or nearly expired
       // login in its own store on the way, with no model call, and says nothing about the tokens.
       const timeout = AbortSignal.timeout(deps.renewTimeoutMs ?? 30_000);
-      const ran = await new Promise<"ran" | "not-started" | "timed-out">(resolve => {
-        const env = loginEnv({ CLAUDE_CONFIG_DIR: dir(), CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_AUTOUPDATER: "1", ...deps.programEnv });
-        if (!sourceEnv().CLAUDE_CONFIG_DIR) delete env.CLAUDE_CONFIG_DIR;
-        if (sourceEnv().CLAUDE_SECURESTORAGE_CONFIG_DIR !== undefined) env.CLAUDE_SECURESTORAGE_CONFIG_DIR = sourceEnv().CLAUDE_SECURESTORAGE_CONFIG_DIR!;
-        if (deps.home) env.HOME = deps.home;
-        const child = spawn(binary, ["auth", "status", "--json"], { env, stdio: ["ignore", "ignore", "ignore"], signal: AbortSignal.any([signal, timeout]), killSignal: "SIGKILL" });
-        child.once("error", () => { if (child.pid === undefined) resolve("not-started"); });
-        child.once("close", () => resolve(timeout.aborted && !signal.aborted ? "timed-out" : "ran"));
-      });
-      if (signal.aborted) throw cancelled();
-      const login = await read(signal);
-      if (overflow) throw new LoginRefused(CLAUDE_OVERFLOW_LINE, false);
-      // A renewal that could not start or did not finish says nothing about the login: the next check tries again.
-      if ((!login || login.expires <= Date.now()) && ran !== "ran")
-        throw new RenewalNotRun(ran === "timed-out" ? "Claude Code did not finish renewing its login in time." : "Claude Code could not be started to renew its login.");
-      if (!login || login.expires <= Date.now()) throw new LoginRefused("Sign in to Claude Code again.");
-      return login;
+      const stop = AbortSignal.any([signal, timeout]);
+      const env = loginEnv({ CLAUDE_CONFIG_DIR: dir(), CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_AUTOUPDATER: "1", ...deps.programEnv });
+      if (!sourceEnv().CLAUDE_CONFIG_DIR) delete env.CLAUDE_CONFIG_DIR;
+      if (sourceEnv().CLAUDE_SECURESTORAGE_CONFIG_DIR !== undefined) env.CLAUDE_SECURESTORAGE_CONFIG_DIR = sourceEnv().CLAUDE_SECURESTORAGE_CONFIG_DIR!;
+      if (deps.home) env.HOME = deps.home;
+      // A busy CLI can report loggedIn and exit without starting a refresh. Only that answer with
+      // an expired store warrants another check. All checks share one deadline and run in sequence.
+      for (let backoff = 100; ; backoff = Math.min(1000, backoff * 2)) {
+        if (signal.aborted) throw cancelled();
+        if (timeout.aborted) break;
+        const status = await authStatus(binary, env, stop);
+        if (signal.aborted) throw cancelled();
+        if (timeout.aborted) break;
+        const login = await read(stop);
+        if (signal.aborted) throw cancelled();
+        if (timeout.aborted) break;
+        if (overflow) throw new LoginRefused(CLAUDE_OVERFLOW_LINE, false);
+        if (login && login.expires > Date.now()) return login;
+        if (status === "not-started") throw new RenewalNotRun("Claude Code could not be started to renew its login.");
+        if (!login || status !== "signed-in") throw new LoginRefused("Sign in to Claude Code again.");
+        await delay(backoff, undefined, { signal: stop }).catch(error => { if (!stop.aborted) throw error; });
+      }
+      throw new RenewalNotRun("Claude Code did not finish renewing its login in time.");
     },
   };
 }

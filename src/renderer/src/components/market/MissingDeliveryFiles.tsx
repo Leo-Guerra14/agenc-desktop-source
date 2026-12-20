@@ -48,6 +48,11 @@ export function missingFromDelivery(acceptance: readonly string[] | undefined, f
   }
 }
 
+export function hasNamedFiles(acceptance: readonly string[] | undefined): boolean {
+  try { return !!outputAgreementFromSpec({ acceptance })?.requiredFiles.length; }
+  catch { return false; }
+}
+
 export function needsUnnamedFile(acceptance: readonly string[] | undefined) {
   try {
     const outputs = outputAgreementFromSpec({ acceptance });

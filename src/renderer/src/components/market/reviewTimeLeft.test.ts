@@ -29,7 +29,7 @@ it("tints only live buyer rows strictly inside the warning window", () => {
 it("warns before a short review can send a replacement back on the first check", () => {
   const form = (review: string, contest = false) => renderToStaticMarkup(createElement(BriefFields, {
     fields: { review, criteria: "", date: "", problem: null } as ReturnType<typeof import("./JobTerms.js").useBriefFields>,
-    busy: false, contest,
+    busy: false, contest, namedFiles: true,
   }));
   expect(form("3600")).toContain("immediately");
   expect(form("10800")).toContain("immediately");

@@ -1,0 +1,945 @@
+import { act, createElement } from "react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { USDC_MINT } from "../src/vendor/agenc-wallet/format.js";
+import { DEFAULT_OUTPUT_AGREEMENT, outputAgreementCriterion } from "../src/vendor/agenc-wallet/job-exchange.js";
+import type { MethodParams } from "../src/vendor/agenc-wallet/protocol.js";
+import type { ApprovalView, Money } from "../src/vendor/agenc-wallet/types.js";
+import { installDraftDB } from "./helpers/market-draft-db.js";
+import { installMiniDom, MiniEvent, type MiniElement } from "./helpers/mini-dom.js";
+
+const scope = "sandbox:buyer";
+const day = 86_400_000;
+const stop: (() => void)[] = [];
+let disk: ReturnType<typeof installDraftDB>;
+
+beforeEach(() => {
+  vi.resetModules();
+  vi.stubGlobal("localStorage", { getItem: () => null });
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+  disk = installDraftDB();
+});
+afterEach(async () => {
+  await act(async () => { stop.splice(0).forEach(unmount => unmount()); });
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+const tick = (ms = 300) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+const click = (node: MiniElement) => act(async () => { node.dispatchEvent(new MiniEvent("click")); });
+const enter = (node: MiniElement, value: string) => act(async () => {
+  if (node.localName === "input" && !("type" in node)) Object.assign(node, { type: "text" });
+  node.value = value;
+  node.dispatchEvent(new MiniEvent(node.localName === "select" ? "change" : "input"));
+});
+const sol = (value: bigint): Money => ({ lamports: String(value), usdCents: Number(value) / 100_000 });
+const usdc = (value: string): Money => ({ mint: USDC_MINT, decimals: 6, units: value, lamports: value, usdCents: null });
+
+/** No decisions are deduplicated here. Even a second call with the same ID is visible. */
+function fakeWallet() {
+  const approvals = new Map<string, ApprovalView>();
+  const quotes: MethodParams<"wallet.quotePost">[] = [];
+  const decisions: string[] = [];
+  const funded = new Set<string>();
+  const committed: boolean[] = [];
+  const wallet = {
+    quotes, decisions, committed, funded,
+    balance: { network: "sandbox", offline: false, rpcBusy: false, agents: [], usdcEnabled: true,
+      main: { address: "buyer", balanceKnown: true, balance: sol(1_000_000_000n), usdcBalance: usdc("20000000"), usdcFrozen: false } },
+    change: (_q: ApprovalView) => {},
+    beforeQuote: async () => {},
+    beforeAnswer: async (_id: string): Promise<string | undefined> => undefined,
+  };
+  const call = vi.fn(async (method: string, params: Record<string, unknown>) => {
+    const ok = (result: unknown) => ({ ok: true, result });
+    const error = (code: string) => ({ ok: false, error: { code, message: "The wallet refused this request." } });
+    if (method === "overview") return ok(wallet.balance);
+    if (method === "jobs.stageInputs") return ok({ commitment: "only-on-device", required: true, version: 1 });
+    if (method === "wallet.quotePost") {
+      const p = params as MethodParams<"wallet.quotePost">;
+      quotes.push(p);
+      const id = "purchase-" + quotes.length;
+      await wallet.beforeQuote();
+      const price = "units" in p.reward ? usdc(p.reward.units) : sol(BigInt((p.reward as { usdCents: number }).usdCents) * 100_000n);
+      const total = sol((price.mint ? 0n : BigInt(price.lamports)) + 9_050_000n);
+      const q: ApprovalView = {
+        id, jobId: "job-" + id, agentId: "", agentName: "You", kind: "request", service: null,
+        request: p.request, acceptance: [...p.acceptance ?? [], outputAgreementCriterion(p.outputs ?? DEFAULT_OUTPUT_AGREEMENT)],
+        terms: { deadline: p.deadline ?? Math.floor(Date.now() / 1000) + p.deadlineDays! * 86400, listingDurationSecs: null,
+          reviewWindowSecs: p.reviewWindowSecs!, eligibility: { minReputation: p.minReputation!, requiredCapabilities: p.requiredCapabilities! } },
+        createdAt: Date.now(), expiresAt: Date.now() + 60_000, price, total, fromMain: total, deposits: sol(9_050_000n),
+        refundableDeposit: sol(8_000_000n), fees: sol(1_050_000n), networkFees: sol(900_000n), retainedRent: sol(100_000n), cancellationRent: sol(50_000n),
+      };
+      wallet.change(q);
+      approvals.set(id, q);
+      return ok({ approval: q });
+    }
+    const id = String(params.approvalId);
+    const q = approvals.get(id);
+    if (!q) return error("NOT_FOUND");
+    const job = { id: q.jobId, request: q.request, kind: q.kind, role: "buying", agentId: q.agentId, price: q.price, publicationVerified: funded.has(id),
+      status: funded.has(id) ? "waiting" : "needs_approval" };
+    if (method === "approvals.outcome") return ok({ approval: q, job, status: funded.has(id) ? "approved" : "pending" });
+    if (method !== "approvals.decide" || params.approve !== true) throw Error(method);
+    decisions.push(id);
+    committed.push(disk.books.get(scope)?.posts?.pending?.id === id);
+    const failure = await wallet.beforeAnswer(id);
+    if (failure === "NOT_ENOUGH_MONEY") return error(failure);
+    funded.add(id);
+    if (failure === "unknown") return ok({ job: { ...job, status: "problem" } });
+    if (failure === "unverified") return ok({ job: { ...job, status: "waiting" } });
+    if (failure === "wrong amount") return ok({ job: { ...job, price: usdc("2000000"), status: "waiting", publicationVerified: true } });
+    if (failure === "different") return ok({ job: { ...job, id: "another", status: "waiting", publicationVerified: true } });
+    return failure ? error(failure) : ok({ job: { ...job, status: "waiting", publicationVerified: true } });
+  });
+  return { ...wallet, call, wallet };
+}
+
+async function setup() {
+  const dom = installMiniDom();
+  Object.assign(dom.document, { compatMode: "CSS1Compat" });
+  const create = dom.document.createElement.bind(dom.document);
+  dom.document.createElement = tag => {
+    const el = create(tag);
+    if (tag === "option") Object.defineProperty(el, "value", { get: () => el.getAttribute("value") });
+    if (tag === "select") {
+      let picked: string | undefined;
+      Object.defineProperty(el, "value", {
+        get: () => picked ?? el.options.find(o => (o as unknown as HTMLOptionElement).selected)?.value,
+        set: value => { picked = value; },
+      });
+    }
+    if (tag === "textarea") Object.defineProperty(el, "defaultValue", { set: value => { el.value = value; } });
+    return el;
+  };
+  const fake = fakeWallet();
+  dom.window.agenc = { marketCall: fake.call, timeline: false, marketPrivateProcessing: async () => "Local" };
+  const { MarketHire } = await import("../src/renderer/src/components/market/MarketHire.js");
+  const { createRoot } = await import("react-dom/client");
+  async function view() {
+    const box = dom.document.body.appendChild(create("div"));
+    const root = createRoot(box as unknown as Element);
+    stop.push(() => root.unmount());
+    const render = async (walletScope = scope, shown = true) => {
+      await act(async () => root.render(createElement(MarketHire, {
+        key: walletScope, walletScope, shown, rpcBusy: fake.wallet.balance.rpcBusy, usdcEnabled: fake.wallet.balance.usdcEnabled, onHired: vi.fn(), refresh() {}, postCost: null,
+        agents: [], chatAgentId: null,
+        search: { services: [], query: "", filters: {}, fee: null, error: null, hold() {}, readAt: null, total: 0, nextOffset: 0,
+          loading: false, loadingMore: false, pending: false, recordsUnavailable: false, setFilters() {}, setQuery() {}, reload() {}, more() {}, refreshShown() {}, refreshNow() {}, attend() {} },
+      })));
+    };
+    const leave = () => act(async () => root.render(null));
+    const button = (label: string, index = 0) => {
+      const control = box.querySelectorAll("button").filter(b => b.textContent.startsWith(label))[index];
+      expect(control, "Missing " + label).toBeDefined();
+      return control!;
+    };
+    const field = (label: string) => box.querySelector('[aria-label="' + label + '"]')!;
+    const brief = () => box.querySelector(".market-post")!.querySelector("textarea")!;
+    const list = () => field("Ready to post");
+    const start = async () => {
+      if (!box.querySelector(".market-post")) await click(button("Post a request"));
+    };
+    const fill = async (name: string, amount = "1.00", token = true) => {
+      await start();
+      await enter(brief(), name);
+      if (token) await enter(field("Currency"), "USDC");
+      await enter(token ? field("Reward in USDC") : box.querySelector(".market-dollar")!.querySelector("input")!, amount);
+      await tick();
+    };
+    const add = async (...args: Parameters<typeof fill>) => {
+      await fill(...args);
+      await click(button("Add to list"));
+      expect(list()?.textContent).toContain(args[0].trim());
+    };
+    await render();
+    return { box, button, field, brief, list, add, fill, start, render, leave };
+  }
+  return { ...fake, dom, view, ...await view() };
+}
+
+it("moves just the quoted draft, restores every setting on Edit and removes without posting", async () => {
+  const f = await setup();
+  await f.start();
+  expect(f.button("Add to list").hasAttribute("disabled")).toBe(true);
+  await f.fill("Build a map", "1.023400");
+  const deadline = new Date(Date.now() + 3 * day).toISOString().slice(0, 19);
+  await enter(f.field("Done within"), "3");
+  await enter(f.box.querySelector('[step="1"]')!, deadline);
+  await enter(f.box.querySelectorAll("textarea")[1]!, "Check A\nCheck B");
+  await enter(f.field("Required files"), "map.csv");
+  await enter(f.field("Unit"), "3600");
+  await enter(f.box.querySelector('[id="market-review-window"]')!, "8");
+  await enter(f.box.querySelector('[max="10000"]')!, "600");
+  await enter(f.box.querySelector('[maxlength="20"]')!, "9223372036854775809");
+  expect(f.button("Add to list").hasAttribute("disabled")).toBe(true);
+  await tick();
+  await click(f.button("Add to list"));
+  expect(f.brief().value).toBe("");
+  expect(disk.books.get(scope)?.drafts.post).toBeUndefined();
+  expect(f.list().textContent).toContain("1.0234 USDC");
+  expect(f.list().textContent).toContain("Check B");
+  expect(f.list().textContent).toContain("map.csv");
+  expect(f.button("Edit").getAttribute("aria-label")).toContain("Build a map");
+  await click(f.button("Edit"));
+  expect(f.brief().value).toBe("Build a map");
+  expect(f.field("Reward in USDC").value).toBe("1.023400");
+  expect(f.field("Unit").value).toBe("3600");
+  expect(f.field("Done within").value).toBe("3");
+  expect(f.field("Required files").value).toBe("map.csv");
+  await tick();
+  const { idempotencyKey: _first, ...before } = f.quotes.at(-2)!;
+  const { idempotencyKey: _second, ...again } = f.quotes.at(-1)!;
+  expect(again).toEqual(before);
+  await click(f.button("Add to list"));
+  await click(f.button("Remove"));
+  await f.leave();
+  await f.render();
+  expect(f.box.textContent).not.toContain("Build a map");
+  expect(f.decisions).toEqual([]);
+});
+
+it("keeps contests and unstaged or staged private files out of the list", async () => {
+  const f = await setup();
+  await f.fill("A contest", "2", false);
+  await enter(f.field("Posting type"), "2");
+  expect(f.button("Add to list").hasAttribute("disabled")).toBe(true);
+  expect(f.button("Add to list").getAttribute("aria-describedby")).toBeTruthy();
+  expect(f.box.textContent).toMatch(/contest.*(list|one at a time|separately)/i);
+  await enter(f.field("Posting type"), "1");
+  await tick();
+  const picker = f.field("Add private files");
+  Object.assign(picker, { files: [new File(["private bytes"], "secret.csv")] });
+  await act(async () => { picker.dispatchEvent(new MiniEvent("change")); });
+  expect(f.button("Add to list").hasAttribute("disabled")).toBe(true);
+  expect(f.box.textContent).toMatch(/(attached|private) files.*(list|one at a time|separately)/i);
+  await click(f.button("Add to list"));
+  await click(f.button("Approve these files"));
+  await act(async () => { await vi.waitFor(() => expect(f.call).toHaveBeenCalledWith("jobs.stageInputs", expect.anything())); });
+  await tick();
+  expect(f.quotes.at(-1)?.privateCommitment).toBe("only-on-device");
+  expect(f.button("Add to list").hasAttribute("disabled")).toBe(true);
+  expect(JSON.stringify(disk.books.get(scope))).not.toMatch(/secret|bytes|commitment/i);
+  expect(f.decisions).toEqual([]);
+});
+
+it("keeps lists by wallet and network for 30 days through tab changes and restarts", async () => {
+  const f = await setup();
+  await f.add("First map");
+  await f.render(scope, false);
+  await f.render();
+  expect(f.list().textContent).toContain("First map");
+  await f.render("sandbox:elsewhere");
+  expect(f.box.textContent).not.toContain("First map");
+  await f.render("mainnet:buyer");
+  expect(f.box.textContent).not.toContain("First map");
+  await f.leave();
+  vi.setSystemTime(Date.now() + 29 * day);
+  await f.render();
+  expect(f.list().textContent).toContain("First map");
+  await f.add("Recent map");
+  await f.leave();
+  vi.setSystemTime(Date.now() + day);
+  await f.render();
+  expect(f.box.textContent).not.toContain("First map");
+  expect(f.list().textContent).toContain("Recent map");
+  expect(f.decisions).toEqual([]);
+});
+
+it("keeps an older dollar row editable without enabling a payment at an unavailable price", async () => {
+  const f = await setup();
+  await f.add("First", "1.00", false);
+  await f.leave();
+  delete disk.books.get(scope)!.posts!.rows[0]!.cost.usdCents;
+  await f.render();
+  expect(f.button("Cost unavailable").hasAttribute("disabled")).toBe(true);
+  await click(f.button("Edit"));
+  expect(f.brief().value).toBe("First");
+  expect(f.decisions).toEqual([]);
+});
+
+it("adds dollar debits and stops for a higher dollar total even with unchanged SOL", async () => {
+  const f = await setup();
+  await f.add("First", "1.00", false);
+  await f.add("Second", "2.00", false);
+  const button = f.button("Post all 2");
+  expect.soft(button.textContent).toBe("Post all 2 for $4.80 from your main balance");
+  expect.soft(button.getAttribute("aria-label")).toBe(button.textContent + " (0.048 SOL)");
+  f.wallet.change = q => { q.total!.usdCents! += 1; };
+  await click(button);
+  expect.soft(f.decisions).toEqual([]);
+  expect(f.button("Post all 2").textContent).toContain("$4.82");
+});
+
+it("quotes all entries first, displays exact mixed totals and posts in order with durable IDs", async () => {
+  const f = await setup();
+  await f.add("First", "1.000001");
+  await f.add("Second", "2.00", false);
+  await f.add("Third", "3");
+  expect(f.list().textContent).toContain("3 requests, 4.000001 USDC and 0.047 SOL in total. 0.024 SOL of it comes back later.");
+  expect(f.list().querySelector('[role="status"]')).toBeTruthy();
+  const hold = Promise.withResolvers<void>();
+  f.wallet.beforeAnswer = async () => { await hold.promise; return undefined; };
+  expect.soft(f.button("Post all 3").hasAttribute("data-market-exact-amount")).toBe(true);
+  await click(f.button("Post all 3 for 4.000001 USDC + 0.047 SOL"));
+  expect(f.quotes).toHaveLength(6);
+  expect(new Set(f.quotes.map(q => q.idempotencyKey)).size).toBe(6);
+  expect(f.call).toHaveBeenCalledWith("overview", { fresh: true });
+  expect(f.decisions).toEqual(["purchase-4"]);
+  expect(f.list().textContent).toContain("Posting");
+  expect(f.list().textContent).toContain("Waiting");
+  await act(async () => hold.resolve());
+  expect(f.decisions).toEqual(["purchase-4", "purchase-5", "purchase-6"]);
+  expect(f.committed).toEqual([true, true, true]);
+  expect(f.list().textContent.match(/Posted/g)?.length).toBeGreaterThanOrEqual(3);
+  await f.leave();
+  await f.render();
+  expect(f.box.textContent).not.toContain("Post all");
+  expect(f.decisions).toHaveLength(3);
+});
+
+it("needs another press for a one unit increase even if the whole list costs less", async () => {
+  const f = await setup();
+  await f.add("One");
+  await f.add("Two");
+  f.wallet.change = q => {
+    const delta = q.request === "Two" ? 1n : -2n;
+    for (const part of [q.deposits, q.total!, q.fees, q.networkFees!]) part.lamports = String(BigInt(part.lamports) + delta);
+  };
+  const old = f.button("Post all 2");
+  await click(old);
+  expect(f.decisions).toEqual([]);
+  expect(f.quotes).toHaveLength(4);
+  expect(f.list().textContent).toMatch(/price|cost/i);
+  expect(f.list().textContent).toContain("0.009000001 SOL");
+  await click(old);
+  expect(f.decisions).toEqual([]);
+  await click(f.button("Post all 2 for 2.00 USDC + 0.017999999 SOL"));
+  expect(f.decisions).toHaveLength(2);
+});
+
+it("shows a higher quoted total even when the itemized costs have not changed", async () => {
+  const f = await setup();
+  await f.add("Updated price");
+  f.wallet.change = q => { q.total = sol(9_050_001n); };
+  await click(f.button("Post all 1"));
+  expect(f.decisions).toEqual([]);
+  await click(f.button("Post all 1 for 1.00 USDC + 0.009000001 SOL"));
+  expect(f.decisions).toHaveLength(1);
+});
+
+it("stops if more SOL will pay the same dollar reward, even with a lower fee", async () => {
+  const f = await setup();
+  await f.add("Reward", "1.00", false);
+  f.wallet.change = q => {
+    q.price.lamports = "10000001";
+    for (const part of [q.deposits, q.fees, q.networkFees!]) part.lamports = String(BigInt(part.lamports) - 1n);
+  };
+  await click(f.button("Post all 1"));
+  expect(f.decisions).toEqual([]);
+  expect(f.list().textContent).toContain("0.010000001 SOL");
+  expect(f.list().textContent).toContain("$1.00");
+  const button = f.button("Post all 1 for");
+  expect.soft(button.textContent).toBe("Post all 1 for $1.90 from your main balance");
+  expect.soft(button.getAttribute("title")).toBe(button.textContent + " (0.019 SOL)");
+  expect.soft(button.getAttribute("aria-label")).toBe(button.getAttribute("title"));
+  expect.soft(button.hasAttribute("data-market-exact-amount")).toBe(false);
+  await click(button);
+  expect(f.decisions).toHaveLength(1);
+});
+
+it.each(["SOL", "USDC", "frozen", "unknown", "offline", "busy", "switched"])("stops the entire list for a short or unusable balance (%s)", async fault => {
+  const f = await setup();
+  await f.add("First");
+  await f.add("Second");
+  if (fault === "SOL") f.balance.main.balance = sol(17_999_999n);
+  if (fault === "USDC") f.balance.main.usdcBalance = usdc("1999999");
+  if (fault === "frozen") f.balance.main.usdcFrozen = true;
+  if (fault === "unknown") f.balance.main.balanceKnown = false;
+  if (fault === "offline") f.balance.offline = true;
+  if (fault === "busy") Object.assign(f.balance, { offline: true, rpcBusy: true });
+  if (fault === "switched") f.balance.main.address = "new";
+  await click(f.button("Post all 2"));
+  expect(f.decisions).toEqual([]);
+  expect(f.list().textContent).toMatch(/balance|wallet/i);
+  if (fault === "busy") expect(f.list().textContent).toContain("The connection is busy.");
+  if (fault === "SOL") expect(f.list().textContent).toContain("0.017999999 SOL");
+  if (fault === "USDC") expect(f.list().textContent).toContain("1.999999 USDC");
+});
+
+it.each(["request", "criteria", "deadline", "review", "abilities", "payer", "units", "stale", "same ID", "old ID",
+  "cancellation cost", "amount from wallet"])("rejects a replacement quote with changed %s", async fault => {
+  const f = await setup();
+  await f.add("One");
+  await f.add("Two");
+  f.wallet.change = q => {
+    if (q.request !== "Two") return;
+    if (fault === "request") q.request = "Different";
+    if (fault === "criteria") q.acceptance = ["Another check"];
+    if (fault === "deadline") q.terms!.deadline -= 86400;
+    if (fault === "review") q.terms!.reviewWindowSecs++;
+    if (fault === "abilities") q.terms!.eligibility!.requiredCapabilities = "2";
+    if (fault === "payer") q.agentId = "different";
+    if (fault === "units") q.price.units = "1000001";
+    if (fault === "stale") q.expiresAt = Date.now();
+    if (fault === "same ID") q.id = "purchase-3";
+    if (fault === "old ID") q.id = "purchase-2";
+    if (fault === "cancellation cost") q.cancellationRent = sol(1_000_000n);
+    if (fault === "amount from wallet") q.fromMain = sol(0n);
+  };
+  await click(f.button("Post all 2"));
+  expect(f.decisions).toEqual([]);
+  expect(f.list().textContent).toContain("Not posted");
+});
+
+it("names an elapsed delivery deadline and lets the person edit the row", async () => {
+  const f = await setup();
+  await f.fill("Soon");
+  await enter(f.box.querySelector('[step="1"]')!, new Date(Date.now() + day).toISOString().slice(0, 19));
+  await tick();
+  await click(f.button("Add to list"));
+  vi.setSystemTime(Date.now() + day);
+  await click(f.button("Post all 1"));
+  expect(f.decisions).toEqual([]);
+  expect(f.list().textContent).toMatch(/deadline has passed/i);
+  await click(f.button("Edit"));
+  expect(f.brief().value).toBe("Soon");
+});
+
+it("shows which request could not get a fresh quote and sends nothing", async () => {
+  const f = await setup();
+  await f.add("No quote");
+  await f.add("Also waiting");
+  f.call.mockResolvedValueOnce({ ok: false, error: { code: "NETWORK", message: "No connection" } });
+  await click(f.button("Post all 2"));
+  expect(f.decisions).toEqual([]);
+  expect(f.list().querySelector("li")!.textContent).toMatch(/could not get a quote/i);
+  expect(f.quotes.at(-1)?.request).toBe("Also waiting");
+});
+
+it.each(["NETWORK", "unknown", "different", "unverified", "wrong amount", "NOT_ENOUGH_MONEY"])("stops at the second answer (%s) and never sends it again on its own", async fault => {
+  const f = await setup();
+  for (const name of ["A", "B", "C"]) await f.add(name);
+  f.wallet.beforeAnswer = async id => id === "purchase-5" ? fault : undefined;
+  await click(f.button("Post all 3"));
+  expect(f.decisions).toEqual(["purchase-4", "purchase-5"]);
+  expect(f.list().textContent).toContain("Posted");
+  expect(f.list().textContent).toMatch(/Not posted|not confirmed/i);
+  expect(f.list().textContent).toContain("Waiting");
+  await f.leave();
+  await f.render();
+  await tick();
+  expect(f.decisions).toHaveLength(2);
+  if (fault === "NOT_ENOUGH_MONEY") {
+    expect(f.list().textContent).toMatch(/balance|money/i);
+    await click(f.button("Post all 2"));
+    expect(f.decisions).toHaveLength(4);
+  } else {
+    expect(JSON.stringify(disk.books.get(scope))).toContain("purchase-5");
+    await click(f.button("Check result"));
+    expect(f.call).toHaveBeenCalledWith("approvals.outcome", { approvalId: "purchase-5" });
+    expect(f.decisions).toHaveLength(2);
+    await click(f.button("Post all 1"));
+    expect(f.decisions).toEqual(["purchase-4", "purchase-5", "purchase-7"]);
+    expect(f.quotes.at(-1)?.request).toBe("C");
+  }
+});
+
+it("reopens during the second post with only its saved ID and never continues the old press", async () => {
+  const f = await setup();
+  for (const name of ["A", "B", "C"]) await f.add(name);
+  const wait = Promise.withResolvers<void>();
+  f.wallet.beforeAnswer = async id => {
+    if (id === "purchase-5") await wait.promise;
+    return undefined;
+  };
+  await click(f.button("Post all 3"));
+  expect(f.decisions).toHaveLength(2);
+  const saved = structuredClone(disk.books.get(scope)!);
+  expect(JSON.stringify(saved)).toContain("purchase-5");
+  await f.leave();
+  await act(async () => wait.resolve());
+  expect(f.decisions).toHaveLength(2);
+  // A process exit would have lost even the final database write.
+  disk.books.set(scope, saved);
+  const again = await f.view();
+  await tick();
+  expect(f.quotes).toHaveLength(6);
+  expect(f.decisions).toHaveLength(2);
+  expect(again.list().textContent).toContain("Waiting");
+  await click(again.button("Check result"));
+  expect(f.decisions).toHaveLength(2);
+  await click(again.button("Post all 1"));
+  expect(f.decisions).toEqual(["purchase-4", "purchase-5", "purchase-7"]);
+});
+
+it("does not reissue an unconfirmed purchase when the wallet still shows it as pending", async () => {
+  const f = await setup();
+  await f.add("No reply");
+  f.wallet.beforeAnswer = async () => "NETWORK";
+  await click(f.button("Post all 1"));
+  f.funded.clear();
+  await click(f.button("Check result"));
+  expect(f.list().textContent).toMatch(/not confirmed/i);
+  expect(f.box.textContent).not.toContain("Post all");
+  expect(f.button("Edit").hasAttribute("disabled")).toBe(true);
+  expect(f.button("Remove").hasAttribute("disabled")).toBe(true);
+  expect(f.decisions).toHaveLength(1);
+});
+
+it("keeps a conflicting answer blocked, then accepts a matching refusal without retrying", async () => {
+  const f = await setup();
+  await f.add("Check first");
+  f.wallet.beforeAnswer = async () => "NETWORK";
+  await click(f.button("Post all 1"));
+  const id = "purchase-2";
+  const job = { id: "job-" + id, role: "buying", kind: "request", agentId: "", request: "Check first", price: usdc("1000000") };
+  for (const result of [
+    { status: "declined", job: { ...job, status: "waiting", publicationVerified: true } },
+    { status: "expired", job: { ...job, status: "needs_approval" }, approval: { id, jobId: "other" } },
+  ]) {
+    f.call.mockResolvedValueOnce({ ok: true, result });
+    await click(f.button("Check result"));
+    expect(disk.books.get(scope)?.posts?.pending?.id).toBe(id);
+  }
+  f.call.mockResolvedValueOnce({ ok: true, result: { status: "declined", job: { ...job, status: "declined" } } });
+  await click(f.button("Check result"));
+  expect(f.list().textContent).toContain("Not posted");
+  expect(f.button("Post all 1")).toBeDefined();
+  expect(f.decisions).toEqual([id]);
+});
+
+it("lets only one of two windows start, even before the first quote returns", async () => {
+  const f = await setup();
+  await f.add("Once");
+  const other = await f.view();
+  const wait = Promise.withResolvers<void>();
+  f.wallet.beforeQuote = () => wait.promise;
+  await click(f.button("Post all 1"));
+  await click(other.button("Post all 1"));
+  const count = f.quotes.length;
+  await act(async () => wait.resolve());
+  expect(count).toBe(2);
+  expect(f.decisions).toEqual(["purchase-2"]);
+  expect(other.list().textContent).toMatch(/window/i);
+});
+
+it("updates both windows and blocks a result check while the other window is posting", async () => {
+  const channels = new Set<TestChannel>();
+  class TestChannel {
+    onmessage?: () => void;
+    constructor(readonly name: string) { channels.add(this); }
+    close() { channels.delete(this); }
+    postMessage() {
+      for (const channel of channels) {
+        if (channel !== this && channel.name === this.name) queueMicrotask(() => channel.onmessage?.());
+      }
+    }
+  }
+  vi.stubGlobal("BroadcastChannel", TestChannel);
+  const f = await setup();
+  Object.assign(f.dom.window, { BroadcastChannel: TestChannel });
+  await f.leave();
+  await f.render();
+  const other = await f.view();
+  await f.add("Synchronize");
+  expect(other.list().textContent).toContain("Synchronize");
+  const wait = Promise.withResolvers<void>();
+  f.wallet.beforeAnswer = async () => { await wait.promise; return undefined; };
+  await click(other.button("Post all 1"));
+  await click(f.button("Check result"));
+  expect(f.call.mock.calls.filter(([name]) => name === "approvals.outcome")).toHaveLength(0);
+  expect(f.list().textContent).toContain("Another window");
+  await act(async () => wait.resolve());
+  expect(f.decisions).toEqual(["purchase-2"]);
+  expect(f.list().textContent).toContain("Posted");
+  expect(f.list().textContent).not.toContain("Another window");
+  await click(f.button("Remove"));
+  expect(other.box.textContent).not.toContain("Synchronize");
+});
+
+it("catches an edit to the settings during a slow quote, even with the same title and amount", async () => {
+  const f = await setup();
+  await f.add("Same");
+  const other = await f.view();
+  const wait = Promise.withResolvers<void>();
+  f.wallet.beforeQuote = () => wait.promise;
+  await click(f.button("Post all 1"));
+  f.wallet.beforeQuote = async () => {};
+  await click(other.button("Edit"));
+  await enter(other.field("Done within"), "14");
+  await tick();
+  await click(other.button("Add to list"));
+  await act(async () => wait.resolve());
+  expect(f.decisions).toEqual([]);
+  expect(f.list().textContent).toContain("14 days");
+  expect(f.list().textContent).toContain("another window");
+});
+
+it.each(["Edit", "Remove"])("refuses an old view after %s in another window even without a notification", async operation => {
+  const f = await setup();
+  await f.add("One");
+  await f.add("Two");
+  const other = await f.view();
+  await click(other.button(operation, 1));
+  if (operation === "Edit") {
+    await enter(other.brief(), "New text");
+    await tick();
+    await click(other.button("Add to list"));
+  }
+  await click(f.button("Post all 2"));
+  expect(f.decisions).toEqual([]);
+  expect(f.list().textContent).not.toContain("Two");
+});
+
+it("rechecks the remaining rows after an answer arrives", async () => {
+  const f = await setup();
+  await f.add("First");
+  await f.add("Second");
+  const wait = Promise.withResolvers<void>();
+  f.wallet.beforeAnswer = async () => { await wait.promise; return undefined; };
+  await click(f.button("Post all 2"));
+  const other = await f.view();
+  await click(other.button("Remove", 1));
+  await act(async () => wait.resolve());
+  expect(f.decisions).toEqual(["purchase-3"]);
+  expect(f.list().textContent).not.toContain("Second");
+});
+
+it("does not clear the form or send on a failed commit", async () => {
+  const f = await setup();
+  await f.fill("Save this");
+  disk.failCommit = true;
+  await click(f.button("Add to list"));
+  expect(f.brief().value).toBe("Save this");
+  expect(f.box.textContent).toMatch(/could not save/i);
+  disk.failCommit = false;
+  await f.leave();
+  await f.render();
+  await tick();
+  await click(f.button("Add to list"));
+  f.wallet.beforeQuote = async () => { disk.failCommit = true; };
+  await click(f.button("Post all 1"));
+  expect(f.decisions).toEqual([]);
+  disk.failCommit = false;
+  await f.leave();
+  await f.render();
+  expect(f.list().textContent).toContain("Save this");
+});
+
+it("keeps the ID if the database fails just after a successful decision", async () => {
+  const f = await setup();
+  await f.add("Once");
+  f.wallet.beforeAnswer = async () => { disk.failCommit = true; return undefined; };
+  await click(f.button("Post all 1"));
+  expect(f.decisions).toEqual(["purchase-2"]);
+  disk.failCommit = false;
+  await f.leave();
+  await f.render();
+  await click(f.button("Check result"));
+  expect(f.list().textContent).toContain("Posted");
+  expect(f.decisions).toHaveLength(1);
+});
+
+it("shows a blocked database and never falls back to a volatile list", async () => {
+  const storage = globalThis.indexedDB;
+  vi.stubGlobal("indexedDB", { open() {
+    const req = { onblocked: null as null | (() => void) };
+    queueMicrotask(() => req.onblocked?.());
+    return req;
+  } });
+  const f = await setup();
+  await f.start();
+  expect(f.box.textContent).toMatch(/could not (read|save)|blocked/i);
+  expect(f.button("Add to list").hasAttribute("disabled")).toBe(true);
+  vi.stubGlobal("indexedDB", storage);
+  await click(f.button("Try again"));
+  await f.add("Works after storage recovers");
+  expect(f.decisions).toEqual([]);
+});
+
+it("expires public text but keeps an unclear purchase blocked until a matching outcome", async () => {
+  const f = await setup();
+  await f.add("Text to forget");
+  f.wallet.beforeAnswer = async () => "NETWORK";
+  await click(f.button("Post all 1"));
+  await f.leave();
+  vi.setSystemTime(Date.now() + 30 * day);
+  await f.render();
+  expect(JSON.stringify(disk.books.get(scope))).not.toContain("Text to forget");
+  expect(f.list().textContent).toMatch(/not confirmed/i);
+  await f.fill("Another");
+  expect(f.button("Post for").hasAttribute("disabled")).toBe(true);
+  f.call.mockResolvedValueOnce({ ok: false, error: { code: "NOT_FOUND", message: "No result" } });
+  await click(f.button("Check result"));
+  expect(disk.books.get(scope)?.posts?.pending?.id).toBe("purchase-2");
+  f.call.mockResolvedValueOnce({ ok: true, result: { status: "declined", job: { id: "different" } } });
+  await click(f.button("Check result"));
+  expect(disk.books.get(scope)?.posts?.pending?.id).toBe("purchase-2");
+  await click(f.button("Check result"));
+  expect(disk.books.get(scope)?.posts?.pending).toBeUndefined();
+  expect(f.decisions).toHaveLength(1);
+});
+
+it("checks expiry again after the durable write", async () => {
+  const f = await setup();
+  await f.add("Expiring");
+  f.wallet.beforeQuote = async () => {
+    disk.beforeCommit = () => {
+      vi.setSystemTime(Date.now() + 60_000);
+      disk.beforeCommit = undefined;
+    };
+  };
+  await click(f.button("Post all 1"));
+  expect(f.decisions).toHaveLength(0);
+  expect(f.list().textContent).toMatch(/expired/i);
+  expect(disk.books.get(scope)?.posts?.pending).toBeUndefined();
+});
+
+it("never loses a second window's open draft when moving a row back to the form", async () => {
+  const f = await setup();
+  await f.add("Ready");
+  const b = await f.view();
+  await f.fill("Other work");
+  await click(b.button("Edit"));
+  expect(b.list().textContent).toContain("Ready");
+  expect(disk.books.get(scope)?.drafts.post?.fields.request).toBe("Other work");
+  expect(f.decisions).toHaveLength(0);
+});
+
+it("posts seven only once on a double press and allows a lower fee", async () => {
+  const f = await setup();
+  for (let i = 1; i <= 7; i++) await f.add("Item " + i);
+  f.wallet.change = q => {
+    for (const part of [q.deposits, q.total!, q.fees, q.networkFees!]) part.lamports = String(BigInt(part.lamports) - 1n);
+  };
+  const button = f.button("Post all 7");
+  await act(async () => {
+    button.dispatchEvent(new MiniEvent("click"));
+    button.dispatchEvent(new MiniEvent("click"));
+  });
+  expect(f.decisions).toHaveLength(7);
+  expect(f.quotes).toHaveLength(14);
+  expect(new Set(f.decisions).size).toBe(7);
+  expect(f.committed.every(Boolean)).toBe(true);
+});
+
+it("waits for publication with the app's practice wallet and only reads the result", async () => {
+  const f = await setup();
+  const { createMockMarket } = await import("../src/renderer/src/devMockMarket.js");
+  const { marketCall } = await import("../src/renderer/src/market.js");
+  const wallet = createMockMarket();
+  const call = vi.fn(wallet.marketCall);
+  f.dom.window.agenc = { ...wallet, timeline: false, marketCall: call };
+  const { main, network } = await marketCall("overview", {});
+  await f.render(network + ":" + main.address);
+  await f.add("Public note", "2.00", false);
+  await f.add("Public map", "1.50", false);
+  await click(f.button("Post all 2"));
+  expect(f.list().textContent).toMatch(/not confirmed/i);
+  await tick(550);
+  await click(f.button("Check result"));
+  expect(f.list().textContent).toContain("Posted");
+  expect(f.button("Post all 1").hasAttribute("disabled")).toBe(false);
+  expect(call.mock.calls.filter(([name]) => name === "approvals.decide")).toHaveLength(1);
+});
+
+it("stops a press when the tab changes before dispatch, even if the person returns", async () => {
+  const f = await setup();
+  await f.add("Check first");
+  const wait = Promise.withResolvers<void>();
+  f.wallet.beforeQuote = () => wait.promise;
+  await click(f.button("Post all 1"));
+  await f.render(scope, false);
+  await f.render();
+  await act(async () => wait.resolve());
+  expect(f.decisions).toEqual([]);
+  expect(f.list().textContent).toContain("Check first");
+});
+
+it("does not start if a later quote expires during the first commit", async () => {
+  const f = await setup();
+  await f.add("First");
+  await f.add("Second");
+  f.wallet.change = q => {
+    if (q.request !== "Second") return;
+    q.expiresAt = Date.now() + 100;
+    disk.beforeCommit = () => {
+      vi.setSystemTime(Date.now() + 101);
+      disk.beforeCommit = undefined;
+    };
+  };
+  await click(f.button("Post all 2"));
+  expect(f.decisions).toEqual([]);
+  expect(f.list().textContent).toMatch(/expired/i);
+});
+
+it("stops on an expired quote part way through and leaves the rest ready", async () => {
+  const f = await setup();
+  for (const name of ["First", "Second", "Third"]) await f.add(name);
+  f.wallet.beforeAnswer = async () => {
+    vi.setSystemTime(Date.now() + 61_000);
+    return undefined;
+  };
+  await click(f.button("Post all 3"));
+  expect(f.decisions).toHaveLength(1);
+  expect(f.list().textContent).toMatch(/Not posted.*expired/i);
+  expect(f.button("Post all 2")).toBeDefined();
+});
+
+it.each(["lower", "higher", "wrong request"])("checks the next price after paying for the first posting record (%s)", async next => {
+  const f = await setup();
+  f.wallet.change = q => {
+    if (!f.funded.size) q.firstRecordRent = sol(90_000n);
+    else {
+      const delta = next === "higher" ? 1n : -90_000n;
+      for (const part of [q.deposits, q.total!, q.fees, q.retainedRent]) part!.lamports = String(BigInt(part!.lamports) + delta);
+      if (next === "wrong request") q.request = "Different work";
+    }
+  };
+  await f.add("First job");
+  await f.add("Second job", "2.00", false);
+  await click(f.button("Post all 2"));
+  expect(f.decisions).toEqual(next === "lower" ? ["purchase-3", "purchase-5"] : ["purchase-3"]);
+  expect(f.list().textContent).toContain("Posted");
+  if (next === "lower") {
+    expect(f.list().textContent).toContain("0.02891 SOL");
+    expect(f.list().textContent).toContain("All requests posted");
+  } else {
+    expect(f.list().textContent).toMatch(next === "higher" ? /price changed/i : /does not match/i);
+    expect(f.button("Post all 1")).toBeDefined();
+  }
+});
+
+it("names the main balance beside the exact mixed list debit", async () => {
+  const f = await setup();
+  await f.add("First job");
+  await f.add("Second job", "2.00", false);
+  expect(f.button("Post all 2").textContent).toContain("1.00 USDC + 0.038 SOL from your main balance");
+});
+
+it.each(["pending", "missing", "failed"])("keeps a %s purchase for checking without blocking the next item", async state => {
+  const f = await setup();
+  await f.add("Check this separately");
+  await f.add("Fresh work");
+  f.wallet.beforeAnswer = async () => "NETWORK";
+  await click(f.button("Post all 2"));
+  f.funded.clear();
+  await f.leave();
+  await f.render();
+  if (state === "missing") f.call.mockResolvedValueOnce({ ok: false, error: { code: "NOT_FOUND", message: "No quote" } });
+  if (state === "failed") f.call.mockResolvedValueOnce({ ok: true, result: { status: "approved",
+    job: { id: "job-purchase-3", kind: "request", role: "buying", agentId: "", price: usdc("1000000"),
+      request: "Check this separately", status: "failed" } } });
+  await click(f.button("Check result"));
+  if (state === "failed") expect(f.list().textContent).toMatch(/fail/i);
+  const later = f.button("Check later");
+  disk.failCommit = true;
+  await click(later);
+  expect(disk.books.get(scope)?.posts?.pending?.id).toBe("purchase-3");
+  disk.failCommit = false;
+  await click(f.button("Check later"));
+  await f.leave();
+  await f.render();
+  expect(f.decisions).toEqual(["purchase-3"]);
+  expect(f.box.textContent).toContain("Check this separately");
+  expect(f.list().textContent).not.toContain("Check this separately");
+  expect(f.box.textContent).toMatch(/unconfirmed/i);
+  f.wallet.beforeAnswer = async () => undefined;
+  await click(f.button("Post all 1"));
+  expect(f.decisions).toEqual(["purchase-3", "purchase-5"]);
+  expect(f.quotes.at(-1)?.request).toBe("Fresh work");
+  f.funded.add("purchase-3");
+  await click(f.button("Check result"));
+  await click(f.button("View job"));
+  expect(JSON.stringify(disk.books.get(scope))).not.toContain("purchase-3");
+  expect(f.decisions).toHaveLength(2);
+});
+
+it("keeps an older wallet's pending approval out of the next press after a SOL shortfall", async () => {
+  const f = await setup();
+  await f.add("Only once");
+  f.wallet.beforeAnswer = async () => "NOT_ENOUGH_MONEY";
+  const send = f.call.getMockImplementation()!;
+  f.call.mockImplementation(async (method, params) => method === "jobs.get"
+    ? { ok: true, result: { job: { id: params.jobId, status: "needs_approval" } } } : send(method, params));
+  await click(f.button("Post all 1"));
+  expect(f.list().textContent).toContain("Waiting for you");
+  expect(f.list().textContent).not.toContain("Post all");
+  expect(disk.books.get(scope)?.posts?.pending?.id).toBe("purchase-2");
+  f.funded.add("purchase-2");
+  await click(f.button("Check result"));
+  expect(f.list().textContent).toContain("Posted");
+  expect(f.decisions).toHaveLength(1);
+});
+
+it("keeps a quoted USDC post editable during a pause and quotes the edited draft on recovery", async () => {
+  const f = await setup();
+  await f.fill("A short brief", "1.25");
+  expect(f.button("Post for").hasAttribute("disabled")).toBe(false);
+  Object.assign(f.balance, { offline: true, rpcBusy: true, usdcEnabled: false });
+  await f.render();
+  expect(f.field("Currency").value).toBe("USDC");
+  expect(f.field("Reward in USDC").value).toBe("1.25");
+  expect(f.brief().value).toBe("A short brief");
+  expect(f.box.textContent).toContain("The connection is busy.");
+  expect(f.box.textContent).not.toContain("Switch to SOL");
+  await enter(f.brief(), "A longer brief");
+  await tick();
+  expect(f.quotes).toHaveLength(1);
+  expect(f.box.querySelector(".market-purchase-decision")!.hasAttribute("disabled")).toBe(true);
+  Object.assign(f.balance, { offline: false, rpcBusy: false, usdcEnabled: true });
+  await f.render();
+  await tick();
+  expect(f.quotes).toHaveLength(2);
+  expect(f.quotes[1]).toMatchObject({ request: "A longer brief", reward: { units: "1250000" } });
+  expect(f.button("Post for").hasAttribute("disabled")).toBe(false);
+  expect(f.decisions).toEqual([]);
+});
+
+it("explains an unavailable saved currency and clears the amount when choosing SOL", async () => {
+  const f = await setup();
+  await f.fill("A saved USDC brief", "1.25");
+  expect.soft(f.button("Post for").hasAttribute("data-market-exact-amount")).toBe(true);
+  expect.soft(f.button("Post for").textContent).toContain("1.25 USDC + 0.009 SOL from your main balance");
+  await f.leave();
+  f.wallet.balance.usdcEnabled = false;
+  await f.render();
+  await tick();
+  expect(f.brief().value).toBe("A saved USDC brief");
+  expect(f.field("Reward in USDC").value).toBe("1.25");
+  expect.soft(f.box.textContent).toMatch(/USDC is unavailable.*SOL/);
+  await enter(f.field("Currency"), "SOL");
+  expect(f.box.querySelector(".market-dollar")!.querySelector("input")!.value).toBe("");
+  expect(f.decisions).toEqual([]);
+});
+
+it("keeps a refreshed approval out of the list even when the previous ID is expired", async () => {
+  const f = await setup();
+  await f.add("No second quote");
+  f.wallet.beforeAnswer = async () => "NETWORK";
+  await click(f.button("Post all 1"));
+  const id = "purchase-2";
+  const job = { id: "job-" + id, role: "buying", kind: "request", agentId: "", status: "needs_approval",
+    request: "No second quote", price: usdc("1000000") };
+  f.call.mockResolvedValueOnce({ ok: true, result: { status: "expired", job, approval: { id, jobId: job.id } } });
+  await click(f.button("Check result"));
+  expect(disk.books.get(scope)?.posts?.pending?.id).toBe(id);
+  expect(f.list().textContent).not.toContain("Post all");
+  expect(f.list().textContent).toContain("Waiting for you");
+  f.call.mockResolvedValueOnce({ ok: true, result: { status: "expired", approval: { id, jobId: job.id },
+    job: { ...job, status: "waiting", publicationVerified: true } } });
+  await click(f.button("Check result"));
+  expect(f.list().textContent).toContain("Posted");
+  expect(f.list().textContent).not.toContain("Post all");
+  expect(disk.books.get(scope)?.posts?.pending).toBeUndefined();
+  expect(f.decisions).toEqual([id]);
+});
+
+it("holds an individual post if the quoted main debit names a different payer", async () => {
+  const f = await setup();
+  f.wallet.change = q => { q.fromMain = sol(0n); };
+  await f.fill("A short essay", "2.50", false);
+  await click(f.button("Post"));
+  expect(f.decisions).toEqual([]);
+  expect(f.box.textContent).toMatch(/payer|buyer|main balance/i);
+});

@@ -158,6 +158,17 @@ export function noteChatCardAway(sessionId: string, card: { readonly id: string;
   save({ ...all, [sessionId]: [...rows, row].slice(-PER_CHAT) });
 }
 
+/** A new price is the same question on the same turn. Keep the position, never the old decision id. */
+export function replaceWorkRecord(id: string, next: string, expiresAt: number): void {
+  const all = book();
+  for (const [chat, rows] of Object.entries(all)) {
+    const row = rows.find(one => one.id === id && one.action && one.outcome === "waiting");
+    if (!row) continue;
+    save({ ...all, [chat]: rows.map(one => one === row ? { ...row, id: next, expiresAt } : one) });
+    return;
+  }
+}
+
 /** How a card ended, in whichever chat holds it. */
 export function noteChatCardOutcome(id: string, outcome: Exclude<ChatCardOutcome, "waiting">, words?: string): void {
   const all = book();
@@ -222,6 +233,12 @@ export function chatCardRecordWords(record: ChatCardRecord, now = Date.now()): s
  * read only "Haiku Writer: this is no longer waiting for you."). The chat's card says what happened.
  */
 const answeredInMarket = new Map<string, boolean>();
+
+/** A stale press can return a job already decided in another window or on a restored wallet. */
+export function approvalResult(job: Pick<import("../../../../vendor/agenc-wallet/types.js").JobView, "status">): boolean {
+  if (job.status === "needs_approval") throw new Error("This job still needs approval. Check Waiting for you.");
+  return job.status !== "declined";
+}
 
 export function noteMarketAnswer(approvalId: string, approve: boolean): void {
   answeredInMarket.set(approvalId, approve);

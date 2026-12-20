@@ -20,6 +20,7 @@ import { forwardPurchaseIntent } from "../outsideAgents/purchase-intent.mjs";
 
 import { inquiryInputs, runListingInquiry } from "./marketInquiries.js";
 import { inChatCardAnswer, inChatCardWords } from "./chatCardTerms.js";
+import { walletWords } from "./walletWaits.js";
 import { anonymousCallId } from "./anonymousCalls.js";
 import { findPublicServices, findServices, readPublicInquiries } from "./marketFind.js";
 import { randomUUID } from "node:crypto";
@@ -68,6 +69,13 @@ const deliverableName = (name: string, context: z.RefinementCtx): void => {
     message: `"${name}" cannot be a required file: ${problem}. A delivery carries these kinds of file: ${AGREED_OUTPUT_KINDS}.` });
 };
 
+export interface MarketToolConnection {
+  client: WalletClient;
+  agentId: string;
+  /** False once this particular socket closes or the app starts stopping. */
+  canRetrySpend?(): boolean;
+}
+
 /**
  * What the tools need from the host: a wallet connection bound to one agent.
  * `project` is the folder the chat works in; a project with an agent of its
@@ -79,7 +87,7 @@ export interface MarketToolHost {
   readonly installation?: { id: string; project: string; journal: string };
   readonly standingConnection?: () => boolean;
   readonly serviceIncluded?: boolean;
-  agentConnection(project?: string | null): Promise<{ client: WalletClient; agentId: string }>;
+  agentConnection(project?: string | null): Promise<MarketToolConnection>;
   /**
    * The services of the agent a connection acts for (market_offer), run in
    * the main process with the owner connection and narrowed to that agent.
@@ -461,8 +469,10 @@ function roomFor(book: MarketCallBook, agentId: string, tool: "market_hire" | "m
  * repeats "Nothing has been spent" from before an approval. A call whose
  * answer was lost is asked again with that key only where the wallet keeps one
  * job per key even for calls under way at once and across its restarts
- * (`oneJobPerKey`), and not within `LOST_GRACE_MS`. An older wallet could make
- * a second job then, so there such a call is settled as not known instead.
+ * (`oneJobPerKey`), and not within `LOST_GRACE_MS` of the last send. A NETWORK
+ * reply on the still-open socket is retried inside that one running call.
+ * An older wallet could make a second job, so there a lost answer is
+ * settled as not known instead.
  *
  * The key the wallet keeps a job by is `chat:<session>:<call id>`. AgenC 0.1.14
  * sent `tool:<call id>` with every call that had Core's id, and kept no record
@@ -471,6 +481,19 @@ function roomFor(book: MarketCallBook, agentId: string, tool: "market_hire" | "m
  * word, so the wallet can never take a new call for one of them.
  */
 const spendsRunning = new Map<string, { readonly ask: string; readonly work: Promise<MarketToolResult> }>();
+
+async function sharedSpend(key: string, ask: string, start: () => Promise<ToolAnswer>): Promise<ToolAnswer> {
+  const running = spendsRunning.get(key);
+  if (running !== undefined) return running.ask === ask ? running.work : reusedCallId();
+  const work = start();
+  spendsRunning.set(key, { ask, work });
+  try {
+    return await work;
+  } finally {
+    if (spendsRunning.get(key)?.work === work) spendsRunning.delete(key);
+  }
+}
+
 /** The book for a host that keeps none: this process only. */
 const memoryCalls = new MarketCallBook(null);
 /** How long after a lost answer the same call is not asked again, while the wallet may still be making its job. */
@@ -508,6 +531,9 @@ function jobUnread(result: MarketToolResult): ToolAnswer {
   maybeSent.add(unread);
   return unread;
 }
+
+/** The wallet's reason on a purchase whose card ran out of time. The chat knows it as an answer (marketExpectedNo.ts). */
+const NOBODY_ANSWERED = "Nobody approved this in time. Nothing was spent.";
 
 /** The record of calls cannot be read: whether this call went out before is not known. */
 function unreadable(): ToolAnswer {
@@ -600,8 +626,106 @@ export function spendAsk(tool: "market_hire" | "market_post", args: Record<strin
     : { tool, request: trimmed(args.request), reward, deadline_days: args.deadline_days ?? REQUEST_DAYS, acceptance, ...terms });
 }
 
+type SpendMethod = "market.hire" | "market.post" | "market.postContest";
+interface SpendRetry {
+  signal: AbortSignal;
+  live(): boolean;
+  reserve?(): boolean;
+  busy: boolean;
+}
+
+// Leave time for one local lookup before the tool client's 60 second timeout.
+const SPEND_RETRY_MS = 55_000;
+
+function networkReply(error: unknown): error is WalletClientError {
+  return error instanceof WalletClientError && walletWords(error) &&
+    (error.code === "NETWORK" || (error.code === "BUSY" && error.retryAt !== undefined));
+}
+
+/**
+ * Retry only the start, below the tool's approval wait and above the same
+ * agent socket. A socket failure is not a reply. Neither a lost reply nor a
+ * cancelled write can prove absence: the wallet may still be making the job.
+ */
+async function startSpend(client: WalletClient, method: SpendMethod, params: MethodParams<SpendMethod>, retry: SpendRetry) {
+  const end = Date.now() + SPEND_RETRY_MS;
+  const { agentId, idempotencyKey: key } = params;
+  if (retry.signal.aborted || !retry.live()) throw new WalletClientError("BUSY", "The request was cancelled.");
+  if (!key) return client.call(method, params, { signal: retry.signal });
+  const stop = new AbortController();
+  const signal = AbortSignal.any([retry.signal, stop.signal]);
+  const writes = new AbortController();
+  const writeSignal = AbortSignal.any([signal, writes.signal]);
+  const deadline = setTimeout(() => writes.abort(), Math.max(0, end - Date.now()));
+  // If the deadline interrupts a send, a positive lookup still helps, but
+  // NOT_FOUND cannot rule out a job that the wallet will save later.
+  let unanswered = false;
+  // The binding and wallet can go away independently of MCP cancellation.
+  const check = setInterval(() => { if (!retry.live()) stop.abort(); }, 100);
+  const timeout = setTimeout(() => stop.abort(), Math.max(0, end + 3_000 - Date.now()));
+  try {
+    let failure: WalletClientError;
+    try {
+      return await client.call(method, params, { signal: writeSignal });
+    } catch (error) {
+      if (signal.aborted || !retry.live()) throw error;
+      if (writeSignal.aborted) {
+        unanswered = true;
+        failure = new WalletClientError("BUSY", "The wallet service did not answer.");
+      } else {
+        if (!networkReply(error)) throw error;
+        failure = error;
+      }
+      retry.busy = true;
+    }
+    for (let delay = 2_000; !unanswered; delay = Math.min(10_000, delay * 2)) {
+      if (signal.aborted || !retry.live()) throw failure;
+      const now = Date.now();
+      const hint = failure.retryAt ?? 0;
+      const until = Math.min(end, hint > now ? Math.max(now + 250, hint) : now + delay);
+      if (until > now) await new Promise<void>(resolve => {
+        const done = () => {
+          clearTimeout(timer);
+          signal.removeEventListener("abort", done);
+          resolve();
+        };
+        const timer = setTimeout(done, until - now);
+        signal.addEventListener("abort", done, { once: true });
+      });
+      if (signal.aborted || !retry.live()) throw failure;
+      if (writeSignal.aborted || Date.now() >= end) break;
+      if (retry.reserve?.() === false) throw failure;
+      try {
+        return await client.call(method, params, { signal: writeSignal });
+      } catch (error) {
+        if (signal.aborted || !retry.live()) throw failure;
+        if (writeSignal.aborted) { unanswered = true; break; }
+        if (!networkReply(error)) throw error;
+        failure = error;
+      }
+    }
+
+    const kind = method === "market.hire" ? "hire" : "request";
+    try {
+      const result = await client.call("jobs.callOutcome", { agentId, kind, key }, { signal });
+      const job = result?.job;
+      if (!job?.id || job.agentId !== agentId || job.kind !== kind || job.role !== "buying" || !job.price ||
+          (result.approval !== null && !result.approval?.id)) throw failure;
+      return result;
+    } catch (error) {
+      if (unanswered || signal.aborted || !retry.live() || !(error instanceof WalletClientError) || error.code !== "NOT_FOUND") throw failure;
+      throw new WalletClientError("NOT_FOUND",
+        `The Solana connection is busy. Nothing was ${kind === "hire" ? "hired" : "posted"} and nothing was paid. Try again in a minute.`);
+    }
+  } finally {
+    clearInterval(check);
+    clearTimeout(deadline);
+    clearTimeout(timeout);
+  }
+}
+
 /** The client as a tool uses it, noting a refusal that may have come after the request went out. */
-function watched(client: WalletClient, onMaybeSent: () => void, usdcHireUnits?: string): WalletClient {
+function watched(client: WalletClient, onMaybeSent: () => void, usdcHireUnits?: string, retry?: SpendRetry): WalletClient {
   return {
     role: client.role,
     agentId: client.agentId,
@@ -611,6 +735,8 @@ function watched(client: WalletClient, onMaybeSent: () => void, usdcHireUnits?: 
         // Keep the price binding even with a client adapter that predates token hires.
         if (method === "market.hire" && usdcHireUnits !== undefined)
           params = { ...params as object, expectedMint: USDC_MINT, expectedPriceLamports: usdcHireUnits };
+        if (retry && (method === "market.hire" || method === "market.post" || method === "market.postContest"))
+          return await startSpend(client, method, params as MethodParams<SpendMethod>, retry);
         if (method === "jobs.get" || method === "jobs.wait" || method === "jobs.list") {
           const result = await client.call(method, params as MethodParams<typeof method>, options);
           return "jobs" in result ? { ...result, jobs: result.jobs.map(workStatusForChat) } : { ...result, job: workStatusForChat(result.job) };
@@ -707,7 +833,7 @@ export function registerMarketTools(server: McpServer, host: MarketToolHost, pro
   const describe = (name: MarketToolName, description: string) =>
     options.guidanceInDescriptions === true ? `${description} ${MARKET_TOOL_GUIDANCE[name]} ${MARKET_ONLY_WALLET}` : description;
   const register = (name: MarketToolName, description: string, isReadOnly: boolean,
-    run: (connection: { client: WalletClient; agentId: string }, args: Record<string, unknown>, extra: ToolExtra) => Promise<{ ok: boolean; outcome?: string }>) => {
+    run: (connection: MarketToolConnection, args: Record<string, unknown>, extra: ToolExtra) => Promise<{ ok: boolean; outcome?: string }>) => {
     server.registerTool(
       name,
       {
@@ -738,7 +864,7 @@ export function registerMarketTools(server: McpServer, host: MarketToolHost, pro
           return { ...text({ ok: false, message: "Name the file in required_files or leave text_only_allowed out." }),
             isError: true, ...noEffect(name, extra._meta, "No order reached the wallet.") };
         }
-        let connection: { client: WalletClient; agentId: string };
+        let connection: MarketToolConnection;
         try {
           connection = await host.agentConnection(project);
         } catch (error) {
@@ -787,7 +913,7 @@ export function registerMarketTools(server: McpServer, host: MarketToolHost, pro
         (spec.name === "market_hire" || spec.name === "market_post");
       let callId = coreCallId ?? (anonymousSpend
         ? (typeof args.operation_id === "string" ? `op:${args.operation_id.toLowerCase()}` : `anonymous:${spec.name}`) : null);
-      const send = async (readOutcomeOnly = false, operationId?: string): Promise<ToolAnswer> => {
+      const send = async (readOutcomeOnly = false, operationId?: string, retry?: SpendRetry): Promise<ToolAnswer> => {
         // The chat's connection is checked right before anything goes out.
         if (options.bindingValid?.() === false) return { ok: false, message: CLOSED };
         // Status and review read every page of jobs, and a long delivery whole (marketToolJobs.ts).
@@ -795,7 +921,7 @@ export function registerMarketTools(server: McpServer, host: MarketToolHost, pro
         let lost = false;
         // Note approval ids for the originating chat (chatCards.ts).
         const noted = notingChatCards(watched(reading?.client ?? connection.client, () => { lost = true; },
-          tokenHire ? args.price_units as string : undefined), cardChat);
+          tokenHire ? args.price_units as string : undefined, retry), cardChat);
         // Which balance pays a hire or a request, said in its answer (payerWords.ts).
         const paying = spec.name === "market_hire" || spec.name === "market_post" ? watchingPayer(noted) : null;
         // The card's own figures, said in its answer so the agent can repeat them (answerFigures.ts).
@@ -810,10 +936,20 @@ export function registerMarketTools(server: McpServer, host: MarketToolHost, pro
         if (maybeSent.has(result)) maybeSent.add(annotated);
         // Keep the same object when nothing changed, so maybeSent marks still hold.
         const answer = withApprovalFigures(withPayer(inChatCardAnswer(annotated), paying?.payer() ?? null), figuring?.approval() ?? null);
+        // The wallet records a no and a card that ran out of time as declined. Only the job says that nobody answered.
+        if (paying && !answer.ok && answer.job?.status === "declined")
+          return { ...answer, ...(answer.job.problem === NOBODY_ANSWERED && { message: NOBODY_ANSWERED }) };
         if (!answer.ok && (lost || maybeSent.has(annotated))) maybeSent.add(answer);
         return answer;
       };
       if (spec.name !== "market_hire" && spec.name !== "market_post") return send();
+      const retry: SpendRetry | undefined = host.oneJobPerKey?.() === true ? {
+        signal: extra.signal, busy: false,
+        live: () => options.bindingValid?.() !== false && options.standingConnection?.() !== false &&
+          connection.canRetrySpend?.() !== false && host.oneJobPerKey?.() === true,
+      } : undefined;
+      const tool = spec.name;
+      const ask = spendAsk(tool, args);
       const installation = options.installation;
       if (installation) {
         const { operation_id, ...terms } = args;
@@ -824,7 +960,10 @@ export function registerMarketTools(server: McpServer, host: MarketToolHost, pro
             catch (error) { if (error instanceof WalletClientError && error.code === "NOT_FOUND") return null; throw error; }
             return send(true,id);
           },
-          dispatch: id => send(false,id),
+          dispatch: id => retry ? sharedSpend(callKey(scope.network, scope.payer, id), ask, async () => {
+            const answer = await send(false, id, retry);
+            return retry.busy && !answer.ok && maybeSent.has(answer) ? lostAnswer(true) : answer;
+          }) : send(false, id),
         });
         return { ...purchase.outcome, operation_id: purchase.operationId };
       }
@@ -833,14 +972,27 @@ export function registerMarketTools(server: McpServer, host: MarketToolHost, pro
         const result = await send();
         return !result.ok && maybeSent.has(result) ? unsureAnswer() : result;
       }
-      const tool = spec.name;
-      const ask = spendAsk(tool, args);
       const book = host.calls ?? memoryCalls;
       const network = host.callScope?.() ?? "mainnet";
       const agentId = connection.agentId;
+      // Stop before choosing either kind of key. A second read may succeed after a failed lookup.
+      if (!book.usable(network)) return unreadable();
+      // A model retry can have a new Core call ID. Keep the first call's wallet key,
+      // including while it waits on Solana. Never join two different conversations.
+      const operation = coreCallId && typeof args.operation_id === "string"
+        ? callIdentity(options.sessionId, args.operation_id.toLowerCase()) : null;
+      if (coreCallId) {
+        const original = operation ? book.purchase(network, agentId, operation) : undefined;
+        const sameCall = book.get(callKey(network, agentId, callId));
+        // A record from an older app may have no operation ID. A reused
+        // call ID alone cannot prove the two purchases are the same.
+        if (sameCall && (operation ? original !== sameCall : sameCall.operation))
+          return { ok: false, message: "This chat already used this call ID. Nothing was sent now. Check market_status before placing another order." };
+        if (original) callId = original.callId;
+      }
       // No operation_id: Desktop makes the key from what the call asks (anonymousCalls.ts), so a
       // declined or ended request never blocks the next, and the same call sent twice is one job.
-      if (anonymousSpend && typeof args.operation_id !== "string" && book.usable(network)) {
+      if (anonymousSpend && typeof args.operation_id !== "string") {
         callId = await anonymousCallId({ book, network, agentId, tool, ask,
           running: candidate => spendsRunning.has(candidate),
           readJob: async candidate => {
@@ -850,17 +1002,14 @@ export function registerMarketTools(server: McpServer, host: MarketToolHost, pro
       }
       const key = callKey(network, agentId, callId);
       // One operation per call, reserved before anything is sent: a delivery that comes meanwhile waits for its answer.
-      const running = spendsRunning.get(key);
-      if (running !== undefined) return running.ask === ask ? running.work : reusedCallId();
-      // Everything up to the send runs at once, with no wait: no other call can take this one's place meanwhile.
-      const work = (async (): Promise<ToolAnswer> => {
+      return sharedSpend(key, ask, async () => {
         // Whether this call went out before is not known: never "changed nothing".
         if (!book.usable(network)) return unreadable();
         const record = book.get(key);
         // The same chat and call id asking for something else is another call: refused, never given this one's answer.
         if (record !== undefined && (record.tool !== tool || (record.ask !== "" && record.ask !== ask))) return anonymousSpend ? anonymousTaken(tool) : reusedCallId();
         if (record?.state === "final") return record.compacted === true ? answerGone() : record.result as ToolAnswer;
-        const askAgain = host.oneJobPerKey?.() === true;
+        const askAgain = retry !== undefined && host.oneJobPerKey?.() === true;
         const now = Date.now();
         if (record !== undefined && (record.state === "sending" || record.state === "unknown")) {
           if (now - (record.sentAt ?? 0) < LOST_GRACE_MS) return lostAnswer(askAgain);
@@ -871,11 +1020,12 @@ export function registerMarketTools(server: McpServer, host: MarketToolHost, pro
             return lost;
           }
         }
-        if (record === undefined && !roomFor(book, agentId, tool, now)) {
+        if ((record === undefined || record.state === "asked") && !roomFor(book, agentId, tool, now)) {
           return { ok: false, message: `${MAX_OPEN_CALLS} of this agent's ${tool === "market_hire" ? "hires" : "requests"} have no answer from Market yet. Call market_status to see its jobs first.` };
         }
         if (options.bindingValid?.() === false) return { ok: false, message: CLOSED };
-        const kept: CallRecord = record ?? { key, tool, network, agentId, callId, ask, state: "asked", createdAt: now, updatedAt: now };
+        const kept: CallRecord = record ?? { key, tool, network, agentId, callId, ask, ...(operation && { operation }),
+          state: "asked", createdAt: now, updatedAt: now };
         // Market answered it before: its job lives on, and the same key reads it again there.
         const reading = kept.state === "sent";
         if (!reading) {
@@ -883,10 +1033,11 @@ export function registerMarketTools(server: McpServer, host: MarketToolHost, pro
           const reserved = book.reserve(kept, { state: "sending", sentAt: now });
           if (reserved === "unreadable") return unreadable();
           if (reserved !== "kept") return { ok: false, message: reserveRefusal(reserved) };
+          if (retry) retry.reserve = () => book.reserve(kept, { state: "sending", sentAt: Date.now() }) === "kept";
         }
-        const result = await send(reading);
+        const result = await send(reading, undefined, retry);
         if (reading) {
-          if (!result.ok) return jobUnread(result);
+          if (!result.ok && result.job?.status !== "declined") return jobUnread(result);
           book.put(kept);
           return result;
         }
@@ -895,16 +1046,11 @@ export function registerMarketTools(server: McpServer, host: MarketToolHost, pro
           return lostAnswer(askAgain);
         }
         // A job lives on in Market: asked again, the same key reads it again there. A refusal or a no is settled.
-        // An anonymous slot refused with no effect stays open for the same terms only.
-        book.put(kept, result.ok ? { state: "sent" } : anonymousSpend && typeof args.operation_id === "string" ? { state: "asked" } : { state: "final", result });
+        // A confirmed absence after retries is final even with an explicit operation ID.
+        const openSlot = !retry?.busy && anonymousSpend && typeof args.operation_id === "string";
+        book.put(kept, result.ok ? { state: "sent" } : openSlot ? { state: "asked" } : { state: "final", result });
         return result;
-      })();
-      spendsRunning.set(key, { ask, work });
-      try {
-        return await work;
-      } finally {
-        if (spendsRunning.get(key)?.work === work) spendsRunning.delete(key);
-      }
+      });
     });
   }
   register(MARKET_BALANCE_TOOL.name, MARKET_BALANCE_TOOL.description, MARKET_BALANCE_TOOL.readOnly,

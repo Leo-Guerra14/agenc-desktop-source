@@ -27,6 +27,7 @@ export function PurchaseFiles({
   criteria,
   recipient,
   onStage,
+  onSelection,
   posting = false,
   outputs,
 }: {
@@ -39,6 +40,7 @@ export function PurchaseFiles({
   outputs?: OutputAgreement | null;
   /** The approved files' commitment, or undefined once the card lists other files or none. */
   onStage: (stage: PrivateRequirement | undefined) => void;
+  onSelection?: (selected: boolean) => void;
 }) {
   // A staging that answers after this card left the form is dropped: the form no longer lists its files.
   const shown = useRef(false);
@@ -78,7 +80,7 @@ export function PurchaseFiles({
       posting={posting}
       processing={processing ?? "Unavailable"}
       recipient={recipient}
-      onSelection={() => { selection.current++; onStage(undefined); }}
+      onSelection={selected => { selection.current++; onStage(undefined); onSelection?.(selected); }}
       onApprove={async (files, to, allowed) => {
         if (outputs === null) throw new Error("Check the required file names.");
         const chosen = selection.current;

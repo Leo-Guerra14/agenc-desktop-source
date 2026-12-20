@@ -24,6 +24,7 @@ files:
   # What each vite build bundled, read by scripts/write-legal-notices.mjs; not needed at run time.
   - "!out/*/bundled-packages.json"
   - "!out/main/outside-agents/**"
+  - "!out/agenc-web/**"
 
 # node-pty is native and runs a helper binary: both have to sit on disk as
 # real files, which they cannot inside the asar archive.
@@ -54,6 +55,9 @@ linux:
   description: >-
     Work with AI agents to edit code, run commands, manage projects and use plugins.
     Connect your preferred model provider or run supported models locally.
+  extraResources:
+    - from: out/agenc-web
+      to: agenc-web
   extraFiles:
     - from: LICENSE
       to: LICENSE.agenc.txt
@@ -70,11 +74,13 @@ linux:
 
 deb:
   afterInstall: build/after-install.sh
-  # electron-builder's own after-remove, and the AppArmor profile's removal.
+  # Remove the command and the AppArmor profile.
   afterRemove: build/after-remove.sh
   # Standard metadata belongs in /usr/share, outside the Electron application.
   # Keep the Debian package/executable identity stable for existing installs.
   fpm:
+    # Only the shell command goes through the launcher. AppArmor and the desktop entry use Electron.
+    - build/linux/agenc-desktop-launcher=/opt/AgenC/agenc-desktop-launcher
     - build/linux/ai.tetsuo.agenc.desktop.metainfo.xml=/usr/share/metainfo/ai.tetsuo.agenc.desktop.metainfo.xml
     - LICENSE=/usr/share/doc/agenc-desktop/copyright
     # In-app updates (src/main/debPackageUpdater.ts): the root helper that pkexec runs to

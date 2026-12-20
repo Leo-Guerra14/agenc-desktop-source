@@ -240,7 +240,7 @@ describe("Market's line while a take goes through", { timeout: 30_000 }, () => {
     expect(container.querySelector('[data-chat-market-card="work_second"]')?.textContent).toContain("second haiku");
     expect(panel.text()).toContain("Take a job: Write a second haiku");
     visible = true;
-    await press("Take job");
+    await press("Take job for 0.30 USDC + 0.000852325 SOL from Codex's own money");
     expect(state.decides).toEqual([second.id]);
     await act(async () => { root.unmount(); container.remove(); });
     await panel.unmount();
@@ -478,7 +478,7 @@ describe("Market's line while a take goes through", { timeout: 30_000 }, () => {
     expect(panel.text()).toContain("Your yes covers it for this job only.");
     expect(panel.text()).toContain("0.000852325 SOL");
     expect(state.decides).toEqual([]);
-    await press("Take job");
+    await press("Take job for 0.30 USDC + 0.000852325 SOL from Codex's own money");
     expect(state.decides).toEqual(["work_claude"]);
     await panel.unmount();
   });

@@ -12,7 +12,8 @@ import { freshUsdcAmount, historyBalances, MarketHome, transferAmount } from "./
 import { matchesTransferQuote } from "./ConnectedJobPanels.js";
 import { TransferQuote } from "./TransferQuote.js";
 import { usdcTakeBackWarning } from "./TakeBackWarning.js";
-import { JobQuoteDetails } from "./parts.js";
+import { ApprovalCard, JobQuoteDetails } from "./parts.js";
+import { waitingRows } from "./WaitingForYou.js";
 import { exactMoney, SellerDetails } from "./SellerQuote.js";
 import { HirePayout } from "./HirePayout.js";
 import { ServiceMeta, ProviderFacts } from "./ServiceDetails.js";
@@ -216,6 +217,23 @@ describe("USDC in Market", () => {
     const capped = renderToStaticMarkup(createElement(JobMargin, { credit: price, usage: { ...usage, costUsd: null } }));
     expect(capped).toContain("Credit after model cost</dt><dd>At least $0.65");
   });
+});
+
+it.each([true, false])("shows the same USDC request payer and amounts in Waiting for you, Market and chat (main=%s)", main => {
+  const approval = { ...quote, kind: "request" as const, id: "ok_post", agentName: "Ada", agentId: "a1", request: "A poem",
+    fromMain: main ? fee : { lamports: "0", usdCents: 0 }, networkFees: fee, retainedRent: fee,
+    cancellationRent: { lamports: "1000", usdCents: null }, expiresAt: Date.now() + 60_000 };
+  const payer = main ? "your main balance" : "Ada's own money";
+  const total = "1.000001 USDC + 0.000004 SOL from " + payer;
+  const noop = async () => {};
+  const [row] = waitingRows({ data: { approvals: [approval], buying: [], working: [], offerAsks: [] }, names: new Map(),
+    now: 0, onDecide: noop, onDecideOffer: noop, onLook: noop, open: noop, refresh: noop, onNotice: noop });
+  const text = (node: React.ReactNode) => renderToStaticMarkup(node).replace(/<[^>]+>/g, "").replace(/&#x27;/g, "'");
+  expect(text(createElement(ChatApprovalCard, { approval, waiting: true, onDecide: noop, onOpenMarket: noop }))).toContain(total);
+  const details = text(createElement(JobQuoteDetails, { approval }));
+  expect(details).toContain("USDC from " + payer + "1.000001 USDC");
+  expect(details).toContain("SOL from " + payer + "0.000004 SOL");
+  expect(row!.meta).toContain(total);
 });
 
 it("shows the exact USDC reward, SOL costs and agent on both spend limit cards", () => {
@@ -872,6 +890,20 @@ describe("Market Home balance", () => {
       })));
     }
 
+    it("explains the busy balance on Home and restores amounts on the next panel tick", async () => {
+      vi.useFakeTimers({ now: at });
+      const online = balances("4358594", "1200000");
+      const busy = { ...paused(online), rpcBusy: true };
+      const { view, overview } = await mountHome(busy);
+      expect(view.textContent).toContain("Connection busy");
+      expect(view.textContent).not.toContain("USDC unavailable");
+      overview.mockResolvedValue(online);
+      await act(async () => { await vi.advanceTimersByTimeAsync(PANEL_READ_MS); });
+      expect(overview).toHaveBeenCalledTimes(1);
+      expect(view.textContent).not.toContain("Connection busy");
+      expect(view.textContent).toContain(usdc("4358594"));
+    });
+
     it("keeps the last USDC figures in the balances and totals, and says how old they are", async () => {
       const before = homeOverview({ balance: { lamports: "1200066218", usdCents: 6535 }, usdcBalance: token("22132672") }, writers(), true, false, []);
       const html = await homeAfter([before, paused(before)]);
@@ -1216,4 +1248,25 @@ describe("USDC receipts", () => {
       expect(joinTransfers([{ ...debit, delta: "-5000" }, other])).toHaveLength(2);
     }
   });
+});
+
+it("names the USDC hire payer on both approval buttons and Waiting for you, and explains expiry", () => {
+  const approval = { ...quote, kind: "hire" as const, id: "usdc-hire", agentName: "Ada", agentId: "a1", request: "A poem",
+    service: { name: "Poetry", deliverySecs: 3600, details: "ready" } as ServiceView,
+    networkFees: fee, retainedRent: fee, cancellationRent: { lamports: "1000", usdCents: null }, expiresAt: Date.now() - 1000 };
+  const total = "1.000001 USDC + 0.000004 SOL from your main balance";
+  const noop = async () => {};
+  const [row] = waitingRows({ data: { approvals: [approval], buying: [], working: [], offerAsks: [] }, names: new Map(),
+    now: 0, onDecide: noop, onDecideOffer: noop, onLook: noop, open: noop, refresh: noop, onNotice: noop });
+  expect.soft(row!.meta).toContain(total);
+  for (const card of [
+    createElement(ApprovalCard, { approval, onDecide: noop }),
+    createElement(ChatApprovalCard, { approval, waiting: true, onDecide: noop, onOpenMarket: noop }),
+  ]) {
+    const html = renderToStaticMarkup(card);
+    expect.soft(html).toMatch(/<button[^>]*data-market-exact-amount[^>]*>Approve /);
+    const text = html.replace(/<[^>]+>/g, "");
+    expect.soft(text).toContain("Approve " + total);
+    expect.soft(text).toMatch(/quote expired/i);
+  }
 });

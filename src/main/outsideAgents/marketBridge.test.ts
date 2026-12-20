@@ -5,6 +5,13 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { execFile } from "node:child_process";
+import { generateKeyPairSync } from "node:crypto";
+import { once } from "node:events";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { promisify } from "node:util";
 import { join } from "node:path";
 import { BrowserMcpServer } from "../browserMcp.js";
 import { MARKET_TOOL_NAMES } from "../market/marketTools.js";
@@ -132,5 +139,95 @@ describe("stdio bridge to the market-only binding", () => {
     const run = spawnSync(process.execPath, [BRIDGE], { env: { AGENC_MARKET_BRIDGE_SOCKET: "/tmp/x.sock", AGENC_MARKET_BRIDGE_TOKEN: "short" }, encoding: "utf8", input: "" });
     expect(run.status).toBe(2);
     expect(run.stderr).toContain("AGENC_MARKET_BRIDGE_TOKEN is missing or malformed");
+  });
+});
+
+describe("Desktop closes the socket", () => {
+  const headers = "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n";
+  const warning = /request may have gone through.*check.*Market status.*before.*try/i;
+
+  // Send an incomplete HTTP answer, then close. EOF on stdin also tests that
+  // the bridge drains all pending work and exits without the client's timeout.
+  async function interrupt(answer: string, name = "market_post", external = false) {
+    const dir = mkdtempSync(join(tmpdir(), "bridge-"));
+    const socket = join(dir, "test.sock");
+    const token = "a".repeat(64);
+    let calls = 0, deletes = 0;
+    const server = createServer(async (req, res) => {
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      if (req.method === "DELETE") { deletes++; return res.socket!.end(headers); }
+      if (req.url === "/market/connect") return res.end(JSON.stringify(
+        req.method === "GET" ? { challenge: "a".repeat(43) } : { token }));
+      const { method, id } = JSON.parse(body);
+      if (method === "initialize") {
+        res.setHeader("mcp-session-id", "test");
+        return res.end(JSON.stringify({ id, result: {} }));
+      }
+      if (method === "notifications/initialized" && external) return res.writeHead(202).end();
+      calls++;
+      res.socket!.end(answer);
+    });
+    try {
+      server.listen(socket);
+      await once(server, "listening");
+      const args = [BRIDGE];
+      if (external) {
+        mkdirSync(join(dir, "market-connect"), { mode: 0o700 });
+        writeFileSync(join(dir, "market-connect/desktop.json"), JSON.stringify({ socket }), { mode: 0o600 });
+        const key = generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" });
+        writeFileSync(join(dir, "test.json"), JSON.stringify({ key }));
+        args.push("--agent", "codex", "--desktop-data", dir, "--credential", join(dir, "test.json"));
+      }
+      const message = name ? { id: 1, method: "tools/call", params: { name, arguments: {} } }
+        : { method: "notifications/initialized" };
+      const run = promisify(execFile)(process.execPath, args, { timeout: 2500, killSignal: "SIGKILL",
+        env: { AGENC_MARKET_BRIDGE_SOCKET: socket, AGENC_MARKET_BRIDGE_TOKEN: token } });
+      const init = external ? "" : '{"jsonrpc":"2.0","id":0,"method":"initialize"}\n';
+      run.child.stdin!.end(init + JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
+      const { stdout } = await run;
+      expect(calls).toBe(1);
+      const lines = stdout.split("\n").filter(Boolean).map(line => JSON.parse(line));
+      if (!external) {
+        expect(lines.shift()).toMatchObject({ id: 0, result: {} });
+        expect(deletes).toBe(1);
+      }
+      expect(lines).toHaveLength(name ? 1 : 0);
+      if (name) expect(lines[0]).toMatchObject({ jsonrpc: "2.0", id: 1 });
+      return lines[0];
+    } finally {
+      server.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it.each([
+    ["before headers", ""],
+    ["after headers", headers],
+    ["during the body", headers + '{"partial":'],
+    ["without a declared length", "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n"],
+    ["during an event", "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: {"],
+  ])("warns once when a write loses its answer %s", async (_, answer) => {
+    expect((await interrupt(answer)).error).toMatchObject({ code: -32000, message: expect.stringMatching(warning) });
+  });
+
+  it.each([["before", ""], ["after", headers]])("does not replay an external write lost %s headers", async (_, answer) => {
+    const { result } = await interrupt(answer, "market_hire", true);
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toMatch(warning);
+  });
+
+  it("allows a read to be repeated", async () => {
+    const { error } = await interrupt(headers, "market_find");
+    expect(error.code).toBe(-32000);
+    expect(error.message).not.toMatch(warning);
+  });
+
+  it("finishes a 202 notification silently", async () => {
+    await interrupt(headers.replace("200 OK", "202 Accepted"), "");
+  });
+
+  it("keeps just the refusal when its body is cut short", async () => {
+    expect((await interrupt(headers.replace("200 OK", "403 Forbidden"))).error.code).toBe(-32001);
   });
 });

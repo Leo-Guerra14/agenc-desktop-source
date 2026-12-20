@@ -11,7 +11,7 @@ export interface PrivateInputsProps {
   receipt?: ExchangeReceipt;
   grant?: { preview: RecipientGrantPreview; release: (preview: RecipientGrantPreview) => Promise<void> };
   /** The chosen files changed: whatever was approved before is no longer what this card lists. */
-  onSelection?: () => void;
+  onSelection?: (selected: boolean) => void;
   /** The Post form (no seller yet), not a hire: says so when files cannot go. */
   posting?: boolean;
 }
@@ -60,7 +60,7 @@ export function PrivateInputs({ brief, criteria, recipient, processing, supporte
     <label>Add private files <input aria-label="Add private files" type="file" multiple disabled={!supported || pending}
       onChange={e => {
         const selected = Array.from(e.currentTarget.files ?? []);
-        onSelection?.();
+        onSelection?.(selected.length > 0);
         if (selected.length > 8 || selected.some(f => f.size < 1 || f.size > 262144 || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(f.name) ||
           f.name.includes("..")) || new Set(selected.map(f => f.name.toLowerCase())).size !== selected.length) {
           setFiles([]); setStatus("Choose up to eight files with distinct plain names, each up to 256 KB."); return;

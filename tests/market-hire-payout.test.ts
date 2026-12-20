@@ -46,3 +46,15 @@ it("compares the selected catalog row with the quote before confirmation", () =>
     expect(matchesDisplayedHire({ ...service, ...changed }, approval)).toBe(false);
   }
 });
+
+it("checks exact USDC units and decimals even if the old price field did not change", async () => {
+  const { USDC_MINT } = await import("../src/vendor/agenc-wallet/format.js");
+  const token = { ...price, mint: USDC_MINT, decimals: 6, units: price.lamports };
+  const row = { ...service, price: token };
+  const order = { ...approval, service: row, price: token };
+  expect(matchesDisplayedHire(row, order)).toBe(true);
+  for (const changed of [{ ...token, units: "3000998" }, { ...token, decimals: 9 }]) {
+    expect(matchesDisplayedHire(row, { ...order, price: changed })).toBe(false);
+    expect(matchesDisplayedHire(row, { ...order, service: { ...row, price: changed } })).toBe(false);
+  }
+});

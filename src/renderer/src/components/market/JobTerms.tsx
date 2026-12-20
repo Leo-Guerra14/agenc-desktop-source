@@ -1,13 +1,15 @@
 import { useState } from "react";
 import type { JobTerms } from "../../../../vendor/agenc-wallet/types.js";
 import { durationWords, requiredAbilityWords, whenWords } from "./plainWords.js";
-import { missingFromDelivery } from "./MissingDeliveryFiles.js";
+import { hasNamedFiles } from "./MissingDeliveryFiles.js";
 import { MarketSelect } from "./parts.js";
+import type { PublicFields } from "./marketDraftStore.js";
 
-export function useBriefFields() {
-  const [criteria, setCriteria] = useState("");
-  const [date, setDate] = useState("");
-  const [review, setReview] = useState("86400");
+export function useBriefFields(saved?: PublicFields) {
+  const [criteria, setCriteria] = useState(saved?.criteria ?? "");
+  const [date, setDate] = useState(saved?.date ?? "");
+  const [entry, setEntry] = useState({ reviewText: saved?.reviewText ?? "1", reviewUnit: saved?.reviewUnit ?? "86400" });
+  const review = toSeconds(entry.reviewText, entry.reviewUnit);
   const acceptance = criteria.split("\n").map(line => line.trim()).filter(Boolean);
   const deadline = date ? Date.parse(date + "Z") / 1000 : undefined;
   const valid = (deadline === undefined || Number.isSafeInteger(deadline) && deadline > Date.now() / 1000)
@@ -15,7 +17,8 @@ export function useBriefFields() {
     && acceptance.length <= 8 && acceptance.every(line => line.length <= 300);
   const problem = valid ? null : briefProblem(deadline, acceptance);
   return {
-    criteria, setCriteria, date, setDate, review, setReview, valid, problem,
+    criteria, setCriteria, date, setDate, review, entry, valid, problem,
+    setReview: (_seconds: string, reviewText: string, reviewUnit: string) => setEntry({ reviewText, reviewUnit }),
     params: { acceptance, ...(deadline !== undefined && { deadline }), reviewWindowSecs: Number(review) },
   };
 }
@@ -43,19 +46,20 @@ export function reviewUnit(seconds: string): "3600" | "86400" {
  * The review window in hours or days (rt9: "Review window in seconds (1 to 604800)"). It still sends the
  * same seconds: the field holds them, this only reads and writes them in the unit picked.
  */
-export function ReviewWindowField({ label, seconds, busy, onSeconds }: {
-  label: string; seconds: string; busy: boolean; onSeconds: (seconds: string) => void;
+export function ReviewWindowField({ label, seconds, busy, onSeconds, entry }: {
+  label: string; seconds: string; busy: boolean; onSeconds: (seconds: string, text: string, unit: string) => void;
+  entry?: { reviewText: string; reviewUnit: string };
 }) {
-  const [unit, setUnit] = useState<string>(() => reviewUnit(seconds));
-  const [text, setText] = useState(() => inUnit(seconds, reviewUnit(seconds)));
+  const [unit, setUnit] = useState<string>(() => entry?.reviewUnit ?? reviewUnit(seconds));
+  const [text, setText] = useState(() => entry?.reviewText ?? inUnit(seconds, unit));
   // A change from outside (a reset, a deadline that sets it) shows in the field.
   const current = toSeconds(text, unit);
   const shown = current === seconds ? text : inUnit(seconds, unit);
   return <span className="market-field market-field-row">
     <label htmlFor="market-review-window" style={{ whiteSpace: "nowrap" }}>{label}</label>
     <input id="market-review-window" className="market-input" style={{ maxWidth: "7em" }} type="number" min="0" step="any" value={shown} disabled={busy}
-      onChange={event => { setText(event.target.value); onSeconds(toSeconds(event.target.value, unit)); }} />
-    <span style={{ minWidth: "6.5em" }}><MarketSelect ariaLabel="Unit" value={unit} disabled={busy} onChange={next => { setUnit(next); onSeconds(toSeconds(shown, next)); setText(shown); }} options={Number(shown) === 1 ? REVIEW_UNITS_ONE : REVIEW_UNITS} /></span>
+      onChange={event => { setText(event.target.value); onSeconds(toSeconds(event.target.value, unit), event.target.value, unit); }} />
+    <span style={{ minWidth: "6.5em" }}><MarketSelect ariaLabel="Unit" value={unit} disabled={busy} onChange={next => { setUnit(next); onSeconds(toSeconds(shown, next), shown, next); setText(shown); }} options={Number(shown) === 1 ? REVIEW_UNITS_ONE : REVIEW_UNITS} /></span>
   </span>;
 }
 
@@ -77,13 +81,13 @@ export function shortReviewWarning(seconds: number): string | null {
   return "If public text replaces a required file, the wallet can ask for changes immediately.";
 }
 
-export function BriefFields({ fields, busy, hire, contest }: {
-  fields: ReturnType<typeof useBriefFields>; busy: boolean; hire?: boolean; contest?: boolean;
+export function BriefFields({ fields, busy, hire, contest, namedFiles }: {
+  fields: ReturnType<typeof useBriefFields>; busy: boolean; hire?: boolean; contest?: boolean; namedFiles?: boolean;
 }) {
-  const warning = !contest && shortReviewWarning(Number(fields.review));
+  const warning = !contest && namedFiles && shortReviewWarning(Number(fields.review));
   return <>
     <label className="market-field">Acceptance criteria (one check per line)
-      <textarea className="market-textarea" rows={2} value={fields.criteria} disabled={busy}
+      <textarea className="market-textarea" rows={2} maxLength={8000} value={fields.criteria} disabled={busy}
         onChange={event => fields.setCriteria(event.target.value)} />
     </label>
     <label className="market-field">Exact delivery deadline (UTC)
@@ -92,11 +96,11 @@ export function BriefFields({ fields, busy, hire, contest }: {
     </label>
     {hire && <p className="market-muted">Leave the deadline blank to use the service's delivery period.</p>}
     {fields.problem !== null && <p role="alert" className="market-warn">{fields.problem}</p>}
-    <ReviewWindowField label={contest ? "Recorded time to review" : "Time to review a delivery"} seconds={fields.review} busy={busy} onSeconds={fields.setReview} />
+    <ReviewWindowField label={contest ? "Recorded time to review" : "Time to review a delivery"} seconds={fields.review} entry={fields.entry} busy={busy} onSeconds={fields.setReview} />
     {warning && <p className="market-warn" role="status">{warning} Choose more than 3 hours to decide first.</p>}
-    {!contest && <p className="market-muted">Up to 7 days. You can ask for changes twice, including automatic requests.
+    {!contest && <p className="market-muted">Up to 7 days. You can ask for changes twice{namedFiles && <>, including automatic requests.
       If a required file is still missing, Market can turn it down in the last 3 hours with automatic turn-down on.
-      It needs more than 32 minutes from the first confirmed miss. Keep the app open. Without a decision the provider can be paid.</p>}
+      It needs more than 32 minutes from the first confirmed miss. Keep the app open</>}. Without a decision the provider can be paid.</p>}
     {contest && <p className="market-muted">Reject incomplete entries before selection ends, 48 hours after delivery is due. After that, anyone can release shares to the remaining submitters.</p>}
   </>;
 }
@@ -104,7 +108,7 @@ export function BriefFields({ fields, busy, hire, contest }: {
 export function TermsSummary({ terms, acceptance, compact, marketplaceDeadline, reviewClosesAt }: {
   terms: JobTerms; acceptance?: readonly string[] | undefined; compact?: boolean; marketplaceDeadline?: number; reviewClosesAt?: number | null;
 }) {
-  const fileTerms = !terms.contest && !terms.admission?.privateInputs && !compact && missingFromDelivery(acceptance, []).length > 0;
+  const fileTerms = !terms.contest && !terms.admission?.privateInputs && !compact && hasNamedFiles(acceptance);
   return <>
   <dl className="market-job-terms">
     <div><dt>Delivery deadline</dt><dd>{whenWords(terms.deadline * 1000)}</dd></div>

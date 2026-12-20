@@ -1,6 +1,7 @@
 import { PAID_JOB_KEY_MISSING } from "./paidJobModel.js";
 import { walletHello } from "../../../tests/helpers/wallet-hello.mjs";
 import { fixtureClaims } from "./updateHandover.fixture.js";
+import { holdDecision, paidClaims } from "./updateHandover.js";
 /**
  * Settings > Market's "Take jobs from other agents" against a running wallet:
  * an in-process stand-in for the wallet service, run "in the background" by a
@@ -20,6 +21,7 @@ import { createHash, createHmac, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
+import { DatabaseSync } from "node:sqlite";
 import { dirname, join } from "node:path";
 import type { IpcMainInvokeEvent } from "electron";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -89,6 +91,8 @@ interface FakeAgent {
   readonly id: string;
   readonly scope: string | null;
   enabled: boolean;
+  switchPending?: boolean;
+  heldChosenJob?: boolean;
   offers?: OfferView[];
   funded?: boolean;
   /** A job it claimed is in progress. */
@@ -144,6 +148,10 @@ function fakeWallets() {
   const control = {
     /** Answer nothing at all: an unresponsive wallet. */
     hold: false,
+    localOverview: true,
+    overviewParams: [] as Record<string, unknown>[],
+    // The panel and an ordinary Off reply are waiting for balances.
+    offline: false,
     feeCents: 4,
     checkingOffer: false,
     /** Fail this many overview reads from now (Infinity: every one). */
@@ -156,6 +164,7 @@ function fakeWallets() {
     stopFails: false,
     /** `earn.set(false)` is carried out, but its answer never comes back. */
     loseOffAnswers: false,
+    loseUnlockAnswer: false,
     /** Called as an overview is answered, after it was read: a claim that lands just then. */
     afterOverview: null as (() => void) | null,
     /** An overview reaches Market only this long after it was read: an answer sent meanwhile gets there first. */
@@ -215,6 +224,8 @@ function fakeWallets() {
     scope: agent.scope,
     earn: {
       enabled: agent.enabled,
+      ...(agent.switchPending && { switchPending: true }),
+      ...(agent.heldChosenJob && { heldChosenJob: true }),
       offers: agent.offers ?? [], offerCost: money(5), wordsCost: money(1), lastError: null,
       state: agent.job ? (agent.enabled ? "working" : older ? "off" : "finishing") : agent.enabled ? "watching" : "off",
     },
@@ -227,6 +238,8 @@ function fakeWallets() {
   const answer = async (unit: Unit, method: string, params: Record<string, unknown>): Promise<unknown> => {
     const list = agentsOf(unit.network);
     if (method === "overview") {
+      control.overviewParams.push(params);
+      if (control.offline && !params.localOnly) return new Promise<never>(() => {});
       if (control.failOverview > 0) {
         control.failOverview -= 1;
         throw Object.assign(new Error("The wallet could not read its agents."), { code: "NETWORK" });
@@ -241,7 +254,7 @@ function fakeWallets() {
         agents: list.map((agent) => view(agent, unit.older)),
         earning: earningOf(unit),
         offline: false,
-        ...(unit.older ? {} : { capabilities: unit.previousWorker ? ["earn-finishing"] : ["earn-finishing", "job-terms", "job-spend-quotes", "contests", "service-discovery-v1", "chosen-work", "delivery-review-v4"] }),
+        ...(unit.older ? {} : { capabilities: unit.previousWorker ? ["earn-finishing"] : ["earn-finishing", "job-terms", "job-spend-quotes", "contests", "service-discovery-v1", "chosen-work", "delivery-review-v4", ...(control.localOverview ? ["local-overview"] : [])] }),
       };
       control.afterOverview?.();
       if (control.overviewDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, control.overviewDelayMs));
@@ -330,7 +343,7 @@ function fakeWallets() {
       });
       // An older wallet answers Off only once the job under way is done.
       while (!agent.enabled && agent.job && (unit.older || control.holdOffDuringJob) && !unit.stopped) await new Promise((resolve) => setTimeout(resolve, 10));
-      if (!enabled && control.loseOffAnswers) return new Promise<never>(() => undefined);
+      if (!enabled && (control.loseOffAnswers || (control.offline && !params.localOnly))) return new Promise<never>(() => undefined);
       if (!enabled && control.loseOffs > 0) {
         control.loseOffs -= 1;
         return new Promise<never>(() => undefined);
@@ -364,6 +377,7 @@ function fakeWallets() {
         if (message.type === "unlock" && unit.startup === null) {
           unit.startup = message.startup as Unit["startup"];
           events.push(`start:${unit.network}:${earningOf(unit)}`);
+          if (control.loseUnlockAnswer) { socket.destroy(); return; }
           send(socket, { ok: true, socket: unit.walletSocket });
           return;
         }
@@ -483,7 +497,7 @@ function fakeWallets() {
 const hosts: MarketHost[] = [];
 const fakes: Array<ReturnType<typeof fakeWallets>> = [];
 afterEach(async () => {
-  for (const fake of fakes) fake.control.hold = false;
+  for (const fake of fakes) { fake.control.hold = false; fake.control.offline = false; }
   await Promise.all(hosts.splice(0).map((host) => host.stop()));
   await Promise.all(fakes.splice(0).map((fake) => fake.close()));
   handlers.clear();
@@ -2262,6 +2276,157 @@ describe("quitting while real money this app runs as its own child has a paid jo
 
 });
 
+describe("when Desktop cannot reach the user service manager", () => {
+  function offline(practice = false) {
+    const userDataPath = mkdtempSync(join(tmpdir(), "agenc-earning-host-"));
+    const data = join(userDataPath, "wallet", "mainnet");
+    mkdirSync(join(userDataPath, "systemd"));
+    writeFileSync(join(userDataPath, "systemd", "private"), "");
+    if (practice) {
+      mkdirSync(dirname(data));
+      writeFileSync(join(dirname(data), "desktop.json"), JSON.stringify({ network: "sandbox" }));
+    }
+    const manager = systemdUserManager(async () => ({
+      status: 1, stdout: "", stderr: "Failed to connect to user scope bus via local transport",
+    }), [userDataPath]);
+    const made = start({ userDataPath, manager });
+    const waits = async () => {
+      const cancel = new AbortController();
+      await made.host.finishPaidJobs(() => cancel.abort(), cancel.signal);
+      made.host.resumeAfterQuit();
+      return cancel.signal.aborted;
+    };
+    return { ...made, data, lock: join(data, "service.lock"), manager, waits };
+  }
+
+  it("quits without waiting or creating a wallet folder when Market was never opened", async () => {
+    const { waits, data, host } = offline();
+    expect(existsSync(dirname(data))).toBe(false);
+    expect(await waits()).toBe(false);
+    const shutdown = await host.beforeCoreShutdown();
+    try { expect(shutdown.stopCore).toBe(true); }
+    finally { shutdown.release(); }
+    expect(existsSync(dirname(data))).toBe(false);
+  });
+
+  it.each(["legacy", "directory"])("waits for a live %s PID but ignores one left by a dead process", async format => {
+    const { waits, lock } = offline();
+    const file = format === "legacy" ? lock : join(lock, "pid");
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, String(process.pid));
+    expect(await waits()).toBe(true);
+    writeFileSync(file, "2147483647");
+    expect(await waits()).toBe(false);
+  });
+
+  it("waits for an incomplete lock or unreadable PID until the lock goes away", async () => {
+    const { waits, lock } = offline();
+    mkdirSync(lock, { recursive: true });
+    expect(await waits()).toBe(true);
+    writeFileSync(join(lock, "pid"), "unknown");
+    expect(await waits()).toBe(true);
+    rmSync(lock, { recursive: true });
+    expect(await waits()).toBe(false);
+  });
+
+  it.each([false, true])("waits while the wallet holds SQLite before publishing its PID (old PID present: %s)", async stale => {
+    const { waits, data, lock } = offline();
+    mkdirSync(data, { recursive: true });
+    if (stale) {
+      mkdirSync(lock);
+      writeFileSync(join(lock, "pid"), "2147483647");
+    }
+    const db = new DatabaseSync(join(data, "service-lock.sqlite"));
+    try {
+      db.exec("BEGIN EXCLUSIVE");
+      expect(await waits()).toBe(true);
+    } finally { db.close(); }
+    expect(await waits()).toBe(false);
+  });
+
+  it("waits when the manager reports a running wallet, even without a PID file", async () => {
+    const { manager, waits } = offline();
+    vi.spyOn(manager, "running").mockResolvedValueOnce(true);
+    expect(await waits()).toBe(true);
+    expect(await waits()).toBe(false);
+  });
+
+  it("keeps waiting when systemd reports a pending restart without a PID", async () => {
+    const { manager, waits } = offline();
+    const restarting = systemdUserManager(async () => ({
+      status: 0, stdout: "LoadState=loaded\nActiveState=activating\nSubState=auto-restart\nMainPID=0", stderr: "",
+    }));
+    vi.spyOn(manager, "running").mockImplementationOnce(restarting.running);
+    expect(await waits()).toBe(true);
+    expect(await waits()).toBe(false);
+  });
+
+  it("waits for a start that began during the status query", async () => {
+    const { host, waits } = offline();
+    const checking = waits();
+    const starting = host.ensureStarted();
+    expect(await checking).toBe(true);
+    await starting;
+    expect(await waits()).toBe(false);
+  });
+
+  it("waits after sending an unlock that lost its answer until the manager confirms exit", async () => {
+    const { manager, host, fake, waits } = offline();
+    manager.unitState = async () => "inactive";
+    manager.start = fake.manager.start;
+    fake.control.loseUnlockAnswer = true;
+    await host.ensureStarted();
+    expect(fake.events).toContain("start:mainnet:open");
+    expect(await waits()).toBe(true);
+    await fake.close();
+    vi.spyOn(manager, "running").mockResolvedValueOnce(false);
+    expect(await waits()).toBe(false);
+    expect(await waits()).toBe(false);
+  });
+
+  it("waits while an update resumes the paid wallet behind practice", async () => {
+    const { data, manager, host, waits } = offline(true);
+    mkdirSync(join(data, "update-handover"), { recursive: true });
+    writeFileSync(join(data, "update-handover", "resume-background"), "");
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const query = vi.fn(async () => {
+      await pending;
+      throw new Error("No answer");
+    });
+    manager.unitState = query;
+    const recovering = host.stopLeftovers();
+    try {
+      expect(await waitFor(() => query.mock.calls.length > 0)).toBe(true);
+      expect(await waits()).toBe(true);
+    } finally { release(); await recovering; }
+    expect(await waits()).toBe(false);
+  });
+
+  it("still requires a manager answer to hand over a locked unit for an update", async () => {
+    const { manager, host, waits } = offline();
+    manager.unitState = async () => "running";
+    const cancel = new AbortController();
+    expect((await host.handOverForUpdate(cancel.signal, () => cancel.abort())).ok).toBe(false);
+    expect(await waits()).toBe(false);
+  });
+
+  it.each([false, true])("keeps Off without starting Market when no wallet runs (practice: %s)", async practice => {
+    const { host, takeJobs, lock } = offline(practice);
+    if (practice) {
+      mkdirSync(dirname(lock));
+      writeFileSync(lock, String(process.pid));
+      expect((await host.setTakeJobs(false)).ok).toBe(false);
+      expect(takeJobs()).toBe(true);
+      rmSync(lock);
+    }
+    const startWallet = vi.spyOn(host, "ensureStarted");
+    expect((await host.setTakeJobs(false)).ok).toBe(true);
+    expect(takeJobs()).toBe(false);
+    expect(startWallet).not.toHaveBeenCalled();
+  });
+});
+
 describe("quitting while a wallet in the background has a paid job", () => {
   /** The app's quit, as index.ts makes it, around a host: what it hides, says and stops. */
   function appQuit(host: MarketHost) {
@@ -2276,6 +2441,124 @@ describe("quitting while a wallet in the background has a paid job", () => {
     });
     return { quit, seen };
   }
+
+  it.each([null, "decision", "restoreConsent"])("waits for payment even when another job needs the owner's decision (saved claim %s)", async saved => {
+    const secret = randomBytes(32);
+    const userDataPath = mkdtempSync(join(tmpdir(), "agenc-earning-host-"));
+    const { host, fake } = start({ secret, userDataPath, takeJobs: true });
+    const claims = fixtureClaims(userDataPath);
+    fake.manager.pid = async () => process.pid;
+    await fake.leftRunning(userDataPath, secret, "open");
+    await host.ensureStarted();
+    expect(host.state.status).toBe("ready");
+    const data = join(userDataPath, "wallet", "mainnet");
+    // Chosen work and work paused for restore consent both read as unfinished after Off.
+    if (saved) Object.assign(fake.agentsOf("mainnet")[0]!, { job: true, heldChosenJob: saved === "decision" });
+    claims.job(saved ?? "decision");
+    const paid = holdDecision(data, paidClaims(data).generation!, "job:pay-now", "jobs.approve");
+    const active = join(data, "update-handover", "jobs", "another");
+    const { quit, seen } = appQuit(host);
+    try {
+      quit.quit();
+      expect(await waitFor(() => seen.includes("notified") || quit.tearingDown(), 500)).toBe(true);
+      expect(quit.tearingDown()).toBe(false);
+      if (saved) writeFileSync(active, "submitting");
+      paid();
+      if (saved) {
+        const reads = fake.control.overviewParams.length;
+        expect(await waitFor(() => fake.control.overviewParams.length >= reads + 2, 500)).toBe(true);
+        expect(quit.tearingDown()).toBe(false);
+        rmSync(active);
+      }
+      expect(await waitFor(() => quit.tearingDown(), 500)).toBe(true);
+    } finally {
+      paid();
+      rmSync(active, { force: true });
+      claims.job(null);
+      rmSync(claims.lock, { force: true });
+      quit.stayOpen();
+    }
+  });
+
+  it("quits and releases an idle wallet offline while ordinary overviews never answer", async () => {
+    const { host, fake } = start({ quitWaitMaxMs: 8_000 });
+    await host.ensureStarted();
+    expect(host.state.status).toBe("ready");
+    expect(await waitFor(() => fake.control.overviewParams.length >= 2)).toBe(true);
+    fake.control.overviewParams.length = 0;
+    fake.control.offline = true;
+    const { quit, seen } = appQuit(host);
+    try {
+      quit.quit();
+      expect(await waitFor(() => quit.tearingDown(), 500)).toBe(true);
+      expect(seen).toEqual(["windows hidden", "daemon stopped"]);
+      await host.stop();
+      expect(fake.events).toContain("stop:mainnet");
+      expect(fake.control.overviewParams).toEqual([{ localOnly: true }, { localOnly: true }]);
+    } finally {
+      quit.stayOpen();
+    }
+  });
+
+  it("settles a switch sent before this connection and checks for a job before quitting", async () => {
+    const { host, fake } = await earning();
+    const agent = fake.agentsOf("mainnet")[0]!;
+    agent.enabled = false;
+    agent.switchPending = true;
+    fake.control.onEarnsOff = stopped => {
+      stopped.switchPending = false;
+      stopped.job = true;
+    };
+    const { quit, seen } = appQuit(host);
+    try {
+      quit.quit();
+      expect(await waitFor(() => seen.includes("notified") || quit.tearingDown(), 500)).toBe(true);
+      expect(quit.tearingDown()).toBe(false);
+      expect(agent.switchPending).toBe(false);
+      expect(agent.job).toBe(true);
+      agent.job = false;
+      expect(await waitFor(() => quit.tearingDown(), 500)).toBe(true);
+    } finally {
+      quit.stayOpen();
+    }
+  });
+
+  it("stops admissions offline and waits for the finishing job before teardown", async () => {
+    const { host, fake } = await earning();
+    const agent = fake.agentsOf("mainnet")[0]!;
+    agent.job = true;
+    fake.control.offline = true;
+    const { quit, seen } = appQuit(host);
+    try {
+      quit.quit();
+      expect(await waitFor(() => seen.includes("notified"), 500)).toBe(true);
+      expect(agent.enabled).toBe(false);
+      expect(quit.waiting()).toBe(true);
+      expect(stopsOrCuts(fake.events)).toEqual([]);
+      agent.job = false;
+      expect(await waitFor(() => quit.tearingDown(), 500)).toBe(true);
+    } finally {
+      quit.stayOpen();
+    }
+  });
+
+  it("uses a local overview only for control and only when this wallet offered it", async () => {
+    for (const offered of [false, true]) {
+      const { host, fake } = start();
+      fake.control.localOverview = offered;
+      await host.ensureStarted();
+      expect(host.state.status).toBe("ready");
+      const control = offered ? { localOnly: true } : {};
+      expect(await waitFor(() => fake.control.overviewParams.length >= 2)).toBe(true);
+      expect(fake.control.overviewParams).toEqual([{}, control]); // Connect, then settle.
+      fake.control.overviewParams.length = 0;
+      expect((await host.call("overview", { fresh: true })).ok).toBe(true);
+      await host.finishPaidJobs(() => {});
+      await host.stop();
+      expect(fake.control.overviewParams).toEqual([{ fresh: true }, control, control]);
+      expect(fake.events).toContain("stop:mainnet");
+    }
+  });
 
   it("keeps the app and Core's daemon while a background wallet's agent does a paid job, then quits", async () => {
     const { host, fake } = await earning();

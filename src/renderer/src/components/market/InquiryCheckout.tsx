@@ -3,7 +3,8 @@ import type { AgentView, ApprovalView, JobView, ServiceView } from "../../../../
 import { selectedListingTerms, type ListingAgreement } from "../../../../vendor/agenc-wallet/listing-exchange.js";
 import { useNow } from "../../market.js";
 import { JobQuoteDetails } from "./parts.js";
-import { usePanelQuote } from "./panelQuote.js";
+import { usePanelQuote, type QuotePress } from "./panelQuote.js";
+import { useKeptFields, type FormSlot } from "./purchaseJournal.js";
 import { hireLimit } from "./hirePriceLimit.js";
 
 /** Verify the terms returned on the card before enabling either hire form. */
@@ -28,19 +29,25 @@ export function useVerifiedHireTerms(agreement: ListingAgreement | undefined, bu
     inquiry.version === agreement.reply.message.version && JSON.stringify(terms) === JSON.stringify(inquiry.terms) && agreement.question.message.expires > now && agreement.reply.message.expires > now);
 }
 
-export function InquiryCheckout({ agreement, service, inquiries, buyer, maxPriceCents, confirm, onHired }: {
+export function InquiryCheckout({ agreement, service, inquiries, buyer, maxPriceCents, confirm, onHired, form, shown, paused }: {
   agreement: ListingAgreement; service: ServiceView; buyer: AgentView; maxPriceCents?: number;
   inquiries?: ReactNode;
-  confirm(id: string): Promise<JobView>; onHired(job: JobView): void;
+  form?: FormSlot; shown?: boolean; paused?: boolean;
+  confirm(id: string, revision: string | undefined, press: QuotePress): Promise<JobView>; onHired(job: JobView): void;
 }) {
-  const [request, setRequest] = useState("");
+  const saved = form?.saved?.fields;
+  const [request, setRequest] = useState(saved?.request ?? "");
+  const revision = useKeptFields(form, {
+    request, agentId: buyer.id, criteria: saved?.criteria ?? "", date: saved?.date ?? "",
+    reviewUnit: saved?.reviewUnit ?? "86400", reviewText: saved?.reviewText ?? "1",
+  });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   // Never below the listing's exact price: a shown price is rounded (0.1.19 D3).
   const ceiling = hireLimit(maxPriceCents, service);
   const params = { agentId: buyer.id, listing: service.listing, request: request.trim(), listingAgreement: agreement,
     expectedPriceLamports: service.price.lamports, ...(service.price.mint && {expectedMint:service.price.mint}), expectedSpecHash: service.specHashHex, maxPriceCents: ceiling ?? undefined };
-  const draft = usePanelQuote(request.trim() && ceiling != null ? { method: "wallet.quoteHire", params } : null);
+  const draft = usePanelQuote(request.trim() && ceiling != null ? { method: "wallet.quoteHire", params } : null, { shown, paused: busy || paused });
   const terms = agreement.selected.map(i => agreement.reply.message.terms[i]);
   // An older wallet could ignore an unfamiliar attachment. Require the authenticated agreement digest in the card.
   const quote = draft.quote;
@@ -52,7 +59,7 @@ export function InquiryCheckout({ agreement, service, inquiries, buyer, maxPrice
     {inquiries && <div className="market-service-details">{inquiries}</div>}
     <p>Buying as {buyer.name}</p>
     <ul>{terms.map((term,i) => <li key={i}>{term}</li>)}</ul>
-    <label>Public hire brief <textarea value={request} maxLength={2000} onChange={e => setRequest(e.target.value)} /></label>
+    <label>Public hire brief <textarea disabled={busy} value={request} maxLength={2000} onChange={e => setRequest(e.target.value)} /></label>
     {inquiry && bound && <dl>
       <dt>Listing version</dt><dd>{inquiry.version}</dd>
       <dt>Provider</dt><dd>{inquiry.provider}</dd>
@@ -61,13 +68,15 @@ export function InquiryCheckout({ agreement, service, inquiries, buyer, maxPrice
       <dt>Agreement</dt><dd>{inquiry.agreementHash}</dd>
     </dl>}
     {quote && <JobQuoteDetails approval={quote} />}
+    {draft.change && <p className="market-muted" data-market-exact-amount="" role="status">{draft.change}</p>}
     {quote && !bound && <p role="alert">This wallet could not confirm the selected terms.</p>}
     {expired && <p role="alert">The quote expired. <button onClick={draft.refresh}>Refresh quote</button></p>}
     {(draft.error || error) && <p role="alert">{draft.error || error} <button onClick={draft.refresh}>Refresh quote</button></p>}
-    <button type="button" disabled={!quote || !bound || expired || busy} onClick={async () => {
-      if (!quote || !bound || expired) return;
+    <button type="button" key={quote?.id} disabled={!quote || !bound || expired || busy || paused || shown === false} onClick={async () => {
+      const press = draft.press();
+      if (!press || !bound) return;
       setBusy(true); setError("");
-      try { onHired(await confirm(quote.id)); }
+      try { onHired(await confirm(press.quote.id, revision.current, press)); }
       catch (err) { setError(err instanceof Error ? err.message : "The purchase could not be confirmed."); }
       finally { setBusy(false); }
     }}>Approve hire with selected terms</button>

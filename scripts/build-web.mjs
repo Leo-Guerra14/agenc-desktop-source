@@ -1,0 +1,30 @@
+import { build as bundle } from "esbuild";
+import { build } from "vite";
+import { isBuiltin } from "node:module";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
+
+const out = resolve("out/agenc-web");
+const { version } = JSON.parse(readFileSync("package.json", "utf8"));
+const { sourceCommit: coreCommit } = JSON.parse(readFileSync("packaging/private-core-source.json", "utf8"));
+mkdirSync(out, { recursive: true });
+const host = await bundle({
+  entryPoints: ["src/main/web/host.ts"], outfile: resolve(out, "host.mjs"),
+  format: "esm", platform: "node", target: "node26", bundle: true, metafile: true,
+  plugins: [{
+    name: "no-native-bridge",
+    setup(context) {
+      context.onResolve({ filter: /^electron($|[-/])/ }, () => { throw new Error("Unexpected native import"); });
+    },
+  }],
+});
+for (const output of Object.values(host.metafile.outputs)) {
+  if (output.imports.some(dep => !isBuiltin(dep.path))) throw new Error("Host must only import Node built-ins");
+}
+await build({
+  configFile: false, root: resolve("src/renderer/web"), publicDir: false,
+  esbuild: { jsx: "automatic" },
+  define: { __AGENC_CODEX_PLAN_PAID_JOBS__: "false", __AGENC_TEST_CDP__: "false" },
+  build: { outDir: resolve(out, "page"), emptyOutDir: true, target: "es2022" },
+});
+writeFileSync(resolve(out, "build.json"), JSON.stringify({ schemaVersion: 1, version, coreCommit }) + "\n");

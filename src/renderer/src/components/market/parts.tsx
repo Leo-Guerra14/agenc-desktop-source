@@ -7,13 +7,15 @@ import { InquiryTermsRows } from "./InquiryTerms.js";
  * opened.
  */
 
+import { SolDetails } from "./DollarsFirst.js";
 import { HirePayout } from "./HirePayout.js";
 import { FundingFigures, SellerDetails } from "./SellerQuote.js";
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { ApprovalView, Money, ServiceView } from "../../../../vendor/agenc-wallet/types.js";
-import { formatDuration, formatUsd } from "../../../../vendor/agenc-wallet/format.js";
+import { exactAmount, formatDuration, formatUsd } from "../../../../vendor/agenc-wallet/format.js";
 import { approvalFromMain, approvalPayerName, jobRoomSize, receiptAmount, STILL_SAVING, usdcUnits, type MarketOfferAsk } from "../../../../shared/market.js";
-import { MarketError, marketCall, marketDollars, restartWallet, servicePaymentNote, useNow } from "../../market.js";
+import { needsNewSubmission, type WorkCard } from "./workQuoteExpiry.js";
+import { MarketError, dismissWork, newWorkPrice, marketCall, marketDollars, restartWallet, servicePaymentNote, useNow } from "../../market.js";
 import { Select, type SelectOption } from "../Select.js";
 import { timelineEnabled } from "../../timeline.js";
 import { durationWords } from "./plainWords.js";
@@ -58,9 +60,9 @@ export function openWebAddress(address: string): void {
 }
 
 /** A web address inside text another person wrote. */
-const WEB_ADDRESS = /https:\/\/[^\s<>"'`}]+/gi;
-/** More than this many in one text and the rest stay plain: it is a delivery, not a page of links. */
-const MOST_LINKS = 30;
+const WEB_ADDRESS = /https:\/\/[^\s<>"'“”‘’`}]+/gi;
+/** Bound the number of focusable elements in a long delivery. The remaining text stays selectable. */
+const MOST_LINKS = 256;
 
 /**
  * Text another person wrote, with the web addresses in it made clickable.
@@ -82,7 +84,13 @@ export function TextWithLinks({ text }: { readonly text: string }) {
       end += char.length;
     }
     pattern.lastIndex = match.index + end;
-    while (end > 0 && ".,;:!?".includes(match[0][end - 1] as string)) end -= 1;
+    // Inside explicit delimiters the punctuation belongs to the target, as in [Title](https://example.org/Title!).
+    const before = text[match.index - 1];
+    const after = text[pattern.lastIndex];
+    const delimited = before && after && ["()", "[]", "<>", '""', "''", "“”", "‘’", "``"].includes(before + after);
+    const standalone = (!before || before === "\n") && (!after || after === "\n" || after === "\r");
+    const punctuation = standalone ? ".,;:?…" : ".,;:!?…";
+    if (!delimited) while (end > 0 && punctuation.includes(match[0][end - 1] as string)) end -= 1;
     const address = match[0].slice(0, end);
     const at = match.index ?? 0;
     if (at < from || /[\\\p{Cc}\p{Cf}]/u.test(address) || !URL.canParse(address)) continue;
@@ -332,6 +340,31 @@ export function isZero(amount: Money): boolean {
   return BigInt(amount.lamports) === 0n;
 }
 
+/** What moves now, as the form's Together line says: the total less the record cost paid only if needed. */
+export function hireMovesNow(quote: Pick<ApprovalView, "total" | "price" | "deposits" | "networkFees" | "retainedRent" | "cancellationRent">): Money {
+  const together = quote.total ?? (quote.price.mint ? quote.deposits : add(quote.price, quote.deposits));
+  const ifNeeded = quote.networkFees && quote.retainedRent && quote.cancellationRent && !isZero(quote.cancellationRent) ? quote.cancellationRent : null;
+  return ifNeeded === null ? together : subtract(together, ifNeeded);
+}
+
+/** USDC already names both currencies. Dollar labels keep the exact debit on hover and for screen readers. */
+export function paymentLabel(words: string, exactSol: string | null) {
+  const name = exactSol === null ? words : words + " (" + exactSol + ")";
+  return { children: words, title: name, "aria-label": name, "data-market-exact-amount": exactSol === null ? "" : undefined };
+}
+
+export function approvalButton(quote: ApprovalView, action: "Approve" | "Retry" | { form: string }) {
+  const payer = approvalPayerName(quote);
+  const moves = hireMovesNow(quote);
+  const usdc = usdcUnits(quote.price) !== null;
+  if (!payer || (quote.price.mint && !usdc) ||
+      (!usdc && (quote.price.usdCents == null || quote.fees.usdCents == null || moves.usdCents == null))) return null;
+  const sol = exactAmount(moves);
+  const amount = usdc ? exactAmount(quote.price) + " + " + sol : marketDollars(moves);
+  const words = typeof action === "string" ? action + " " + amount : action.form;
+  return paymentLabel(words + " from " + payer, usdc ? null : sol);
+}
+
 /** "$5" for whole dollars, "$2.50" otherwise. */
 export function plainDollars(cents: number): string {
   return cents % 100 === 0 ? `$${cents / 100}` : `$${(cents / 100).toFixed(2)}`;
@@ -409,8 +442,7 @@ export function JobQuoteDetails({ approval, compact = false }: { approval: Appro
   // as on the chat card.
   const ifNeeded = approval.networkFees && approval.retainedRent && approval.cancellationRent && !isZero(approval.cancellationRent)
     ? approval.cancellationRent : null;
-  const together = approval.total ?? (approval.price.mint ? approval.deposits : add(approval.price, approval.deposits));
-  const neededNow = ifNeeded ? subtract(together, ifNeeded) : together;
+  const neededNow = hireMovesNow(approval);
   return <>
       {approval.spendLimitExceeded && <p className="market-warn-box">{POST_LIMIT_WORDS}</p>}
       {approval.terms?.hire && <HirePayout quote={approval.terms.hire} />}
@@ -447,6 +479,7 @@ export function JobQuoteDetails({ approval, compact = false }: { approval: Appro
           ...(ifNeeded ? [{ label: IF_NEEDED_LABEL, amount: ifNeeded }] : []),
         ]}
       />
+      {!approval.price.mint && <SolDetails rows={[["Together", neededNow]]} />}
       {paymentNote && <p className="market-muted">{paymentNote}</p>}
       {fileNote && <p className="market-warn">{compact && !approval.terms?.contest && !approval.terms?.admission?.privateInputs
         ? "Up to 2 requests. Auto requests may cost fees." : fileNote}</p>}
@@ -458,6 +491,26 @@ export function JobQuoteDetails({ approval, compact = false }: { approval: Appro
         {!approval.contestCosts && seconds !== undefined && ` If you leave a delivery unreviewed for ${durationWords(seconds)}, the provider can be paid automatically.`}
       </p>
   </>;
+}
+
+/** Asking for a price never invokes either decision handler. */
+export function LapsedPrice({ quote, onReady }: { quote: WorkCard; onReady?: () => void }) {
+  const { price } = quote;
+  const missing = needsNewSubmission(quote);
+  const reason = missing && price !== "ended" ? "Ask the agent to hand it in again." : quote.reason;
+  return <div className="market-actions market-work-price">
+    <span className="market-muted" role="status">{price === "ended" ? reason : "This price has lapsed."}
+      {price !== "ended" && price !== "asking" && reason && " " + reason}</span>
+    <span className="market-price-buttons">
+      {!missing && price !== "ended" && <button type="button" className="market-button market-button-primary"
+        disabled={price === "asking"} onClick={async event => {
+          if (!event.isTrusted) return;
+          if (await newWorkPrice(quote.id)) onReady?.();
+        }}>{price === "asking" ? "Getting a new price" : "Get a new price"}</button>}
+      <button type="button" className="market-link" disabled={price === "asking"}
+        onClick={event => { if (event.isTrusted) void dismissWork(quote.id); }}>Dismiss</button>
+    </span>
+  </div>;
 }
 
 /** How long a card takes no answer after it appeared, or after another card took one: longer than a double click. */
@@ -521,7 +574,7 @@ export function ApprovalCard({
   const guard = useCardGuard();
   const decide = async (approve: boolean): Promise<void> => {
     // A click meant for the card that was here a moment ago is not this card's answer.
-    if (!guard.take()) return;
+    if ((approve && approval.expiresAt <= Date.now()) || !guard.take()) return;
     setBusy(approve ? "yes" : "no");
     setError(null);
     setDetail(null);
@@ -536,7 +589,7 @@ export function ApprovalCard({
     }
   };
   const now = useNow(1000);
-  const priced = (approval.price.mint || approval.price.usdCents !== null) && approval.fees.usdCents !== null;
+  const priced = approvalButton(approval, "Approve");
   const service = approval.service;
   // A request names no service: the agent asks the whole marketplace.
   const postKind = approval.contestCosts ? "contest" : "request";
@@ -557,6 +610,7 @@ export function ApprovalCard({
       {record !== null && <p className="market-muted">{record}</p>}
       <blockquote className="market-request">{approval.request}</blockquote>
       <JobQuoteDetails approval={approval} compact={compact} />
+      {approval.expiresAt <= now && <p className="market-muted">This quote expired. Decline it and ask for a new quote.</p>}
       {(!priced || error) && approval.terms && <button type="button" disabled={busy !== null} onClick={() => {
         setBusy("yes");
         void marketCall("approvals.refresh", { approvalId: approval.id }).catch(failure =>
@@ -565,9 +619,9 @@ export function ApprovalCard({
       {!approval.terms && <p className="market-muted">This quote came from an older wallet. Decline it and request a new quote.</p>}
       <ActionError error={error} detail={detail} />
       <div className="market-actions">
-        <button type="button" className="market-button market-button-primary" disabled={busy !== null || !guard.settled || !priced || !approval.terms || approval.expiresAt <= now} onClick={() => void decide(true)}>
-          {busy === "yes" ? "Approving…" : priced ? "Approve" : "Cost unavailable"}
-        </button>
+        <button type="button" className="market-button market-button-primary market-purchase-decision"
+          {...(busy === "yes" ? { children: "Approving…" } : priced ?? { children: "Cost unavailable" })}
+          disabled={busy !== null || !guard.settled || !priced || !approval.terms || approval.expiresAt <= now} onClick={() => void decide(true)} />
         <button type="button" className="market-button" disabled={busy !== null || !guard.settled} onClick={() => void decide(false)}>
           No thanks
         </button>

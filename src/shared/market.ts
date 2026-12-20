@@ -83,7 +83,17 @@ export type MarketHostStatus =
   /** This build cannot run the wallet at all; `message` says why. */
   | "unavailable";
 
+export const WAITING_FOR_WALLET = "Waiting for the wallet to answer. Check Jobs or USDC credits on Home. If the wait continues after paid work ends, restart your computer.";
+
+export interface WaitingDecision {
+  readonly action: string;
+  readonly jobId?: string;
+  /** Older holds have no separate start time. */
+  readonly since: number | null;
+}
+
 export interface MarketHostState {
+  readonly waitingDecisions?: readonly WaitingDecision[];
   readonly status: MarketHostStatus;
   /** Owner snapshot already read by the host. Scoped to this ready wallet. */
   readonly panelOverview?: WalletOverview;

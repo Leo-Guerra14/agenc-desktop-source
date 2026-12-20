@@ -194,6 +194,392 @@ it.each([true, false])("holds Approve while the file read is pending, then respe
   }
 });
 
+async function reviewCosts() {
+  const { MarketJobs } = await import("../src/renderer/src/components/market/MarketJobs.js");
+  const job = { ...deliveredJob(), id: "costs" };
+  const refresh = Promise.withResolvers<void>();
+  const paid: string[] = [], pressed: string[] = [];
+  let visible = true, reads = 0, pages = 0;
+  dom.window.agenc = {
+    windowVisible: () => visible, timeline: true,
+    marketCall: async (method: string, params: { termsOnly?: boolean; quoteId: string }) => {
+      if (method === "jobs.approve") {
+        pressed.push(params.quoteId);
+        // The wallet rechecks the ID under its job lock before payment.
+        if (params.quoteId !== "next") return { ok: false, error: {
+          code: "NOT_ALLOWED", message: "The delivery or payment terms changed. Open the job and review it again.",
+        } };
+        paid.push(params.quoteId);
+        return { ok: true, result: {} };
+      }
+      if (method !== "jobs.reviewRecord") throw Error(method);
+      if (params.termsOnly) {
+        if (++reads === 2) await refresh.promise;
+      } else pages++;
+      const quote = { id: reads === 1 ? "shown" : "next", deliveryHash: job.result!.hash,
+        submissionCount: 1, actions: ["reject"], fee: job.price, canPay: true };
+      return { ok: true, result: { quote, termsAvailable: true, entries: [], historyAvailable: true, draft: null } };
+    },
+  };
+  const draw = (row: JobView) => act(async () => root.render(createElement(MarketJobs, {
+    data: { overview: { agents: [] }, buying: [row], working: [] } as never,
+    role: "buying", onRole() {}, focusJobId: null, onFocused() {}, onFindSomeone() {}, refresh() {},
+  })));
+  const pay = () => dom.document.querySelectorAll("button").find(b => b.textContent.startsWith("Approve and pay"))!;
+  const show = (value: boolean) => act(async () => {
+    visible = value;
+    dom.document.dispatchEvent(new MiniEvent("visibilitychange"));
+    if (value) dom.window.dispatchEvent(new MiniEvent("focus"));
+  });
+  await draw(job);
+  expect(pay()?.hasAttribute("disabled")).toBe(false);
+  return { job, draw, pay, paid, pressed, show, counts: () => [reads, pages], finish: () => act(async () => refresh.resolve()) };
+}
+
+async function longDeliveries(count = 1, shortened = false) {
+  const { MarketJobs } = await import("../src/renderer/src/components/market/MarketJobs.js");
+  (await import("../src/renderer/src/components/market/JobReview.js")).forgetQuietTries();
+  // Keep the display proof and plain text verification on the fake clock.
+  vi.spyOn(crypto.subtle, "digest").mockImplementation(async (_, bytes) =>
+    Uint8Array.from(createHash("sha256").update(bytes as Uint8Array).digest()).buffer);
+  const end = Date.now() + 3_600_000;
+  const rows = Array.from({ length: count }, (_, i) => {
+    const text = "a".repeat(20_001) + " Last line " + i;
+    const hash = createHash("sha256").update(text).digest("hex");
+    const base = deliveredJob();
+    const full = { ...base.result!, hash, text, textTruncated: false };
+    const job = { ...base, id: "long-" + i, task: "task-" + i, autoApproveAt: end,
+      result: { ...full, text: text.slice(0, 20_000), textTruncated: true } };
+    const quote = { id: "first", submissionCount: 1, claim: "claim", claimGeneration: "4", reviewEndsAt: end,
+      deliveryHash: hash, actions: ["reject"], fee: base.price, canPay: true, textAsFile: false };
+    return { job, full, quote };
+  });
+  const calls = { terms: 0, pages: 0, delivery: 0, details: 0 };
+  const approvals: unknown[] = [];
+  const wallet = { error: "", absent: false, waiting: Promise.resolve(),
+    page: {} as Partial<typeof rows[number]["quote"]> & { paymentBlockedReason?: string } };
+  const started = Date.now();
+  const perSecond = new Map<number, number>();
+  dom.window.agenc = { timeline: true, marketCall: async (method: string, params: { jobId: string; termsOnly?: boolean }) => {
+    const second = Math.floor((Date.now() - started) / 1000);
+    perSecond.set(second, (perSecond.get(second) ?? 0) + 1);
+    const row = rows.find(r => r.job.id === params.jobId)!;
+    if (method === "jobs.approve") { approvals.push(params); return { ok: true, result: null }; }
+    if (method === "jobs.get") { calls.details++; return { ok: true, result: { job: { ...row.job } } }; }
+    if (method === "jobs.delivery") { calls.delivery++; return { ok: true, result: { result: row.full } }; }
+    if (method !== "jobs.reviewRecord") throw Error(method);
+    if (params.termsOnly) {
+      calls.terms++;
+      await wallet.waiting;
+      if (wallet.error) return { ok: false, error: { code: wallet.error, message: "Could not read the costs." } };
+    } else calls.pages++;
+    return { ok: true, result: { quote: wallet.absent ? null : { ...row.quote, ...(!params.termsOnly && wallet.page) }, termsAvailable: true,
+      entries: [], historyAvailable: true, draft: null, resubmitBy: null } };
+  } };
+  const draw = (update = false) => act(async () => {
+    if (update) for (const row of rows) row.job.updatedAt++;
+    root.render(createElement(MarketJobs, {
+      data: { overview: { agents: [] }, buying: rows.map(r => ({ ...r.job, previewTruncated: shortened })), working: [] } as never,
+      role: "buying", onRole() {}, focusJobId: null, onFocused() {}, onFindSomeone() {}, refresh() {},
+    }));
+  });
+  const buttons = (label: string) => dom.document.querySelectorAll("button").filter(b => b.textContent.startsWith(label));
+  const show = () => act(async () => {
+    expect(buttons("Show all of it")).toHaveLength(count);
+    for (const b of buttons("Show all of it")) b.dispatchEvent(new MiniEvent("click"));
+  });
+  const pay = () => act(async () => { buttons("Approve and pay")[0]?.dispatchEvent(new MiniEvent("click")); });
+  const ready = () => buttons("Approve and pay").filter(b => {
+    const panel = b.closest(".market-job-panel")!;
+    return !b.hasAttribute("disabled") && !panel.hasAttribute("disabled") && panel.textContent.includes("Held price");
+  }).length;
+  const opened = () => rows.filter(({ full }) => dom.document.body.textContent.includes(full.text)).length;
+  return { ...rows[0]!, calls, wallet, approvals, perSecond, draw, show, pay, ready, opened };
+}
+
+it.each(["first", "new-rent"])("withdraws payment when a later check blocks the same fee (quote %s)", async id => {
+  const f = await longDeliveries();
+  await f.draw();
+  await f.show();
+  expect(f.ready()).toBe(1);
+  // Rent on a different review action can change the ID without changing the fee for Pay.
+  const reason = "This wallet cannot check a required file without a name.";
+  f.wallet.page = { id, canPay: false, paymentBlockedReason: reason };
+  await f.draw(true);
+  expect(f.ready()).toBe(0);
+  if (id === "first") expect(dom.document.body.textContent).toContain(reason);
+  await f.pay();
+  expect(f.approvals).toEqual([]);
+  expect(dom.document.body.textContent).toContain("Check the delivery again");
+  f.wallet.page = {};
+  await f.draw(true);
+  await advance(10_000);
+  expect(f.ready()).toBe(1);
+});
+
+it.each(["round", "fee", "deadline"])("withdraws the earlier price when history shows a different %s", async change => {
+  const f = await longDeliveries();
+  await f.draw();
+  await f.show();
+  expect(f.ready()).toBe(1);
+  f.wallet.page = { id: "later", ...(change === "round" ? { submissionCount: 2 }
+    : change === "deadline" ? { reviewEndsAt: f.quote.reviewEndsAt + 1 }
+    : { fee: { ...f.quote.fee, lamports: "9000000" } }) };
+  await f.draw(true);
+  expect(f.ready()).toBe(0);
+  expect(f.opened()).toBe(change === "fee" ? 1 : 0);
+  expect(dom.document.body.textContent).toContain("Check the delivery again");
+  await f.pay();
+  expect(f.approvals).toEqual([]);
+  Object.assign(f.quote, f.wallet.page);
+  await advance(10_000);
+  if (change !== "fee") await f.show();
+  expect(f.ready()).toBe(1);
+});
+
+it("offers a fresh check when the wallet has no payable terms for a delivered row", async () => {
+  const f = await longDeliveries();
+  f.wallet.absent = true;
+  await f.draw();
+  await f.show();
+  expect(f.ready()).toBe(0);
+  const check = dom.document.querySelectorAll("button").find(b => b.textContent === "Check the delivery again");
+  expect(check).toBeDefined();
+  f.wallet.absent = false;
+  await act(async () => { check!.dispatchEvent(new MiniEvent("click")); });
+  expect(f.ready()).toBe(1);
+  expect(f.approvals).toEqual([]);
+});
+
+it.each([false, true])("keeps a long text opened before the first costs arrive (replacement %s)", async replacement => {
+  const f = await longDeliveries();
+  const first = Promise.withResolvers<void>();
+  f.quote.textAsFile = replacement;
+  f.wallet.waiting = first.promise;
+  await f.draw();
+  await f.show();
+  expect(f.opened()).toBe(1);
+  expect(f.ready()).toBe(0);
+  await act(async () => first.resolve());
+  expect(f.opened()).toBe(1);
+  expect(f.ready()).toBe(1);
+  expect(f.calls.delivery).toBe(1);
+});
+
+it.each(["BUSY", "NETWORK"])("keeps the shown terms across one %s failure and uses the refreshed ID only on a fresh press", async code => {
+  const f = await longDeliveries();
+  await f.draw();
+  await f.show();
+  f.wallet.error = code;
+  await f.draw(true);
+  expect(f.opened()).toBe(1);
+  expect(f.ready()).toBe(1);
+  expect(dom.document.body.textContent).toContain("Held price");
+  await f.pay();
+  const displayHash = createHash("sha256").update(JSON.stringify([f.full.text, []])).digest("hex");
+  const shown = { jobId: f.job.id, claim: "claim", generation: "4", round: 1, hash: f.full.hash, displayHash };
+  expect(f.approvals).toEqual([{ jobId: f.job.id, quoteId: "first", shown }]);
+  f.wallet.error = "";
+  f.quote.id = "renewed";
+  await advance(10_000);
+  expect(f.calls.terms).toBe(3);
+  expect(f.approvals).toHaveLength(1);
+  expect(f.opened()).toBe(1);
+  expect(f.ready()).toBe(1);
+  await f.pay();
+  expect(f.approvals[1]).toEqual({ jobId: f.job.id, quoteId: "renewed", shown });
+});
+
+it.each(["same", "claim", "generation", "round", "review end", "hash", "quote hash"])("remembers the last round across a no-quote reply, then checks the returning delivery (%s)", async change => {
+  const f = await longDeliveries();
+  await f.draw();
+  await f.show();
+  f.wallet.absent = true;
+  await f.draw(true);
+  expect(dom.document.body.textContent).not.toContain("Held price");
+  expect(f.opened()).toBe(1);
+  await f.pay();
+  expect(f.approvals).toEqual([]);
+  f.wallet.absent = false;
+  f.quote.id = "next";
+  if (change === "round") f.quote.submissionCount++;
+  if (change === "claim") f.quote.claim = "other";
+  if (change === "generation") f.quote.claimGeneration = "5";
+  if (change === "review end") f.quote.reviewEndsAt++;
+  if (change === "hash" || change === "quote hash") f.quote.deliveryHash = "b".repeat(64);
+  if (change === "hash") f.job.result = { ...f.job.result, hash: f.quote.deliveryHash };
+  await f.draw(true);
+  expect(f.calls.terms).toBe(3);
+  expect(f.opened()).toBe(change === "same" ? 1 : 0);
+  expect(f.ready()).toBe(change === "same" ? 1 : 0);
+  expect(f.approvals).toEqual([]);
+});
+
+it.each(["deadline", "outage", "price", "refusal"])("drops unusable costs without losing the open text (%s)", async reason => {
+  const f = await longDeliveries();
+  if (reason === "deadline") f.quote.reviewEndsAt = Date.now() + 5_000;
+  await f.draw();
+  await f.show();
+  expect(f.ready()).toBe(1);
+  f.wallet.error = reason === "refusal" ? "NOT_ALLOWED" : "NETWORK";
+  if (reason === "price") f.job.price = { ...f.job.price, lamports: "9000000" };
+  if (reason !== "deadline") await f.draw(true);
+  if (reason === "price") await advance(10_000);
+  if (reason === "deadline") {
+    await advance(4_999);
+    expect(f.ready()).toBe(1);
+    await advance(1);
+  }
+  if (reason === "outage") {
+    for (let i = 0; i < 11; i++) { await advance(10_000); await f.draw(true); }
+    expect(f.calls.terms).toBe(5);
+    expect(f.ready()).toBe(1);
+    expect(dom.document.body.textContent).toContain("Held price");
+    await advance(10_000);
+  }
+  expect(dom.document.body.textContent).not.toContain("Held price");
+  expect(f.opened()).toBe(1);
+  await f.pay();
+  expect(f.approvals).toEqual([]);
+});
+
+it("keeps all four texts and costs through simultaneous busy replies, then closes only the new round", async () => {
+  const f = await longDeliveries(4);
+  await f.draw();
+  await f.show();
+  f.wallet.error = "BUSY";
+  await f.draw(true);
+  expect(f.ready()).toBe(4);
+  expect(f.opened()).toBe(4);
+  f.wallet.error = "";
+  f.quote.submissionCount++;
+  await advance(10_000);
+  expect(f.ready()).toBe(3);
+  expect(f.opened()).toBe(3);
+  expect(dom.document.body.textContent).not.toContain(f.full.text);
+  await f.pay();
+  expect(f.approvals).toEqual([]);
+});
+
+it("cannot revive earlier payment terms when a price changes back before the next read", async () => {
+  const f = await longDeliveries();
+  await f.draw();
+  await f.show();
+  const price = f.job.price;
+  f.job.price = { ...price, lamports: "9000000" };
+  await f.draw();
+  expect(f.ready()).toBe(0);
+  f.job.price = price;
+  await f.draw();
+  expect(f.ready()).toBe(0);
+  expect(f.opened()).toBe(1);
+  await advance(10_000);
+  expect(f.ready()).toBe(1);
+});
+
+it("never sends if the quote lapses while the displayed text is being hashed", async () => {
+  const f = await longDeliveries();
+  f.quote.reviewEndsAt = Date.now() + 1_000;
+  await f.draw();
+  await f.show();
+  const proof = Promise.withResolvers<ArrayBuffer>();
+  vi.mocked(crypto.subtle.digest).mockImplementationOnce(() => proof.promise);
+  await f.pay();
+  // A sleeping window may not have had its timer tick before the proof finishes.
+  vi.setSystemTime(f.quote.reviewEndsAt);
+  await act(async () => proof.resolve(new ArrayBuffer(32)));
+  expect(f.approvals).toEqual([]);
+  expect(f.opened()).toBe(1);
+});
+
+it.each([
+  { churn: false, shortened: false }, { churn: true, shortened: false },
+  { churn: false, shortened: true }, { churn: true, shortened: true },
+])("keeps four long deliveries ready for ten minutes (timestamp churn $churn, shortened rows $shortened)", async ({ churn, shortened }) => {
+  const f = await longDeliveries(4, shortened);
+  const first = Promise.withResolvers<void>();
+  f.wallet.waiting = first.promise;
+  await f.draw();
+  await f.show();
+  await act(async () => first.resolve());
+  let leastReady = f.ready();
+  // Count [0, 600s), including opening each text once.
+  for (let second = 3; second < 600; second += 3) {
+    await advance(3_000);
+    if (churn) await f.draw(true);
+    leastReady = Math.min(leastReady, f.ready());
+  }
+  await advance(2_999);
+  const reads = churn ? 800 : 4;
+  expect(f.calls).toEqual({ terms: reads, pages: reads, delivery: 4, details: shortened ? 4 : 0 });
+  expect(f.perSecond.get(0)).toBe(shortened ? 16 : 12);
+  f.perSecond.delete(0);
+  expect(Math.max(0, ...f.perSecond.values())).toBe(churn ? 8 : 0);
+  expect(leastReady).toBe(4);
+  expect(f.opened()).toBe(4);
+  expect(f.approvals).toEqual([]);
+}, 30_000);
+
+it("keeps unchanged costs through a timestamp refresh and never retries a refused payment with the new ID", async () => {
+  const f = await reviewCosts();
+  await f.show(false);
+  await f.draw({ ...f.job, updatedAt: f.job.updatedAt + 1 });
+  await advance(15_000);
+  expect(f.counts()).toEqual([2, 1]);
+  expect(f.pay()?.hasAttribute("disabled")).toBe(false);
+  await f.show(true);
+  expect(f.counts()).toEqual([2, 1]);
+  expect(f.pay()?.hasAttribute("disabled")).toBe(false);
+  await act(async () => { f.pay().dispatchEvent(new MiniEvent("click")); });
+  expect(f.pressed).toEqual(["shown"]);
+  expect(dom.document.body.textContent).toContain("payment terms changed");
+  await f.finish();
+  expect(f.paid).toEqual([]);
+  expect(f.pressed).toEqual(["shown"]);
+  await act(async () => { f.pay().dispatchEvent(new MiniEvent("click")); });
+  expect(f.paid).toEqual(["next"]);
+});
+
+it.each(["price", "deadline", "text"])("explains missing costs between reads and checks a changed %s on uncover", async change => {
+  const f = await reviewCosts();
+  // Rows from the same clock tick can already disagree about the delivery.
+  const row = { ...f.job };
+  if (change === "price") row.price = { ...row.price, lamports: "5000001" };
+  if (change === "deadline") row.autoApproveAt! += 30_000;
+  if (change === "text") row.result = { ...row.result!, text: "Other contents." };
+  await f.show(false);
+  await f.draw(row);
+  await advance(500);
+  expect(f.counts()).toEqual([1, 1]);
+  expect(f.pay()?.hasAttribute("disabled")).toBe(true);
+  expect(dom.document.body.textContent).toContain("reading the costs");
+  await f.show(true);
+  expect(f.counts()).toEqual([2, 1]);
+  expect(f.pay()?.hasAttribute("disabled")).toBe(true);
+  await f.finish();
+  await advance(30_000);
+  expect(f.counts()).toEqual([2, 2]);
+  expect(dom.document.body.textContent).not.toContain("reading the costs");
+  expect(f.pressed).toEqual([]);
+});
+
+it("refreshes stale costs immediately when covered partway through the wait", async () => {
+  const f = await reviewCosts();
+  await f.draw({ ...f.job, autoApproveAt: f.job.autoApproveAt! + 1 });
+  await advance(500);
+  expect(dom.document.body.textContent).toContain("reading the costs");
+  await f.show(false);
+  expect(f.counts()).toEqual([1, 1]);
+  await f.show(true);
+  expect(f.counts()).toEqual([2, 1]);
+  await f.show(false);
+  await f.finish();
+  expect(f.counts()).toEqual([2, 1]);
+  await f.show(true);
+  await advance(30_000);
+  expect(f.counts()).toEqual([2, 2]);
+});
+
 it.each(["approval", "deadline"])("replaces the quote when the buyer's %s changes during history", async change => {
   const { MarketJobs } = await import("../src/renderer/src/components/market/MarketJobs.js");
   const job = { ...deliveredJob(), canApprove: change !== "approval" };
@@ -528,4 +914,33 @@ it.each(["job", "contest", "private"])("sends the displayed caption and file lis
   const displayHash = createHash("sha256").update(JSON.stringify([text, [[file.name, file.type, file.bytes, file.sha256]]])).digest("hex");
   expect(calls).toEqual([{ jobId: job.id, quoteId: quote.id, ...(contest && { approve: true }),
     shown: { jobId: job.id, ...(contest && { entryId: entry.id }), claim: "claim", generation: "4", round: 2, hash, displayHash } }]);
+});
+
+it("does not pay if the delivery changes while the display proof is being prepared", async () => {
+  const { MarketJobs } = await import("../src/renderer/src/components/market/MarketJobs.js");
+  const job = deliveredJob();
+  const proof = Promise.withResolvers<ArrayBuffer>();
+  const digest = vi.spyOn(crypto.subtle, "digest").mockImplementationOnce(() => proof.promise);
+  const paid: unknown[] = [];
+  let round = 1;
+  dom.window.agenc = { timeline: true, marketCall: async (method: string, params: unknown) => {
+    if (method === "jobs.approve") { paid.push(params); return { ok: true, result: null }; }
+    if (method !== "jobs.reviewRecord") throw Error(method);
+    const quote = { id: "terms-" + round, submissionCount: round, deliveryHash: job.result!.hash,
+      claim: "claim", claimGeneration: "4", actions: ["change"], fee: job.price, canPay: true };
+    return { ok: true, result: { quote, termsAvailable: true, historyAvailable: true, entries: [] } };
+  } };
+  const draw = () => act(async () => root.render(createElement(MarketJobs, {
+    data: { overview: { agents: [] }, buying: [{ ...job, autoApproveAt: job.autoApproveAt! + round * 1000 }], working: [] } as never,
+    role: "buying", onRole() {}, focusJobId: null, onFocused() {}, onFindSomeone() {}, refresh() {},
+  })));
+  await draw();
+  const pay = dom.document.querySelectorAll("button").find(b => b.textContent.startsWith("Approve and pay"))!;
+  await act(async () => { pay.dispatchEvent(new MiniEvent("click")); });
+  expect(digest).toHaveBeenCalledOnce();
+  round++;
+  await draw();
+  await advance(10_000);
+  await act(async () => { proof.resolve(new ArrayBuffer(32)); });
+  expect(paid).toEqual([]);
 });

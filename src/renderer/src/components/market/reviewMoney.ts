@@ -1,3 +1,5 @@
+import { useEffect } from "react";
+import type { useAction } from "./parts.js";
 import { usdcUnits } from "../../../../shared/market.js";
 import { exactAmount, USDC_MINT } from "../../../../vendor/agenc-wallet/format.js";
 import type { ReviewAction, ReviewQuote } from "../../../../vendor/agenc-wallet/reviews.js";
@@ -135,4 +137,25 @@ export function reviewPayerWords(quote: Pick<ReviewQuote, "payer">, payers: read
   const payer = payers.find(entry => entry.address === quote.payer);
   if (!payer) return null;
   return payer.agentId === null ? "Your main balance" : `${payer.name}'s own money`;
+}
+
+type Balance = Pick<ReviewPayer, "address" | "balance" | "usdcBalance" | "balanceKnown">;
+
+/** Keep a wallet refusal until a later overview or quote shows sufficient funds.
+ * This only clears the message. The wallet still checks the payment on the next press. */
+export function useFundingScope(action: Pick<ReturnType<typeof useAction>, "code" | "errorScope" | "clear">,
+  payer: Balance | null | undefined, sol: Money | undefined, token?: Money, mayEmpty = false) {
+  const available = payer?.balanceKnown ? payer.balance?.lamports : undefined;
+  const tokens = usdcUnits(payer?.usdcBalance);
+  const required = sol?.lamports;
+  const units = usdcUnits(token);
+  const scope = JSON.stringify([payer?.address, available, String(tokens), required, String(units)]);
+  useEffect(() => {
+    if (action.code !== "NOT_ENOUGH_MONEY" || !action.errorScope || action.errorScope === scope ||
+        !available || !required || !/^\d+$/.test(available) || !/^\d+$/.test(required)) return;
+    if (token?.mint && (tokens === null || units === null || tokens < units)) return;
+    const have = BigInt(available), need = BigInt(required);
+    if ((mayEmpty && have === need) || have >= need + WALLET_FLOOR_LAMPORTS) action.clear();
+  }, [scope, action.code, action.errorScope, action.clear, available, required, tokens, units, token?.mint, mayEmpty]);
+  return scope;
 }

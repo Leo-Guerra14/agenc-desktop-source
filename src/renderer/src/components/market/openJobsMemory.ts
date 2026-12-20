@@ -21,6 +21,8 @@ export type KeptOpenJobs = {
 };
 
 const kept = new Map<string, KeptOpenJobs>();
+// The worker's unpublished text stays in this window. One held claim per agent.
+export const ownDeliveries = new Map<string, { claim: string; text: string }>();
 
 /** One agent's kept view. The address is part of the key, so another network's agent never gets it. */
 export function keptOpenJobs(agent: { readonly id: string; readonly address: string }): KeptOpenJobs | undefined {
@@ -30,6 +32,14 @@ export function keptOpenJobs(agent: { readonly id: string; readonly address: str
 export function keepOpenJobs(agent: { readonly id: string; readonly address: string }, view: KeptOpenJobs): void {
   kept.set(`${agent.id}\n${agent.address}`, view);
 }
+
+/**
+ * The agent chosen in "Agent for open jobs", kept the same way until the app closes. An agent that is gone
+ * or retired is never shown: the list then stands on the first one.
+ */
+let keptAgent = "";
+export function keptOpenJobsAgent(): string { return keptAgent; }
+export function keepOpenJobsAgent(id: string): void { keptAgent = id; }
 
 /** A job in one of these states is over without a claim: given back, never taken, or not paid. It can be open again. */
 const NOT_HELD: ReadonlySet<JobView["status"]> = new Set(["declined", "refunded", "failed"]);
@@ -82,6 +92,8 @@ export const keepMarketNotice: MarketNotice = (text, follow) => {
 
 export function resetOpenJobsMemoryForTest(): void {
   kept.clear();
+  ownDeliveries.clear();
+  keptAgent = "";
   keptPlace = null;
   keptNotice = null;
 }

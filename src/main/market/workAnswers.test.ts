@@ -14,6 +14,20 @@ describe("what became of a chat's worker cards", () => {
     expect(book.report("agent_a")).toEqual([]);
   });
 
+  it("reports the replacement and only its figures even after reporting a lapse", () => {
+    const book = new WorkAnswers(() => 5000);
+    book.asked("work_old", "a", "claim", "Take job: Sea", 5000, "Old price.");
+    expect(book.report("a")).toMatchObject([{ outcome: "lapsed" }]);
+    expect(book.report("a")).toEqual([]);
+    book.replace("work_old", "work_new", 8000, "New price.");
+    book.answered("work_old", true);
+    expect(book.report("a")).toMatchObject([{ outcome: "waiting" }]);
+    book.answered("work_new", true);
+    const reports = book.report("a");
+    expect(reports).toMatchObject([{ outcome: "approved", message: expect.stringContaining("New price.") }]);
+    expect(reports[0]!.message).not.toContain("Old price.");
+  });
+
   it("says a no, a refused yes and a lapse", () => {
     let now = 1000;
     const book = new WorkAnswers(() => now);

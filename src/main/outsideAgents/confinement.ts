@@ -7,7 +7,7 @@
  *
  * Linux: bubblewrap. The whole file system is bound as it is, then every
  * denied folder is covered with an empty tmpfs and every denied file with
- * /dev/null. /tmp and the runtime folder (/run/user/<uid>, where the D-Bus
+ * /dev/null. /tmp, the configured temp folder and the runtime folder (/run/user/<uid>, where the D-Bus
  * session bus and so the keyring live) are fresh and empty; only Desktop's
  * private socket folder and this launch's private config folder are bound
  * back in. A new PID namespace hides every other process (and with it their
@@ -114,7 +114,7 @@ export interface ConfinementPlan {
   readonly configDir: string;
   /** Any other path to deny (e.g. Electron's dev profile). */
   readonly extraDenied?: readonly string[];
-  /** The person's temporary folder ($TMPDIR on macOS), where a write-limited CLI may still write. Default: the system's. */
+  /** The person's temporary folder. Linux gives the agent an empty one at this path. Default: the system's. */
   readonly tempDir?: string;
   /** This run's wall when it differs from the harness's own: "project" for a run that asks no one (Claude Code's bypass). */
   readonly writes?: "everywhere" | "project";
@@ -251,8 +251,9 @@ export function assertProjectAllowed(plan: ConfinementPlan): void {
   }
   // On Linux the project is bound into the wall as it is: one that holds /tmp or the runtime folder would bring back
   // what the wall replaced with empty ones (the X server's socket, the session bus, the person's tmux and ssh agent).
-  for (const fresh of ["/tmp", `/run/user/${plan.uid}`]) {
-    if (inside(canonicalPath(fresh), cwd)) throw new Error("This folder holds the computer's temporary files, so an outside agent cannot be started in it.");
+  if (inside(canonicalPath("/tmp"), cwd) || inside(canonicalPath(`/run/user/${plan.uid}`), cwd) ||
+      (process.platform === "linux" && cwd === canonicalPath(plan.tempDir ?? tmpdir()))) {
+    throw new Error("This folder holds the computer's temporary files, so an outside agent cannot be started in it.");
   }
 }
 
@@ -514,16 +515,26 @@ export function bubblewrapCommand(plan: ConfinementPlan, program: { file: string
     // Fresh runtime folder: no D-Bus session bus (the keyring), no other sockets.
     "--tmpfs", `/run/user/${plan.uid}`,
   ];
-  // The project and, in a read-only wall, the CLI's own folders writable: before every cover below, so that a private
-  // folder inside the project (the home folder as a project holds ~/.ssh) stays covered. A project in /tmp is bound
-  // back into the fresh one.
-  if (projectOnly || plan.cwd === "/tmp" || plan.cwd.startsWith(`/tmp${sep}`)) args.push("--bind", plan.cwd, plan.cwd);
+  // The root bind also includes a custom TMPDIR. Mount its canonical path after any parent
+  // (such as a project containing a tmp folder), but before restoring individual children.
+  const temp = canonicalPath(plan.tempDir ?? tmpdir());
+  const runtime = `/run/user/${plan.uid}`;
+  const children: string[] = [];
+  const bind = (path: string) => {
+    const resolved = canonicalPath(path);
+    if (resolved === temp) return;
+    const target = inside(resolved, temp) ? children : args;
+    target.push("--bind", path, path);
+  };
+  if (projectOnly || ["/tmp", runtime, temp].some(root => inside(plan.cwd, root))) bind(plan.cwd);
   if (projectOnly) {
     // Only what exists can be bound: a file a CLI saves through new siblings (Claude Code's config) stays as it is.
     for (const path of ownWritableFolders(plan)) {
-      if (kind(path) !== null) args.push("--bind", path, path);
+      if (kind(path) !== null) bind(path);
     }
   }
+  if (temp !== "/tmp" && temp !== runtime) args.push("--tmpfs", temp);
+  args.push(...children);
   // Only paths that exist are covered: with / bound writable, bubblewrap
   // would create a missing mount point in the person's real home folder.
   const cover = (path: string) => {
@@ -534,7 +545,7 @@ export function bubblewrapCommand(plan: ConfinementPlan, program: { file: string
   // No container engine (root on this computer), wherever it keeps its socket under /var.
   for (const path of LINUX_VAR_RUNNERS) cover(path);
   for (const path of deniedPaths(plan)) {
-    if (path === "/tmp" || path.startsWith(`/tmp${sep}`)) continue; // already empty
+    if (inside(path, "/tmp") && !inside(path, plan.cwd)) continue; // already empty outside the restored project
     cover(path);
   }
   // Bound back in after the fresh /tmp: only what this launch needs.

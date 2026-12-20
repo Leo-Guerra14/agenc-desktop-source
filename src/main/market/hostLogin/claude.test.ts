@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, describe, expect, it } from "vitest";
 import { findOnPath } from "../../../shared/commandLaunch.js";
 import { claudeKeychainItem, claudeLogin, parseClaudeStore } from "./claude.js";
@@ -54,7 +55,7 @@ const login = (who: ReturnType<typeof seller>, s?: StandIn) => claudeLogin({ pla
 /** The seller's own CLI, run as the seller would, on the same fake store. */
 function ownCli(who: ReturnType<typeof seller>, s: StandIn, args = ["auth", "status", "--json"]) {
   return new Promise<{ code: number | null; out: string }>(resolve => {
-    const child = spawn(official!, args, { env: { PATH: process.env.PATH!, HOME: who.home, CLAUDE_CONFIG_DIR: who.config, DISABLE_AUTOUPDATER: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", ...programEnv(s) }, stdio: ["ignore", "pipe", "ignore"] });
+    const child = spawn(official!, args, { env: { PATH: process.env.PATH!, HOME: who.home, TMPDIR: tmpdir(), CLAUDE_CONFIG_DIR: who.config, DISABLE_AUTOUPDATER: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", ...programEnv(s) }, stdio: ["ignore", "pipe", "ignore"] });
     let out = "";
     child.stdout.on("data", d => { out += d; });
     child.once("close", code => resolve({ code, out }));
@@ -178,18 +179,38 @@ describe.skipIf(!official || process.platform === "darwin")("renewing through th
     expect(loggedIn(await ownCli(who, s))).toBe(true);
     expect(s.reused()).toBe(0);
     // The login expires again. The seller's CLI renews it on its own; AgenC reads the result and keeps working.
-    const file = JSON.parse(readFileSync(who.file, "utf8")); file.claudeAiOauth.expiresAt = Date.now() - 1000; writeFileSync(who.file, JSON.stringify(file));
-    expect(loggedIn(await ownCli(who, s))).toBe(true);
+    const expire = () => {
+      const file = JSON.parse(readFileSync(who.file, "utf8"));
+      file.claudeAiOauth.expiresAt = Date.now() - 1000;
+      writeFileSync(who.file, JSON.stringify(file));
+    };
+    expire();
+    // The CLI can exit signed in without sending a refresh. Stop on the first request,
+    // so a refusal or a failed store write cannot be hidden by another try.
+    const requests = () => s.seen.filter(r => r.path.endsWith("/oauth/token")).length;
+    expect(requests()).toBe(1);
+    const deadline = Date.now() + 20_000;
+    for (let backoff = 100; Date.now() < deadline; backoff = Math.min(1000, backoff * 2)) {
+      const status = await ownCli(who, s);
+      expect(status.code).toBe(0);
+      expect(loggedIn(status)).toBe(true);
+      if (requests() !== 1) break;
+      // Stagger checks when several CLI processes share a busy worker.
+      await delay(backoff * (0.5 + Math.random() / 2));
+    }
+    expect(requests()).toBe(2);
     const viaCli = await mine.current();
     expect(viaCli?.access).not.toBe(first.access);
     expect(viaCli!.expires).toBeGreaterThan(Date.now());
     // AgenC renews again after the CLI's own renewal and nothing was signed out.
-    file.claudeAiOauth = { ...store(who), expiresAt: Date.now() - 1000 }; writeFileSync(who.file, JSON.stringify(file));
+    expire();
     const again = await mine.renew();
+    expect(again.access).not.toBe(viaCli!.access);
     expect(again.expires).toBeGreaterThan(Date.now());
     expect(loggedIn(await ownCli(who, s))).toBe(true);
     expect(s.reused()).toBe(0);
     expect(s.refreshes()).toBe(3);
+    expect(requests()).toBe(3);
   }, 60_000);
   it("both renewing at the same moment: neither side ends up signed out", async () => {
     const who = seller(-60_000), s = await stand();
@@ -241,7 +262,7 @@ it("refuses, under test, a macOS read that would reach the real login Keychain",
 
 // Review of 0.1.24: a renewal whose program could not start, or did not finish in time, left an expired login refused
 // for good ("Sign in to Claude Code again."), as if Claude Code were signed out. Only a renewal that ran says so.
-describe("a renewal whose program did not run to its end", () => {
+describe("incomplete Claude Code renewals", () => {
   const renewWith = (who: ReturnType<typeof seller>, binary: string, renewTimeoutMs?: number) => claudeLogin({ platform: "linux",
     binary: async () => binary, env: { HOME: who.home, CLAUDE_CONFIG_DIR: who.config }, home: who.home, ...(renewTimeoutMs !== undefined && { renewTimeoutMs }) }).renew();
   const script = (who: ReturnType<typeof seller>, name: string, body: string) => {
@@ -249,6 +270,43 @@ describe("a renewal whose program did not run to its end", () => {
     writeFileSync(file, "#!/bin/sh\n" + body + "\n", { mode: 0o700 });
     return file;
   };
+
+  it("checks again when the CLI reports a login but exits before renewing it", async () => {
+    const who = seller(-60_000);
+    const next = { ...store(who), accessToken: TOKEN("next"), expiresAt: Date.now() + 3600_000 };
+    writeFileSync(join(who.config, "next"), JSON.stringify({ claudeAiOauth: next }));
+    const binary = script(who, "late-claude", `
+      set -e
+      cd "$CLAUDE_CONFIG_DIR"
+      if test -f checked; then mv next .credentials.json; else touch checked; fi
+      echo '{"loggedIn":true}'
+    `);
+    await expect(renewWith(who, binary)).resolves.toEqual({ access: next.accessToken, expires: next.expiresAt, subject: claudeAccountId });
+  });
+
+  it.each(["renewed", "unreadable"])("includes the final login read in the renewal deadline (%s)", async status => {
+    const who = seller(-60_000);
+    const binary = script(who, "signed-in", `echo '{"loggedIn":true}'`);
+    let stopped = false;
+    const login = claudeLogin({ platform: "darwin", home: who.home, env: { CLAUDE_CONFIG_DIR: who.config },
+      renewTimeoutMs: 200, binary: async () => binary, security: async (_, signal) => {
+        await new Promise<void>(resolve => {
+          const timer = setTimeout(resolve, 600);
+          signal.addEventListener("abort", () => { stopped = true; clearTimeout(timer); resolve(); }, { once: true });
+        });
+        return { code: 0, out: JSON.stringify(status === "renewed"
+          ? { claudeAiOauth: { ...store(who), expiresAt: Date.now() + 60_000 } }
+          : { keychainOverflow: {} }) };
+      } });
+    await expect(login.renew()).rejects.toBeInstanceOf(RenewalNotRun);
+    expect(stopped).toBe(true);
+  });
+
+  it("leaves a signed-in but still expired login for the next check", async () => {
+    const who = seller(-60_000);
+    const binary = script(who, "stale-claude", `echo '{"loggedIn":true}'`);
+    await expect(renewWith(who, binary, 250)).rejects.toBeInstanceOf(RenewalNotRun);
+  });
 
   it("could not start, with an expired login: tried again later, never a refusal", async () => {
     const who = seller(-60_000);

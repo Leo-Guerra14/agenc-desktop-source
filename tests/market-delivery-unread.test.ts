@@ -35,11 +35,13 @@ beforeAll(async () => {
       const usd = n => ({ lamports: String(n * 100000), usdCents: n });
       const wait = async (f, ms = 6000, what = "") => { for (let i = 0; i < ms / 20; i++) { if (f()) return; await new Promise(r => setTimeout(r, 20)); } throw Error("timeout " + what + ": " + (document.querySelector("#root") || document.body).textContent.slice(-800)); };
       const hash = "40".repeat(32);
+      // One deadline for every read, as the wallet answers: one that moves between two reads is a changed offer.
+      const deadline = Date.now() + 15 * 3600000;
       const job = (result, extra) => ({ id: "job_cat", kind: "request", role: "buying", status: "delivered",
         statusText: "Delivered. Approve it to pay the provider. If nobody reviews it, it is paid in 15 hours.",
         title: "Write a limerick about a cat", agentId: "", task: "Task1111111111111111111111111111111", price: usd(47), request: "Write a limerick about a cat.",
         acceptance: [], rating: null, ratingCost: null, canApprove: true, canRefund: true, canAskChanges: true, canRate: false, canDispute: false,
-        approvalInMarket: true, autoApproveAt: Date.now() + 15 * 3600000, autoRefundAt: null, reviewEndsAt: null, updatedAt: 1, createdAt: 1, error: null, turnDown: null,
+        approvalInMarket: true, autoApproveAt: deadline, autoRefundAt: null, reviewEndsAt: null, updatedAt: 1, createdAt: 1, error: null, turnDown: null,
         result, ...extra });
       const sent = [];
       const errors = [];
@@ -68,7 +70,7 @@ beforeAll(async () => {
         window.agenc.marketCall = async (method, params) => {
           if (method === "jobs.reviewRecord") return { ok: true, result: { quote: { id: "review_q", canPay: true, deliveryHash: hash, submissionCount: 1,
             submissionBound: true, actions: ["reject", "change"], fee: usd(1), rejectionTotal: usd(1), disputeTotal: usd(83), rejectionRent: usd(0),
-            disputeRent: usd(11), bond: usd(71), reviewEndsAt: Date.now() + 15 * 3600000, reviewWindowSeconds: 86400, estimatedResubmitBy: null,
+            disputeRent: usd(11), bond: usd(71), reviewEndsAt: deadline, reviewWindowSeconds: 86400, estimatedResubmitBy: null,
             costs: [], total: usd(1) }, termsAvailable: true, entries: [], historyAvailable: true, resubmitBy: null, draft: null } };
           if (method === "jobs.get") return { ok: true, result: { job: shown } };
           if (method === "jobs.confirmReview") { sent.push(params); return { ok: true, result: { job: shown } }; }

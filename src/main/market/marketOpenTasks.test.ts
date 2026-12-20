@@ -218,6 +218,49 @@ describe("public mainnet task discovery", () => {
     expect(await listOpenTasks("mainnet", 125, {}, { fetch: api.read })).toMatchObject({ ok: false });
   });
 
+  it("recovers from an Electron connect timeout on the same page within the original deadline", async () => {
+    const timeout = new TypeError("fetch failed", { cause: { code: "UND_ERR_CONNECT_TIMEOUT" } });
+    const read = vi.fn<typeof fetch>()
+      .mockRejectedValueOnce(timeout)
+      .mockResolvedValueOnce(Response.json({ page: 1, pageSize: 100, total: 1, items: [task("A")] }));
+    const result = await listOpenTasks("mainnet", 125, {}, { fetch: read });
+    expect(result).toMatchObject({ ok: true, tasks: [{ pda: task("A").pda }] });
+    expect(read).toHaveBeenCalledTimes(2);
+    const [first, second] = read.mock.calls;
+    expect(String(second[0])).toBe(String(first[0]));
+    expect(second[1]).toMatchObject({ redirect: "error", credentials: "omit" });
+    expect(second[1]?.signal).toBe(first[1]?.signal);
+  });
+
+  it("allows only one connection retry across all pages and never reports a failed page as empty", async () => {
+    const timeout = new TypeError("fetch failed", { cause: { code: "UND_ERR_CONNECT_TIMEOUT" } });
+    const read = vi.fn<typeof fetch>()
+      .mockRejectedValueOnce(timeout)
+      .mockResolvedValueOnce(Response.json({ page: 1, pageSize: 1, total: 2, items: [task("A")] }))
+      .mockRejectedValue(timeout);
+    expect(await listOpenTasks("mainnet", null, {}, { fetch: read })).toMatchObject({
+      ok: false, unreadable: true, message: expect.stringContaining("too long"),
+    });
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(String(read.mock.calls[2][0])).toContain("page=2");
+  });
+
+  it("does not retry after cancellation, an HTTP rate limit or another fetch error", async () => {
+    const cancel = new AbortController();
+    const read = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 429 }))
+      .mockRejectedValueOnce(new TypeError("fetch failed", { cause: { code: "CERT_HAS_EXPIRED" } }))
+      .mockImplementationOnce(async () => {
+        cancel.abort();
+        throw new TypeError("fetch failed", { cause: { code: "UND_ERR_CONNECT_TIMEOUT" } });
+      });
+    const options = { fetch: read, signal: cancel.signal };
+    expect(await listOpenTasks("mainnet", null, {}, options)).toMatchObject({ ok: false, message: expect.stringContaining("429") });
+    expect(await listOpenTasks("mainnet", null, {}, options)).toMatchObject({ ok: false, unreadable: true });
+    expect(await listOpenTasks("mainnet", null, {}, options)).toMatchObject({ ok: false, message: expect.stringContaining("cancelled") });
+    expect(read).toHaveBeenCalledTimes(3);
+  });
+
   it("refuses a redirect without contacting its target", async () => {
     let hits = 0;
     const target = await standIn((_req, res) => { hits++; res.end(); });

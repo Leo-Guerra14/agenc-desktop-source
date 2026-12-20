@@ -97,6 +97,11 @@ const CURSOR_TTL_MS = 5 * 60_000;
 const MAX_RECENT_PDAS = 10_000;
 type ReadOptions = { scope?: string; signal?: AbortSignal; fetch?: typeof fetch; timeoutMs?: number };
 
+function isConnectTimeout(error: unknown): boolean {
+  return error instanceof Error && typeof error.cause === "object" && error.cause !== null &&
+    "code" in error.cause && error.cause.code === "UND_ERR_CONNECT_TIMEOUT";
+}
+
 const cache = new Map<string, { cursor: Cursor; expires: number }>();
 type DisplayPrice = number | null | ((signal: AbortSignal) => number | null | Promise<number | null>);
 
@@ -159,6 +164,20 @@ export async function listOpenTasks(network: MarketNetwork, displayPrice: Displa
   let skip = resume ? 0 : (page - 1) * pageSize;
   const deadline = AbortSignal.timeout(options.timeoutMs ?? 15_000);
   const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
+  // Electron can time out connecting before the search deadline. Retry the same public
+  // GET once per search, sharing the deadline and leaving the cursor untouched.
+  let retried = false;
+  const readPage = async (url: URL) => {
+    const read = options.fetch ?? fetch;
+    const init = { signal, redirect: "error", credentials: "omit" } as const;
+    try {
+      return await read(url, init);
+    } catch (error) {
+      if (retried || signal.aborted || !isConnectTimeout(error)) throw error;
+      retried = true;
+      return read(url, init);
+    }
+  };
   try {
     signal.throwIfAborted();
     while (pending.length <= pageSize && sourcePage !== null) {
@@ -166,7 +185,7 @@ export async function listOpenTasks(network: MarketNetwork, displayPrice: Displa
       // agenc.ag redirects explicit defaults. Use its canonical URL and refuse redirects.
       if (sourcePage > 1) url.searchParams.set("page", String(sourcePage));
       url.searchParams.set("pageSize", "100");
-      const response = await (options.fetch ?? fetch)(url, { signal, redirect: "error", credentials: "omit" });
+      const response = await readPage(url);
       if (!response.ok) {
         await response.body?.cancel();
         return { ok: false, unreadable: true, message: `agenc.ag could not list open tasks (HTTP ${response.status}). Try again later.` };
@@ -186,8 +205,8 @@ export async function listOpenTasks(network: MarketNetwork, displayPrice: Displa
         pending.push({ ...task, title: task.title.slice(0, 512) });
       }
     }
-  } catch {
-    if (deadline.aborted) return { ok: false, unreadable: true, message: "agenc.ag took too long to list open tasks. Try again." };
+  } catch (error) {
+    if (deadline.aborted || (!signal.aborted && isConnectTimeout(error))) return { ok: false, unreadable: true, message: "agenc.ag took too long to list open tasks. Try again." };
     if (signal.aborted) return { ok: false, message: "The open task search was cancelled." };
     return { ok: false, unreadable: true, message: "Could not read the open task list from agenc.ag. Try again later." };
   }

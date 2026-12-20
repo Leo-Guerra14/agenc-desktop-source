@@ -1117,29 +1117,29 @@ export function createMockMarket(): MarketApi {
       const saved = decided.get(String(approvalId));
       if (saved) return { job: job(saved.approval.jobId) };
       const panel = panelQuotes.get(String(approvalId));
+      const approval = panel?.approval ?? approvals.find(entry => entry.id === approvalId);
+      if (!approval) throw new Refusal("NOT_FOUND", "That request is gone.");
+      const cost = (approval.price.usdCents ?? 0) + FEE_CENTS + (approval.kind === "request" ? REQUEST_DEPOSIT_CENTS : DEPOSIT_CENTS);
+      const fromMain = BigInt(approval.fromMain.lamports) > 0n;
+      if (approve === true && cost > (fromMain ? balanceCents : agent(approval.agentId).balance.usdCents ?? 0)) {
+        throw new Refusal("NOT_ENOUGH_MONEY", fromMain
+          ? "There is not enough in your balance. Add money, then approve it again."
+          : "There is not enough in the agent's balance. Add money, then approve it again.");
+      }
       if (panel) {
         jobs.unshift(panel.job);
-        approvals.push(panel.approval);
-        panelQuotes.delete(String(approvalId));
+        panelQuotes.delete(approval.id);
+      } else {
+        approvals.splice(approvals.indexOf(approval), 1);
       }
-      const index = approvals.findIndex((entry) => entry.id === approvalId);
-      if (index === -1) throw new Refusal("NOT_FOUND", "That request is gone.");
-      const approval = approvals[index]!;
       if (approve !== true) {
         decided.set(approval.id, { status: "declined", approval });
-        approvals.splice(index, 1);
         emit({ type: "approval", approvalId: approval.id });
         return { job: patchJob(approval.jobId, { status: "declined", statusText: "Not approved. Nothing was spent.", canRefund: false }) };
       }
-      const cost = (approval.price.usdCents ?? 0) + FEE_CENTS + (approval.kind === "request" ? REQUEST_DEPOSIT_CENTS : DEPOSIT_CENTS);
-      if (BigInt(approval.fromMain.lamports) > 0n && cost > balanceCents) {
-        emit({ type: "approval", approvalId: approval.id });
-        throw new Refusal("NOT_ENOUGH_MONEY", "There is not enough in your balance. Add money, then approve it again.");
-      }
       decided.set(approval.id, { status: "approved", approval });
-      approvals.splice(index, 1);
       emit({ type: "approval", approvalId: approval.id });
-      if (BigInt(approval.fromMain.lamports) > 0n) {
+      if (fromMain) {
         balanceCents -= cost;
       } else {
         const payer = agent(approval.agentId);
@@ -1543,7 +1543,8 @@ export function createMockMarket(): MarketApi {
     __mockMarketCrowd?: (count: number) => void;
     __mockMarketUse?: (scope: string, place: MarketPlace) => void;
     __mockMarketAgencLimit?: (on: boolean) => void;
-    __mockMarketWaiting?: (count: number) => void;
+    __mockMarketWaiting?: (count: number | "lapsed") => void;
+    __mockMarketReadyToPost?: () => Promise<void>;
     __mockMarketEarning?: (next: {
       takeJobs?: boolean;
       room?: string | null;
@@ -1763,6 +1764,23 @@ export function createMockMarket(): MarketApi {
   hooks.__mockMarketGate = (state) => {
     gate = state;
   };
+  hooks.__mockMarketReadyToPost = async () => {
+    const { editBook } = await import("./components/market/marketDraftStore.js");
+    const rows = ["Write a welcome note", "Summarize the meeting", "Edit the garden newsletter"].map((request, index) => {
+      const usdc = index === 2;
+      const reward = (index + 1) * 100;
+      const units = usdc ? String(reward * 10000) : usd(reward).lamports;
+      const cost = usd((usdc ? 0 : reward) + FEE_CENTS + REQUEST_DEPOSIT_CENTS - 1);
+      return {
+        revision: id("draft"), at: Date.now(), last: { id: id("ok"), jobId: id("job") },
+        fields: { request, reward: (reward / 100).toFixed(2), usdc, days: "7", slots: "1", criteria: "", fileNames: "",
+          date: "", reviewUnit: "86400", reviewText: "1", reputation: "0", mask: "1" },
+        cost: { sol: cost.lamports, ...(!usdc && { usdCents: cost.usdCents! }), reward: units,
+          usdc: usdc ? units : "0", back: usd(REQUEST_DEPOSIT_CENTS).lamports },
+      };
+    });
+    await editBook(network + ":" + MAIN_ADDRESS, book => { book.posts ??= { rows }; });
+  };
   hooks.__mockMarketWaiting = (count) => {
     const worker = agents.find((entry) => entry.earn.enabled) ?? agents[0]!;
     const workJob = (title: string, action: "claim" | "submit"): import("../../vendor/agenc-wallet/types.js").WorkerQuote => ({
@@ -1783,6 +1801,13 @@ export function createMockMarket(): MarketApi {
         canSubmit: action === "submit", canRelease: true,
       },
     });
+    if (count === "lapsed") {
+      const expiresAt = Date.now() - 1;
+      const ended = { ...workJob("Summarize a town meeting", "claim"), expiresAt, price: "ended", reason: "Someone else took this job." };
+      workAsks.push({ ...workJob("Write a note for the community garden", "claim"), expiresAt }, ended);
+      emit({ type: "approval", approvalId: ended.id });
+      return;
+    }
     const kinds = ["hire", "claim", "offer", "post", "submit", "inbox", "setup", "hire"] as const;
     for (let index = 0; index < count; index++) {
       const kind = kinds[index % kinds.length]!;

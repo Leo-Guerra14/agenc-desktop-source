@@ -101,7 +101,7 @@ it("pages the public catalog with custody disabled, then binds a buyer-selected 
       window.agenc.marketCall = async (method, params) => {
         if (method !== "wallet.quoteHire") throw Error("Unexpected protected call");
         const inquiry = { ...await selectedListingTerms(params.listingAgreement, identity, buyer.address, Date.now()), payingCreator: "MainWallet1111" };
-        return { ok: true, result: { approval: { id: "q", terms: { inquiry, deadline: Math.floor(Date.now()/1000)+600,
+        return { ok: true, result: { approval: { id: "q", jobId: "job-q", request: params.request, agentId: params.agentId, terms: { inquiry, deadline: Math.floor(Date.now()/1000)+600,
           reviewWindowSecs: 60, listingDurationSecs: 600, eligibility: null }, price: usd(20), fromMain: usd(22), fees: usd(1),
           deposits: usd(2), service: rows[0], expiresAt: Date.now()+60000 } } };
       };

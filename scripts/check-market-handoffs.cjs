@@ -139,7 +139,7 @@ module.exports = async function checkHandoffs({ js, place, until, untilText, pan
   // Picking stars reads their cost at once (Review rating cost stays only as a retry).
   await untilText('4 of 5 stars. Permanent rating rent');
   // The button counts the stars' cost with the price.
-  await clickText('Approve and pay $0.20 plus $0.21 for the stars', '.market-jobs');
+  await clickText("Approve and pay $0.20 plus $0.21 for the stars · up to $0.22 from My assistant's own money now", '.market-jobs');
   await untilText('was paid to the provider');
   const approve = await js('return window.__handoff.approve');
   assert.equal(approve.rating, 4);

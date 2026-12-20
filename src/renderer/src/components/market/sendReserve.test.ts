@@ -43,3 +43,22 @@ it("shows the wallet update wait with links only for current work", () => {
   expect(html).toMatch(/<button[^>]*>[^<]*Work 0<\/button>/);
   expect(html).not.toMatch(/Work [12]/);
 });
+
+it("shows Busy only for a busy balance read and keeps Offline for an outage", () => {
+  function show(offline: boolean, rpcBusy?: boolean, loadError: string | null = null) {
+    panel.mockReturnValue({
+      host: { network: "mainnet", status: "ready", refreshesSlower: true },
+      data: { overview: { network: "mainnet", offline, rpcBusy, main: { address: "fixture" }, agents: [] },
+        buying: [], working: [] }, loadError,
+    });
+    return renderToStaticMarkup(createElement(MarketPane));
+  }
+  expect(show(true)).toContain(">Offline<");
+  expect(show(true)).toContain("The network cannot be reached.");
+  expect(show(false, undefined, "Unavailable")).toContain(">Offline<");
+  expect(show(false, true)).not.toContain(">Busy<");
+  const busy = show(true, true);
+  expect(busy).toContain('class="market-warn" role="status">Busy<');
+  expect(busy).toContain("The connection is at its limit for a moment. Amounts may be a little old.");
+  expect(busy).not.toMatch(/Offline|cannot be reached|last known|payments/i);
+});

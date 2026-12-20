@@ -5,6 +5,7 @@ import { workQuoteForChat } from "../src/main/market/marketWork.js";
 import { workFigures } from "../src/main/market/workFigures.js";
 import { ChatWorkCard, shortWorkCard } from "../src/renderer/src/components/market/ChatWorkCards.js";
 import { WorkApproval } from "../src/renderer/src/components/market/MarketWorkerJobs.js";
+import { waitingRows } from "../src/renderer/src/components/market/WaitingForYou.js";
 import { whenWords } from "../src/renderer/src/components/market/plainWords.js";
 import { exactAmount, USDC_MINT } from "../src/vendor/agenc-wallet/format.js";
 import type { Money, WorkerQuote } from "../src/vendor/agenc-wallet/types.js";
@@ -97,6 +98,23 @@ function cards(quote: WorkerQuote) {
 }
 
 describe("USDC worker approvals and answers", () => {
+  it("names the agent, deposit and SOL debit on both renewed Take buttons", () => {
+    const quote = { ...take(0), slot: "old" };
+    const market = renderToStaticMarkup(createElement(WorkApproval, { quote, name: "Poet", refresh() {}, onNotice() {} }));
+    const chat = renderToStaticMarkup(createElement(ChatWorkCard, { quote, name: "Poet", waiting: true, onOpenMarket() {} }));
+    for (const html of [market, chat]) {
+      expect(html).toContain('aria-label="Take job for 0.30 USDC + 0.0030418 SOL from Poet');
+    }
+  });
+  it("uses the quoted agent ID while the name is unavailable", () => {
+    const quote = take(0);
+    const [row] = waitingRows({ data: { workAsks: [quote], approvals: [], buying: [], working: [] },
+      names: new Map(), now: Date.now(), onDecide: async () => {}, onDecideOffer: async () => {},
+      onLook() {}, open() {}, refresh() {}, onNotice() {} });
+    const chat = renderToStaticMarkup(createElement(ChatWorkCard, { quote, waiting: true, onOpenMarket() {} }));
+    const market = renderToStaticMarkup(row && "details" in row.action ? row.action.details : null);
+    for (const html of [market, chat]) expect.soft(text(html)).toContain("0.0030418 SOL from agent_1's own money");
+  });
   it("labels the SOL allowance separately from the token deposit at risk", () => {
     const quote = take(0);
     for (const fits of [true, false]) {

@@ -4,18 +4,22 @@
  * when no agenc-protocol checkout with a built wallet is next to this repo.
  */
 import { spawn, spawnSync } from "node:child_process";
+import * as childProcess from "node:child_process";
 import { createHash, createHmac, randomBytes } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, watch, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
+import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { WalletEvent } from "../../vendor/agenc-wallet/protocol.js";
 import { WalletClientError } from "../../vendor/agenc-wallet/socket-client.js";
 import * as socketClient from "../../vendor/agenc-wallet/socket-client.js";
+import * as roomResults from "./roomResultReady.js";
 import { createRoomResultWatch, EVENT_SETTLE_MS, ROOM_RESULT_GAP_MS, ROOM_RESULT_READS } from "./roomResultReady.js";
-import { ChatCards } from "./chatCards.js";
-import { workAnswers } from "./workAnswers.js";
+import { chatCards, ChatCards } from "./chatCards.js";
+import { WorkAnswers, workAnswers } from "./workAnswers.js";
 import { runMarketTool } from "../../vendor/agenc-wallet/tools.js";
 import { WALLET_CAPABILITIES, type WalletOverview } from "../../vendor/agenc-wallet/types.js";
 import { findOnPath } from "../../shared/commandLaunch.js";
@@ -43,12 +47,13 @@ import {
 } from "./marketBoot.js";
 import { isMarketJobRoom, JOB_PROJECT_PREFIX, marketJobRoomsDir } from "./marketRooms.js";
 import { earnReadiness } from "./earnReadiness.js";
-import { earningFile, readTakeJobs, writeTakeJobs, type EarningChoice } from "./marketEarning.js";
+import { EARNING_WORDS, earningFile, readTakeJobs, writeTakeJobs, type EarningChoice } from "./marketEarning.js";
 import { fundingApprovalText } from "../../shared/market.js";
 import { backgroundName, processManager, unlockSocketPath, type BackgroundServiceManager } from "./marketBackground.js";
 
 // These host tests run under Node. No Electron process is needed for wallet calls.
 vi.mock("electron", () => ({ app: {}, net: {}, Notification: class {}, safeStorage: {} }));
+vi.mock("node:child_process", async (original) => ({ ...await original<typeof childProcess>() }));
 
 const checkout = resolve(
   process.env.AGENC_PROTOCOL_DIR ?? join(__dirname, "..", "..", "..", "..", "agenc-protocol"),
@@ -174,7 +179,289 @@ async function switchTakeJobs(userDataPath: string, on: boolean): Promise<void> 
   }
 }
 
+describe("a new price for an unanswered work card", () => {
+  const agentId = "agent_price";
+  const task = "35uvArfpQ1bqv1yDdV3wq9ZQq2C8a4x8dVnq7mW5r7C4";
+  const hash = "ab".repeat(32);
+  let sequence = 0;
+  async function waiting(action: "claim" | "release" | "submit", scoped = true) {
+    // A later watch would inherit these fake Submit deadlines and wake between its own checks.
+    const made = new Map();
+    const note = roomResults.noteSubmitCard;
+    vi.spyOn(roomResults, "noteSubmitCard").mockImplementation(q => note(q, made));
+    const cards = new ChatCards();
+    const answers = new WorkAnswers();
+    vi.spyOn(chatCards, "note").mockImplementation(cards.note.bind(cards));
+    vi.spyOn(chatCards, "noteJob").mockImplementation(cards.noteJob.bind(cards));
+    vi.spyOn(chatCards, "sessionOf").mockImplementation(cards.sessionOf.bind(cards));
+    vi.spyOn(chatCards, "sessionOfJob").mockImplementation(cards.sessionOfJob.bind(cards));
+    vi.spyOn(workAnswers, "asked").mockImplementation(answers.asked.bind(answers));
+    vi.spyOn(workAnswers, "answered").mockImplementation(answers.answered.bind(answers));
+    vi.spyOn(workAnswers, "outcome").mockImplementation(answers.outcome.bind(answers));
+    vi.spyOn(workAnswers, "report").mockImplementation(answers.report.bind(answers));
+    vi.spyOn(workAnswers, "replace").mockImplementation(answers.replace.bind(answers));
+    onTestFinished(() => { vi.restoreAllMocks(); });
+    const userDataPath = mkdtempSync(join(tmpdir(), "work-price-"));
+    const file = join(userDataPath, "stand-in.mjs");
+    writeFileSync(file, 'process.stdout.write(JSON.stringify({ready:true})+"\\n"); process.stdin.resume();');
+    const old = {
+      id: "work_old_" + action + ++sequence, agentId, action, expiresAt: Date.now() + 60_000,
+      job: { task, title: "Sea", reward: { lamports: "9000", usdCents: 5 }, deposit: { lamports: "0", usdCents: 0 }, ...(action !== "claim" && { claimId: "work_take" }),
+        ...(action === "submit" && { roomResult: true, resultHash: hash, canSubmit: true }) },
+      charge: { lamports: "5000", usdCents: 2 },
+    };
+    const next = { ...old, id: "work_new_" + action + sequence, expiresAt: old.expiresAt + 300_000 };
+    const state = { held: { ...old.job }, next, error: null as WalletClientError | null };
+    const call = vi.fn(async (method: string, _params: unknown): Promise<unknown> => {
+      switch (method) {
+        case "overview": return { network: "sandbox", capabilities: WALLET_CAPABILITIES.filter(c => scoped || c !== "scoped-work"),
+          agents: [{ id: agentId, scope: null, earn: { enabled: true } }] };
+        case "work.pending": return Date.now() < old.expiresAt ? [old] : [];
+        case "work.list": return { held: state.held, jobs: [] };
+        case "work.quote": if (state.error) throw state.error; return state.next;
+        case "work.decide": return { approved: false };
+        default: throw Error(method);
+      }
+    });
+    vi.spyOn(socketClient, "connectWallet").mockImplementation(async options => ({
+      role: options.actAs ? "agent" : "owner", agentId: options.actAs ?? null, close() {}, call,
+    } as unknown as socketClient.WalletClient));
+    const { host: market } = start({ userDataPath, entry: { file, kind: "checkout" }, earningChoice: {
+      takeJobs: () => true, setTakeJobs() {}, environment: () => null, room: () => ({ available: true }),
+    } });
+    await market.setNetwork("sandbox");
+    expect(await market.call("work.pending", {})).toMatchObject({ ok: true, result: [old] });
+    chatCards.note(old.id, "sea-chat");
+    const lapse = async () => {
+      vi.spyOn(Date, "now").mockReturnValue(old.expiresAt);
+      expect(await market.call("work.pending", {})).toMatchObject({ ok: true, result: [] });
+    };
+    return { market, old, call, state, lapse, prices: () => call.mock.calls.filter(([m]) => m === "work.quote").map(([, p]) => p) };
+  }
+
+  it.each(["claim", "submit", "release"] as const)("replaces only the lapsed %s once, without a decision", async action => {
+    const { market, old, state, lapse, call, prices } = await waiting(action);
+    expect(await market.newWorkPrice(old.id)).toMatchObject({ ok: false });
+    await lapse();
+    expect(await market.newWorkPrice("work_unknown")).toMatchObject({ ok: false });
+    expect(prices()).toEqual([]);
+    const [first, duplicate] = await Promise.all([market.newWorkPrice(old.id), market.newWorkPrice(old.id)]);
+    expect(first).toMatchObject({ ok: true, result: state.next });
+    expect(duplicate.ok).toBe(false);
+    expect((await market.newWorkPrice(old.id)).ok).toBe(false);
+    expect(prices()).toEqual([{ agentId, task, action, scopedWork: true, ...(action === "submit" && { expectedResultHash: hash }) }]);
+    expect(call.mock.calls.map(([method]) => method)).not.toContain("work.decide");
+    expect(chatCards.sessionOf(state.next.id)).toBe("sea-chat");
+    if (action === "claim") expect(chatCards.sessionOfJob(task, agentId, state.next.id)).toBe("sea-chat");
+  });
+
+  it.each(["claim", "submit", "release"] as const)("dismisses a lapsed %s locally as a no and allows a later request", async action => {
+    const { market, old, call, lapse, prices } = await waiting(action);
+    const { client } = await market.agentConnection();
+    workAnswers.asked(old.id, agentId, action, "Sea", 1);
+    expect((await market.dismissWork(old.id)).ok).toBe(false);
+    expect((await market.dismissWork("work_unknown")).ok).toBe(false);
+    await expect(client.call("work.dismiss" as never, { id: old.id } as never)).rejects.toMatchObject({ code: "NOT_ALLOWED" });
+    await lapse();
+    expect(workAnswers.report(agentId)).toContainEqual(expect.objectContaining({ card: "Sea", outcome: "lapsed" }));
+    call.mockClear();
+    expect((await market.dismissWork(old.id)).ok).toBe(true);
+    expect(workAnswers.report(agentId)).toEqual([{ card: "Sea", outcome: "declined", message: "The person said no. Nothing was done." }]);
+    expect(workAnswers.report(agentId)).toEqual([]);
+    expect(call).not.toHaveBeenCalled();
+    call.mockResolvedValueOnce([old]);
+    await market.call("work.pending", {});
+    expect((await market.newWorkPrice(old.id)).ok).toBe(false);
+    expect(prices()).toEqual([]);
+    await client.call("work.quote", { agentId, task, action });
+    expect(prices()).toHaveLength(1);
+  });
+
+  it("dismisses a job that ended but refuses dismissal during a price request", async () => {
+    const { market, old, state, call, lapse } = await waiting("claim");
+    await lapse();
+    state.error = new WalletClientError("NOT_ALLOWED", "This task no longer accepts direct claims.");
+    const price = market.newWorkPrice(old.id);
+    expect((await market.dismissWork(old.id)).ok).toBe(false);
+    expect(await price).toMatchObject({ ok: false, error: { code: "WORK_ENDED" } });
+    call.mockClear();
+    expect((await market.dismissWork(old.id)).ok).toBe(true);
+    expect(workAnswers.outcome(old.id)).toBe("declined");
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it("does not let an agent ask for a lapsed price or call the owner's replacement", async () => {
+    const { market, lapse, prices } = await waiting("claim");
+    const { client } = await market.agentConnection();
+    await lapse();
+    await expect(client.call("work.quote", { agentId, task, action: "claim" })).rejects.toMatchObject({ code: "NOT_ALLOWED" });
+    await expect(client.call("work.requote" as never, {} as never)).rejects.toMatchObject({ code: "NOT_ALLOWED" });
+    expect(prices()).toEqual([]);
+  });
+
+  it("keeps a Jobs-only delivery out of chat and pins its saved hash", async () => {
+    const { market, state, old, call, prices } = await waiting("submit");
+    const personal = { ...old, id: "work_private", job: { ...old.job, roomResult: undefined, jobsOnly: true, ownDeliveryText: "Private" } };
+    call.mockResolvedValueOnce([personal]);
+    await market.call("work.pending", {});
+    state.held = personal.job;
+    state.next = { ...state.next, id: "work_private_new", job: personal.job };
+    vi.spyOn(Date, "now").mockReturnValue(personal.expiresAt);
+    expect((await market.newWorkPrice(personal.id)).ok).toBe(true);
+    expect(prices()).toEqual([{ agentId, task, action: "submit", scopedWork: true, expectedResultHash: hash }]);
+    expect(chatCards.sessionOf(state.next.id)).toBeUndefined();
+  });
+
+  it("cannot revive a card while its decision is still on the way", async () => {
+    const { market, old, call, prices } = await waiting("claim");
+    let finish!: () => void;
+    call.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ approved: false }); }));
+    const answer = market.call("work.decide", { id: old.id, approve: false });
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    vi.spyOn(Date, "now").mockReturnValue(old.expiresAt);
+    try {
+      expect((await market.newWorkPrice(old.id)).ok).toBe(false);
+      expect(prices()).toEqual([]);
+    } finally { finish(); await answer; }
+  });
+
+  it("will not renew a quote from the previous wallet", async () => {
+    const { market, old, prices } = await waiting("claim");
+    await market.stop();
+    vi.spyOn(Date, "now").mockReturnValue(old.expiresAt);
+    expect((await market.newWorkPrice(old.id)).ok).toBe(false);
+    expect(prices()).toEqual([]);
+  });
+
+  it.each([
+    ["occupied", "Someone else took this job."],
+    ["closed", "This job was cancelled or finished."],
+  ])("keeps the wallet's reason when a held job is gone (%s)", async (code, message) => {
+    const { market, old, call, lapse, prices } = await waiting("release");
+    await lapse();
+    call.mockResolvedValueOnce({ held: null, jobs: [], eligibility: { task, code } });
+    expect(await market.newWorkPrice(old.id)).toMatchObject({ ok: false, error: { code: "WORK_ENDED", message } });
+    expect(prices()).toEqual([]);
+  });
+
+  it("does not turn a give-back into cleanup for an expired claim", async () => {
+    const { market, state, old, lapse, prices } = await waiting("release");
+    await lapse();
+    Object.assign(state.held, { cleanup: true });
+    expect(await market.newWorkPrice(old.id)).toMatchObject({ ok: false, error: { code: "WORK_ENDED" } });
+    expect(prices()).toEqual([]);
+  });
+
+  it("never revives a declined card", async () => {
+    const { market, old, lapse, prices } = await waiting("release");
+    await market.call("work.decide", { id: old.id, approve: false });
+    await lapse();
+    expect((await market.newWorkPrice(old.id)).ok).toBe(false);
+    expect(prices()).toEqual([]);
+  });
+
+  it.each(["hash", "claim", "source", "legacy", "file", "text", "reply"] as const)("requires the same verifiable submission (%s)", async changed => {
+    const { market, state, old, prices, lapse } = await waiting("submit", changed !== "legacy");
+    await lapse();
+    if (changed === "hash") state.held.resultHash = "cd".repeat(32);
+    if (changed === "claim") state.held.claimId = "work_other";
+    if (changed === "source") Object.assign(state.held, { roomResult: false, jobsOnly: true });
+    if (changed === "reply") state.next.job = { ...old.job, resultHash: "cd".repeat(32) };
+    if (changed === "text") state.error = new WalletClientError("NOT_AVAILABLE", "The result changed. Review it again.");
+    if (changed === "file") state.error = new WalletClientError("NOT_AVAILABLE", "This file could not be verified. Check the delivery before submitting.");
+    expect(await market.newWorkPrice(old.id)).toMatchObject({ ok: false, error: { code: "WORK_ENDED", message: expect.stringContaining("hand it in again") } });
+    expect(prices()).toHaveLength(["file", "text", "reply"].includes(changed) ? 1 : 0);
+    expect(chatCards.sessionOf(state.next.id)).toBeUndefined();
+  });
+
+  it.each(["agent", "task", "action", "reused", "expired"] as const)("does not adopt a mismatched reply (%s)", async changed => {
+    const { market, state, old, lapse } = await waiting("claim");
+    await lapse();
+    state.next.id = "work_wrong_" + changed;
+    if (changed === "agent") state.next.agentId = "other";
+    if (changed === "task") state.next.job = { ...old.job, task: "other" };
+    if (changed === "action") state.next.action = "release";
+    if (changed === "reused") Object.assign(state.next, { reused: true });
+    if (changed === "expired") state.next.expiresAt = Date.now();
+    expect((await market.newWorkPrice(old.id)).ok).toBe(false);
+    expect(chatCards.sessionOf(state.next.id)).toBeUndefined();
+  });
+
+  it.each([
+    ["This job was taken by someone else. Check again if a worker releases it.", "Someone else took this job."],
+    ["This task no longer accepts direct claims.", "This job was cancelled or finished."],
+    ["This job expired.", "This job expired."],
+  ])("closes a card when the wallet says %s", async (message, words) => {
+    const { market, state, old, lapse, prices } = await waiting("claim");
+    await lapse();
+    state.error = new WalletClientError("NOT_ALLOWED", message);
+    expect(await market.newWorkPrice(old.id)).toMatchObject({ ok: false, error: { code: "WORK_ENDED", message: words } });
+    await market.newWorkPrice(old.id);
+    expect(prices()).toHaveLength(1);
+  });
+});
+
 describe("wallet host", () => {
+  it("keeps Take jobs on until an Off answers for an Earns On pending across reconnect", async () => {
+    const userDataPath = mkdtempSync(join(tmpdir(), "pending-earn-switch-"));
+    const file = join(userDataPath, "stand-in.mjs");
+    vi.spyOn(childProcess, "spawn").mockImplementation(() => {
+      const child = Object.assign(new EventEmitter(), {
+        stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+        exitCode: null as number | null, signalCode: null, unref() {},
+      });
+      child.stdin.once("data", () => child.stdout.write('{"ready":true}\n'));
+      child.stdin.once("finish", () => {
+        child.exitCode = 0;
+        child.emit("exit", 0);
+      });
+      return child as unknown as childProcess.ChildProcess;
+    });
+    let takeJobs = true;
+    const earn = { enabled: false, state: "off", switchPending: false };
+    const agent = () => ({ id: "agent_1", scope: null, earn: { ...earn } });
+    const off = vi.fn()
+      .mockImplementationOnce(() => {
+        earn.switchPending = false;
+        earn.state = "finishing";
+        throw new WalletClientError("NETWORK", "Off reply lost.");
+      })
+      .mockImplementation(agent);
+    const call = async (method: string, params: unknown) => {
+      if (method === "overview") return { network: "mainnet", earning: "open", capabilities: WALLET_CAPABILITIES, agents: [agent()] };
+      if (method === "earn.set") return off(params);
+      throw new Error(method);
+    };
+    const connect = vi.spyOn(socketClient, "connectWallet").mockImplementation(async () => ({
+      role: "owner", agentId: null, close() {}, call,
+    } as socketClient.WalletClient));
+    const lines: string[] = [];
+    const { host: market } = start({
+      userDataPath, entry: { file, kind: "checkout" }, log: line => lines.push(line),
+      executor: { argv: ["/fake/job-room"], mode: "sandboxed", envAllowlist: [], timeoutMs: 60_000 },
+      earningChoice: {
+        takeJobs: () => takeJobs, setTakeJobs: on => { takeJobs = on; }, environment: () => null, room: () => ({ available: true }),
+      },
+    });
+    await market.ensureStarted();
+    expect(market.state.status, lines.join("\n") || market.state.message || undefined).toBe("ready");
+    await vi.waitFor(() => expect(market.earningState().pending).toBeUndefined());
+    earn.switchPending = true;
+    await market.retry();
+    await vi.waitFor(() => expect(market.earningState().pending).toBeUndefined());
+    expect(connect).toHaveBeenCalledTimes(2);
+    expect(market.state.panelOverview?.agents[0]?.earn).toMatchObject({ enabled: false, switchPending: true });
+    expect(off).not.toHaveBeenCalled();
+
+    expect(await market.setTakeJobs(false)).toMatchObject({ ok: false, message: EARNING_WORDS.maybeStopped, state: { takeJobs: true } });
+    expect(takeJobs).toBe(true);
+    expect(off).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ agentId: "agent_1", enabled: false }));
+
+    expect(await market.setTakeJobs(false)).toMatchObject({ ok: true, state: { takeJobs: false, finishing: true } });
+    expect(off).toHaveBeenCalledTimes(2);
+    expect(connect).toHaveBeenCalledTimes(2);
+  });
+
   it("publishes existing Earns and job answers and drops an older watch overview", async () => {
     const userDataPath = mkdtempSync(join(tmpdir(), "panel-snapshot-"));
     const file = join(userDataPath, "stand-in.mjs");

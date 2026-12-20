@@ -37,8 +37,11 @@ it("opens only the exact addresses inside a selectable delivery", async () => {
   const root = createRoot(dom.document.body.appendChild(dom.document.createElement("div")) as unknown as Element);
   try {
     const addresses = ["https://example.org/a,b?x=3&y=4", "https://example.org/two#part",
-      "HTTPS://example.org/wiki/Paris_(Texas)", "https://example.org/a?tags[]=blue"];
-    const text = `  [notes](${addresses[0]})\n<svg>${addresses[1]}.</svg>\n(${addresses[2]}), [${addresses[3]}].\n  agenc://orders/42  `;
+      "HTTPS://example.org/wiki/Paris_(Texas)", "https://example.org/a?tags[]=blue",
+      "https://example.org/Hello!", "https://example.org/Read", "https://example.org/More",
+      ...Array.from({ length: 40 }, (_, n) => "https://example.org/source/" + n), "https://example.org/Last!"];
+    const text = `  [notes](${addresses[0]})\n<svg>${addresses[1]}.</svg>\n(${addresses[2]}), [${addresses[3]}].\n  agenc://orders/42  ` +
+      `[title](${addresses[4]}). “${addresses[5]}” and ${addresses[6]}…\n${addresses.slice(7).join("\n")}`;
     await act(async () => root.render(createElement(DeliveryText, { text })));
     expect(dom.document.body.textContent).toBe(text);
     const links = dom.document.querySelectorAll(".market-inline-link");
@@ -54,4 +57,11 @@ it("opens only the exact addresses inside a selectable delivery", async () => {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();
   }
+});
+
+it("bounds the number of interactive links without losing any of a long delivery", () => {
+  const text = "https://example.org/source\n".repeat(1000);
+  const html = renderToStaticMarkup(createElement(DeliveryText, { text }));
+  expect(html.match(/market-inline-link/g)).toHaveLength(256);
+  expect(html.replace(/<[^>]+>/g, "")).toBe(text);
 });

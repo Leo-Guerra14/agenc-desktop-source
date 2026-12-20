@@ -19,15 +19,16 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type Re
 import { tabListKeys } from "../../chatKeyboard.js";
 import { timelineEnabled } from "../../timeline.js";
 import type { JobView } from "../../../../vendor/agenc-wallet/types.js";
-import { AGENC_LIMIT_LINE, REFRESH_SLOWER_LINE, type MarketPlaceUse } from "../../../../shared/market.js";
-import { decideOfferAsk, marketCall, marketMessage, useMarketPanel, type MarketData } from "../../market.js";
+import { AGENC_LIMIT_LINE, REFRESH_SLOWER_LINE, WAITING_FOR_WALLET, type MarketPlaceUse, type WaitingDecision } from "../../../../shared/market.js";
+import { whenWords } from "./plainWords.js";
+import { balancesBusy, decideOfferAsk, marketCall, marketMessage, useMarketPanel, type MarketData } from "../../market.js";
 import { MarketHire, useServices } from "./MarketHire.js";
 import { MarketHome, type MarketProject } from "./MarketHome.js";
 import { MarketIcon } from "./MarketIcon.js";
 import { ReviewLimit } from "./JobReview.js";
 import { MarketJobs, isOpenJob } from "./MarketJobs.js";
 import { MarketTicker } from "./MarketTicker.js";
-import { noteMarketAnswer } from "./chatCardRecords.js";
+import { approvalResult, noteMarketAnswer } from "./chatCardRecords.js";
 import { keepMarketNotice, keepMarketPlace, keptMarketNotice, keptMarketPlace, subscribeMarketNotice } from "./openJobsMemory.js";
 import { takeOutcomeWords, type MarketNotice } from "./takeWords.js";
 import "../../../market.css";
@@ -67,7 +68,7 @@ export function NeedsYou({ data, onDecide, onDecideOffer, onLook, open = () => {
 function Ready({ selection, data, offline, practice, practiceAvailable, chatAgentId, projects, agentPlaces, onNotice, refresh }: {
   selection?: PublicSelection;
   readonly data: MarketData;
-  /** Market cannot reach the network: nothing is read again by itself. */
+  /** Pause automatic service lookups while the panel has stale data. */
   readonly offline: boolean;
   readonly practice: boolean;
   /** Whether this build has practice money at all: an installed one has none. */
@@ -115,9 +116,9 @@ function Ready({ selection, data, offline, practice, practiceAvailable, chatAgen
 
   const decide = useCallback(
     async (approvalId: string, approve: boolean) => {
-      await marketCall("approvals.decide", { approvalId, approve });
-      noteMarketAnswer(approvalId, approve);
+      const { job } = await marketCall("approvals.decide", { approvalId, approve });
       refresh();
+      noteMarketAnswer(approvalId, approvalResult(job));
     },
     [refresh],
   );
@@ -173,8 +174,8 @@ function Ready({ selection, data, offline, practice, practiceAvailable, chatAgen
       {/* A press or a key in Hire is the person using it: the list goes on keeping current (`HIRE_FOLLOW_MS`). */}
       <div className="market-place" role="tabpanel" id="market-place-hire" aria-labelledby="market-tab-hire" hidden={place !== "hire"}
         onPointerDown={search.attend} onKeyDown={search.attend}>
-        <MarketHire key={data.overview.network + data.overview.main.address} walletScope={data.overview.network + ":" + data.overview.main.address} search={search} agents={data.overview.agents} chatAgentId={chatAgentId} usdcEnabled={data.overview.usdcEnabled} postCost={data.overview.postCost ?? null}
-          refresh={refresh} onHired={showJob} />
+        <MarketHire main={data.overview.main} key={data.overview.network + data.overview.main.address} walletScope={data.overview.network + ":" + data.overview.main.address} search={search} agents={data.overview.agents} chatAgentId={chatAgentId} offline={offline} rpcBusy={balancesBusy(data.overview)} usdcEnabled={data.overview.usdcEnabled} postCost={data.overview.postCost ?? null}
+          shown={hireShown} refresh={refresh} onHired={showJob} />
       </div>
       <div className="market-place" role="tabpanel" id="market-place-jobs" aria-labelledby="market-tab-jobs" hidden={place !== "jobs"}>
         <MarketJobs selectedTask={selection?.kind === "task" ? selection.id : undefined} data={data} role={role} onRole={setRole} focusJobId={focusJobId} onFocused={clearFocus}
@@ -204,6 +205,20 @@ function Waiting({ text }: { readonly text: string }) {
   );
 }
 
+export function DecisionWaits({ waits, data }: { waits: readonly WaitingDecision[]; data: MarketData | null }) {
+  return <div className="market-banner" role="status">
+    <div>
+      <strong>The wallet update is waiting for an answer.</strong>
+      {waits.map(({ action, jobId, since }, i) => {
+        const job = jobId && (data?.buying.find(job => job.id === jobId) ?? data?.working.find(job => job.id === jobId));
+        return <p key={i}>{action}{job ? ` for “${jobTitle(job.title)}”` : ""}.
+          {since === null ? " Start time unknown." : ` Waiting since ${whenWords(since)}.`}</p>;
+      })}
+      <p>Check Jobs or USDC credits on Home before trying again. If the wait continues after paid work ends, restart your computer.</p>
+    </div>
+  </div>;
+}
+
 export function MarketPane({ projects = [] }: { readonly projects?: readonly MarketProject[] } = {}) {
   const { host, data, loadError, refresh, setNetwork, retry } = useMarketPanel();
   /** The money being switched to, while it opens. */
@@ -231,6 +246,7 @@ export function MarketPane({ projects = [] }: { readonly projects?: readonly Mar
   const sendPaused = !practice && pause && pause.resetAt > Date.now();
   const limitLine = sendPaused ? pause.message : host.agencLimitReached ? AGENC_LIMIT_LINE : null;
   const offline = host.status === "ready" && data !== null && (data.overview.offline || loadError !== null);
+  const busy = offline && balancesBusy(data.overview);
   const switchTo = (network: "mainnet" | "sandbox"): void => {
     if (network === host.network) return;
     setSwitching(network);
@@ -244,7 +260,7 @@ export function MarketPane({ projects = [] }: { readonly projects?: readonly Mar
           <MarketIcon />
           <h1>Market</h1>
           {practice && <span className="market-chip">practice money</span>}
-          {offline && !sendPaused && <span className="market-warn" role="status">Offline</span>}
+          {offline && !sendPaused && <span className="market-warn" role="status">{busy ? "Busy" : "Offline"}</span>}
         </div>
         {/* Practice chosen on a build that cannot run it still needs the way back to real money. */}
         {(host.practiceAvailable || practice) && (
@@ -262,6 +278,8 @@ export function MarketPane({ projects = [] }: { readonly projects?: readonly Mar
         <p className="market-subtitle market-subtitle-limit" role="status">
           {limitLine}{offline && sendPaused ? " Balances may be out of date." : ""}
         </p>
+      ) : busy ? (
+        <p className="market-subtitle">The connection is at its limit for a moment. Amounts may be a little old.</p>
       ) : (
         <p className="market-subtitle">
           {host.refreshesSlower === true && !practice ? `${REFRESH_SLOWER_LINE} ` : ""}
@@ -276,7 +294,10 @@ export function MarketPane({ projects = [] }: { readonly projects?: readonly Mar
         </p>
       )}
 
-      {!practice && host.status === "ready" && host.message && <div className="market-banner" role="status">
+      {!practice && host.status === "ready" && !!host.waitingDecisions?.length &&
+        <DecisionWaits waits={host.waitingDecisions} data={data} />}
+      {!practice && host.status === "ready" && host.message &&
+        !(host.waitingDecisions?.length && host.message === WAITING_FOR_WALLET) && <div className="market-banner" role="status">
         <span>Wallet update. {marketMessage(host.message)}</span>
         {data && !data.jobsStale && data.working.filter(job => !data.staleJobIds?.has(job.id) &&
           (job.status === "working" || job.status === "changes_requested" || job.sending ||

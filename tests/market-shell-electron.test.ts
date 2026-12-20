@@ -175,14 +175,14 @@ const TOAST = String.raw`
     await settle(200);
     if (!card()) throw new Error("Lost visible approvals on a transient read failure.");
     window.failPage = false;
-    press("Approve");
+    press("Approve $0.25 from your main balance");
     await settle(40);
     out.whileApproving = card();
     for (let tries = 0; tries < 40 && !card()?.asks.includes("Logo Ideas"); tries++) await settle(25);
     out.nextAtOnce = card();
     await ready("Logo Ideas");
     out.next = card();
-    press("Approve");
+    press("Approve $0.25 from your main balance");
     await settle(600);
     out.refused = card();
     out.decided = decided;
@@ -744,7 +744,7 @@ describe("the hire card over a chat", () => {
   it("answers one hire at a time, brings the next one ready to answer, and says why a yes was refused", async () => {
     const result = await runPage("toast", TOAST);
     expect(result.error).toBeUndefined();
-    expect(result.first).toEqual({ asks: "My assistant wants to hire Haiku Writer", buttons: ["Approve", "No thanks"], error: null });
+    expect(result.first).toEqual({ asks: "My assistant wants to hire Haiku Writer", buttons: ["Approve $0.25 from your main balance", "No thanks"], error: null });
     // The card being answered stays, busy, until the wallet has answered.
     expect(result.whileApproving).toEqual({
       asks: "My assistant wants to hire Haiku Writer",
@@ -752,13 +752,13 @@ describe("the hire card over a chat", () => {
       error: null,
     });
     // The next hire takes no answer for a moment, so a second click meant for the first card cannot approve it.
-    expect(result.nextAtOnce).toEqual({ asks: "My assistant wants to hire Logo Ideas", buttons: ["Approve (disabled)", "No thanks (disabled)"], error: null });
+    expect(result.nextAtOnce).toEqual({ asks: "My assistant wants to hire Logo Ideas", buttons: ["Approve $0.25 from your main balance (disabled)", "No thanks (disabled)"], error: null });
     // Then it is ready to be answered, not busy with the last one's answer.
-    expect(result.next).toEqual({ asks: "My assistant wants to hire Logo Ideas", buttons: ["Approve", "No thanks"], error: null });
+    expect(result.next).toEqual({ asks: "My assistant wants to hire Logo Ideas", buttons: ["Approve $0.25 from your main balance", "No thanks"], error: null });
     // A yes the balance cannot cover: the hire is still waiting, and the card says why.
     expect(result.refused).toEqual({
       asks: "My assistant wants to hire Logo Ideas",
-      buttons: ["Approve", "No thanks"],
+      buttons: ["Approve $0.25 from your main balance", "No thanks"],
       error: "There is not enough in your balance for this hire.",
     });
     expect(result.decided).toEqual([["a", true], ["b", true]]);

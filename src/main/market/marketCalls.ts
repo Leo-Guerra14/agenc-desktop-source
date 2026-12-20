@@ -33,6 +33,7 @@ import { storedUsdc } from "./sellerToolTerms.js";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { z } from "zod";
 import { validListingPeriod, type MarketNetwork } from "../../shared/market.js";
 
 export type CallTool = "market_offer" | "market_hire" | "market_post";
@@ -52,6 +53,8 @@ export interface CallRecord {
   readonly network: MarketNetwork;
   readonly agentId: string;
   readonly callId: string;
+  /** Explicit purchase ID scoped to the chat, even across a model retry with a new call ID. */
+  readonly operation?: string;
   /** What the call asks, its arguments normalized (`askFingerprint`). Empty for a record kept before it was. */
   readonly ask: string;
   state: CallState;
@@ -123,6 +126,20 @@ const STATES: ReadonlySet<string> = new Set<CallState>(["asked", "sending", "unk
 const OFFER_OUTCOMES: ReadonlySet<string> = new Set(["listed", "done", "pending", "waiting", "draft", "refused", "declined", "unknown"]);
 /** Where a hire or a request may stand on disk: it is written first as going out. */
 const SPEND_STATES: ReadonlySet<string> = new Set<CallState>(["sending", "unknown", "sent", "final"]);
+const operationId = z.string().uuid();
+
+// With only an operation ID, marketTools keeps a definite refusal as "asked".
+// The same terms can be retried under that key, but no answer is outstanding.
+function retryableRefusal(record: Partial<CallRecord>): boolean {
+  if (record.state !== "asked" || record.tool === "market_offer" || record.operation !== undefined ||
+      !record.callId?.startsWith("op:") || record.sentAt === undefined || !/^[a-f0-9]{32}$/.test(record.ask ?? "")) return false;
+  const id = record.callId.slice(3);
+  return id === id.toLowerCase() && operationId.safeParse(id).success;
+}
+
+function settledCall(record: CallRecord): boolean {
+  return record.state === "sent" || record.state === "final" || retryableRefusal(record);
+}
 
 const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
 
@@ -167,7 +184,7 @@ function wellFormed(record: Partial<CallRecord>): boolean {
     // Once it went out it is recognised by what it asked for.
     if ((state === "sending" || state === "unknown" || state === "sent") && record.intent === undefined) return false;
   } else {
-    if (!SPEND_STATES.has(state as string) || record.intent !== undefined) return false;
+    if ((!SPEND_STATES.has(state as string) && !retryableRefusal(record)) || record.intent !== undefined) return false;
   }
   if (state === "final") return record.compacted === true ? record.result === undefined : isAnswer(tool as string, record.result);
   return record.result === undefined && record.compacted === undefined;
@@ -185,6 +202,7 @@ function parseBook(text: string): CallRecord[] | null {
   if (book === null || typeof book !== "object" || book.version !== 1 || !Array.isArray(book.calls)) return null;
   const records: CallRecord[] = [];
   const keys = new Set<string>();
+  const operations = new Set<string>();
   for (const entry of book.calls) {
     const record = entry as Partial<CallRecord> | null;
     if (record === null || typeof record !== "object") return null;
@@ -201,6 +219,18 @@ function parseBook(text: string): CallRecord[] | null {
       (record.instance !== undefined && (typeof record.instance !== "string" || record.instance.length === 0)) ||
       !wellFormed(record)
     ) return null;
+    if (record.operation !== undefined) {
+      // Both identities use callIdentity's escaped chat prefix. A damaged or
+      // ambiguous mapping must never send a retry under a second wallet key.
+      const { operation } = record;
+      const split = callId.indexOf(":");
+      if (tool === "market_offer" || !record.ask || typeof operation !== "string" || split <= 0 ||
+          !operation.startsWith(callId.slice(0, split + 1))) return null;
+      const id = operation.slice(split + 1);
+      const binding = callKey(network, agentId, operation);
+      if (id !== id.toLowerCase() || !operationId.safeParse(id).success || operations.has(binding)) return null;
+      operations.add(binding);
+    }
     keys.add(key);
     records.push({ ...(record as CallRecord), ask: record.ask ?? "", createdAt: record.createdAt ?? updatedAt });
   }
@@ -268,6 +298,13 @@ export class MarketCallBook {
     return this.#records.get(key);
   }
 
+  purchase(network: MarketNetwork, agentId: string, operation: string): CallRecord | undefined {
+    for (const record of this.#records.values()) {
+      if (record.network === network && record.agentId === agentId && record.operation === operation) return record;
+    }
+    return undefined;
+  }
+
   /** How many records are kept, all agents and both kinds of money together. */
   get size(): number {
     return this.#records.size;
@@ -317,7 +354,7 @@ export class MarketCallBook {
   /** Records of one agent that are not settled: under way, waiting, or of unknown outcome. */
   open(agentId: string, since = 0): CallRecord[] {
     return [...this.#records.values()].filter((record) =>
-      record.agentId === agentId && (record.state === "asked" || record.state === "sending" || record.state === "unknown") && record.updatedAt >= since);
+      record.agentId === agentId && !settledCall(record) && record.updatedAt >= since);
   }
 
   /**
@@ -329,7 +366,7 @@ export class MarketCallBook {
     const now = this.#now();
     const settled = new Map<string, CallRecord[]>();
     for (const [key, record] of this.#records) {
-      if (record.state !== "final" && record.state !== "sent") continue;
+      if (!settledCall(record)) continue;
       if (now - record.updatedAt > IDENTITY_KEPT_MS) {
         this.#records.delete(key);
         continue;

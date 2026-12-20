@@ -24,10 +24,10 @@ import type {
 } from "../../vendor/agenc-wallet/types.js";
 import { approvalFromMain, APPROVAL_REQUIRED, fundingApprovalText, STILL_SAVING, receiptAmount, usdcUnits, type MarketEarnsNotBack } from "../../shared/market.js";
 import { listAllJobs } from "../../shared/marketJobs.js";
-import { chatsForLiveCards, noteMarketAnswer } from "./components/market/chatCardRecords.js";
+import { approvalResult, chatsForLiveCards, noteChatCardOutcome, noteMarketAnswer, replaceWorkRecord } from "./components/market/chatCardRecords.js";
 import { READ_GAP_MS, rereadMs } from "./components/market/readPace.js";
 import { verifyFileBytes } from "./components/market/readDeliveryPart.js";
-import { keepShownSubmits } from "./components/market/workQuoteExpiry.js";
+import { dismissedWork, keepWorkCards, withWorkOutcomes, workNeedsAnswer, workSlot, type WorkCard } from "./components/market/workQuoteExpiry.js";
 import { keepUsdc } from "./components/market/lastUsdc.js";
 import { isWindowVisible, onWindowShown, onWindowVisibility } from "./windowVisibility.js";
 import { watchMarketScreen } from "./marketPresence.js";
@@ -94,6 +94,7 @@ export async function marketCall<M extends WalletMethod>(
   method: M,
   params: MethodParams<M>,
 ): Promise<MethodResult<M>> {
+  if (method === "work.decide") feed?.answerWork((params as MethodParams<"work.decide">).id);
   const answer = await window.agenc.marketCall(method, params);
   if (!answer.ok) {
     const { code, retryable } = answer.error;
@@ -119,6 +120,11 @@ const OFF: MarketHostState = {
   agentId: null,
 };
 
+/** Older wallets report only offline. Keep the same safety checks for both cases. */
+export function balancesBusy(overview: WalletOverview): boolean {
+  return overview.offline && "rpcBusy" in overview && overview.rpcBusy === true;
+}
+
 export interface MarketData {
   readonly inbox?: readonly import("../../vendor/agenc-wallet/business.js").JobAction[];
   readonly recovery?: import("../../vendor/agenc-wallet/business.js").RecoveryView | null;
@@ -127,8 +133,9 @@ export interface MarketData {
   /** Show the overview a transfer already read, without requesting another panel refresh. */
   readonly applyOverview?: (overview: WalletOverview) => void;
   readonly approvals: readonly ApprovalView[];
+  /** This wallet's live and lapsed work cards. */
+  readonly workAsks?: readonly WorkCard[];
   /** Changes to services that chats' agents asked for, waiting for a yes (`market_offer`). */
-  readonly workAsks?: readonly WorkerQuote[];
   readonly offerAsks?: readonly MarketOfferAsk[];
   /** Agents whose Earns could not come back on after Market started again, waiting for the person (0.1.22 H2). */
   readonly earnsNotBack?: readonly EarnsNotBackRow[];
@@ -304,7 +311,7 @@ let shownHost: MarketHostState | null = null;
 const unread: Pick<MarketPanelState, "data" | "loadError"> = { data: null, loadError: null };
 let shownRead = unread;
 
-function resting(): boolean {
+export function resting(): boolean {
   return !isWindowVisible() || (shownHost?.backgroundPolling === false && !document.hasFocus());
 }
 
@@ -519,9 +526,45 @@ function createMarketFeed() {
 
     // work.pending checks the chain on the wallet's own cache interval.
     // Coalesce work events independently of the balance and job list reads.
+    const answered = new Set<string>();
     const work = queueReader(() => marketCall("work.pending", {}), quotes => {
-      if (Array.isArray(quotes)) update({ workAsks: keepShownSubmits(state.workAsks ?? [], quotes) });
+      if (Array.isArray(quotes)) update({ workAsks: keepWorkCards(state.workAsks ?? [], quotes, answered) });
     });
+    // Both surfaces share this lock and the result, even if the initiating view goes away.
+    const dismiss = async (id: string) => {
+      const old = state.workAsks?.find(q => q.id === id);
+      if (!old || !(old.expiresAt <= Date.now()) || answered.has(id) || old.price === "asking" || dismissedWork.has(id)) return;
+      answered.add(id);
+      const reply = await window.agenc.marketCall("work.dismiss", { id }).catch(() => null);
+      answered.delete(id);
+      if (!reply?.ok && reply?.error.code !== "WORK_ENDED") return;
+      dismissedWork.add(id);
+      noteChatCardOutcome(id, "declined", "You said no. Nothing was done.");
+      if (active) update({ workAsks: state.workAsks?.filter(q => q.id !== id) });
+    };
+    const reprice = async (id: string): Promise<boolean> => {
+      const old = state.workAsks?.find(q => q.id === id);
+      if (!old || old.expiresAt > Date.now() || answered.has(id) || dismissedWork.has(id) || !workNeedsAnswer(old, Date.now())) return false;
+      const replace = (card: WorkCard) => update({ workAsks: state.workAsks?.map(q => q.id === id ? card : q) });
+      replace({ ...old, price: "asking" });
+      const reply = await window.agenc.marketCall("work.requote", { id }).catch(() => null);
+      if (!active || dismissedWork.has(id)) return false;
+      if (!reply?.ok) {
+        const ended = reply?.error.code === "WORK_ENDED";
+        replace({ ...old, price: ended ? "ended" : "retry", reason: ended ? reply.error.message : "Could not get a new price. Try again." });
+        return false;
+      }
+      const next = reply.result as WorkerQuote;
+      replaceWorkRecord(id, next.id, next.expiresAt);
+      const session = state.chats[id];
+      update({
+        ...(session && { chats: { ...state.chats, [next.id]: session } }),
+        workAsks: state.workAsks?.map(q => q.id === id ? { ...next, slot: workSlot(old) } : q),
+      });
+      // Invalidate any snapshot taken before the reply.
+      work.request();
+      return true;
+    };
     const workGate = createReadGate({ run: work.request, visible: () => true, gapMs: () => PERSON_READ_GAP_MS });
     const inboxGate = createReadGate({
       run: inbox.request, visible: () => true,
@@ -768,6 +811,7 @@ function createMarketFeed() {
     if (state.overview) notBack.request();
     void refresh(true);
     return {
+      reprice, dismiss, answerWork: (id: string) => answered.add(id),
       showOverview, showJob, schedule, readCards, refresh: () => { void refresh(true); },
       stop() {
         active = false;
@@ -822,6 +866,9 @@ function createMarketFeed() {
   };
   return {
     get state() { return state; },
+    reprice: (id: string) => wallet?.reprice(id),
+    dismiss: (id: string) => wallet?.dismiss(id),
+    answerWork: (id: string) => wallet?.answerWork(id),
     readCards: () => wallet?.readCards(),
     refresh: () => wallet?.refresh(),
     retry: () => readHost(window.agenc.marketRetry()),
@@ -863,6 +910,9 @@ function createMarketFeed() {
 }
 
 let feed: ReturnType<typeof createMarketFeed> | undefined;
+export function dismissWork(id: string) { return feed?.dismiss(id); }
+export function newWorkPrice(id: string) { return feed?.reprice(id); }
+
 function useMarketSnapshot(enabled: boolean, panel: boolean) {
   const [snapshot, setSnapshot] = useState(() => enabled && feed ? feed.state : emptyMarket);
   useEffect(() => {
@@ -870,7 +920,8 @@ function useMarketSnapshot(enabled: boolean, panel: boolean) {
     feed ??= createMarketFeed();
     return feed.subscribe(setSnapshot, panel);
   }, [enabled, panel]);
-  return enabled ? snapshot : emptyMarket;
+  const workAsks = useMemo(() => withWorkOutcomes(snapshot.workAsks ?? [], snapshot.working), [snapshot.workAsks, snapshot.working]);
+  return useMemo(() => enabled ? { ...snapshot, workAsks } : emptyMarket, [enabled, snapshot, workAsks]);
 }
 
 function useWalletCards(state: MarketSnapshot) {
@@ -898,7 +949,7 @@ export function jobsWaitingForPerson(buying: readonly JobView[], working: readon
 }
 
 export function marketWaitingCount(pending: Pick<ReturnType<typeof useMarketApprovals>, "approvals" | "workAsks" | "offerAsks" | "deliveries"> & {workerSetup?:readonly unknown[]}) {
-  return (pending.workerSetup?.length ?? 0) + pending.approvals.length + pending.offerAsks.filter((ask) => ask.underWay !== true).length + pending.workAsks.length + pending.deliveries;
+  return (pending.workerSetup?.length ?? 0) + pending.approvals.length + pending.offerAsks.filter((ask) => ask.underWay !== true).length + pending.workAsks.filter(q => workNeedsAnswer(q, Date.now())).length + pending.deliveries;
 }
 
 /**
@@ -959,7 +1010,7 @@ export function useMarketApprovals(enabled: boolean): {
       // (not enough money, a price that moved) is said on the card itself.
       try {
         const { job } = await marketCall("approvals.decide", { approvalId, approve });
-        noteMarketAnswer(approvalId, approve);
+        noteMarketAnswer(approvalId, approvalResult(job));
         return job;
       } finally {
         read();
@@ -1033,6 +1084,8 @@ const REFUND_CLOCK_MS = 60_000;
  */
 function stillWhole(whole: JobView, row: JobView): boolean {
   if (whole.id !== row.id || whole.status !== row.status) return false;
+  // For a shortened payable delivery the key already compares everything except the look time.
+  if (row.task && row.status === "delivered" && row.canApprove && row.role === "buying") return false;
   if (whole.updatedAt >= row.updatedAt) return true;
   return whole.autoRefundAt !== null && row.autoRefundAt !== null && whole.autoRefundAt !== row.autoRefundAt &&
     Math.abs(whole.autoRefundAt - row.autoRefundAt) < REFUND_CLOCK_MS &&
@@ -1053,6 +1106,10 @@ export function wholeJobOf(
 }
 
 function wholeJobKey(job: JobView): string {
+  if (job.task && job.status === "delivered" && job.canApprove && job.role === "buying") {
+    const { updatedAt, ...delivery } = job;
+    return JSON.stringify(delivery);
+  }
   return `${job.id} ${job.updatedAt} ${job.status}`;
 }
 
