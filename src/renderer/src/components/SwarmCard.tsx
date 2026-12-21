@@ -350,14 +350,81 @@ function LaneStats({ lane }: { readonly lane: AgentLane }): ReactNode {
   return <span className="swarm-lane-stats">{parts.join(" · ")}</span>;
 }
 
-function Lane({ lane }: { readonly lane: AgentLane }): ReactNode {
-  const [open, setOpen] = useState(false);
+export type AgentStackFilter = "all" | "running" | "failed";
+
+export interface AgentStackCounts {
+  readonly all: number;
+  readonly running: number;
+  readonly failed: number;
+}
+
+export function shouldShowAgentStackFilters(lanes: readonly AgentLane[]): boolean {
+  return lanes.length >= 3;
+}
+
+export function agentStackCounts(lanes: readonly AgentLane[]): AgentStackCounts {
+  let running = 0;
+  let failed = 0;
+  for (const lane of lanes) {
+    if (lane.state === "running") running += 1;
+    if (lane.failed === true) failed += 1;
+  }
+  return { all: lanes.length, running, failed };
+}
+
+export function filterAgentLanes(
+  lanes: readonly AgentLane[],
+  filter: AgentStackFilter,
+): readonly AgentLane[] {
+  if (filter === "all") return lanes;
+  if (filter === "running") return lanes.filter((lane) => lane.state === "running");
+  return lanes.filter((lane) => lane.failed === true);
+}
+
+export function toggleExpandedLaneId(
+  expanded: ReadonlySet<string>,
+  laneId: string,
+): ReadonlySet<string> {
+  const next = new Set(expanded);
+  if (next.has(laneId)) next.delete(laneId);
+  else next.add(laneId);
+  return next;
+}
+
+export function agentLaneOutputById(
+  lanes: readonly AgentLane[],
+  laneId: string,
+): string | undefined {
+  return lanes.find((lane) => lane.id === laneId)?.output;
+}
+
+function Lane({
+  lane,
+  open: controlledOpen,
+  onToggle,
+}: {
+  readonly lane: AgentLane;
+  readonly open?: boolean;
+  readonly onToggle?: () => void;
+}): ReactNode {
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
+  const open = controlledOpen ?? uncontrolledOpen;
   const expandable = lane.output !== undefined && lane.output.length > 0;
+  const handleToggle = () => {
+    if (!expandable) return;
+    if (onToggle) onToggle();
+    else setUncontrolledOpen((value) => !value);
+  };
   return (
-    <div className={`swarm-lane ${lane.state}${lane.failed === true ? " err" : ""}`}>
+    <div
+      className={`swarm-lane ${lane.state}${lane.failed === true ? " err" : ""}`}
+      data-lane-id={lane.id}
+    >
       <button
+        type="button"
         className="swarm-lane-head"
-        onClick={() => expandable && setOpen((value) => !value)}
+        aria-expanded={expandable ? open : undefined}
+        onClick={handleToggle}
       >
         <LaneDot
           running={lane.state === "running"}
@@ -371,7 +438,7 @@ function Lane({ lane }: { readonly lane: AgentLane }): ReactNode {
         <LaneStats lane={lane} />
       </button>
       {open && lane.output !== undefined && (
-        <pre className="swarm-lane-out">{lane.output}</pre>
+        <pre className="swarm-lane-out" data-lane-id={lane.id}>{lane.output}</pre>
       )}
     </div>
   );
@@ -381,17 +448,71 @@ function Lane({ lane }: { readonly lane: AgentLane }): ReactNode {
 export function AgentStack({
   items,
   turnOver,
+  lanesOverride,
+  initialFilter = "all",
+  initialExpandedIds,
 }: {
   readonly items: readonly ToolItem[];
   readonly turnOver: boolean;
+  readonly lanesOverride?: readonly AgentLane[];
+  readonly initialFilter?: AgentStackFilter;
+  readonly initialExpandedIds?: readonly string[];
 }): ReactNode {
-  const lanes = agentLanesFrom(items, turnOver);
+  const [filter, setFilter] = useState<AgentStackFilter>(initialFilter);
+  const [expandedIds, setExpandedIds] = useState<ReadonlySet<string>>(
+    () => new Set(initialExpandedIds ?? []),
+  );
+  const lanes = lanesOverride ?? agentLanesFrom(items, turnOver);
   if (lanes.length === 0) return null;
+
+  const showFilters = shouldShowAgentStackFilters(lanes);
+  const activeFilter: AgentStackFilter = showFilters ? filter : "all";
+  const counts = agentStackCounts(lanes);
+  const visibleLanes = filterAgentLanes(lanes, activeFilter);
+
   return (
     <div className="agent-stack">
-      {lanes.map((lane) => (
-        <Lane key={lane.id} lane={lane} />
-      ))}
+      {showFilters && (
+        <div className="agent-stack-filters" role="group" aria-label="Filter agents">
+          {(["all", "running", "failed"] as const).map((option) => {
+            const label = option === "all" ? "All" : option === "running" ? "Running" : "Failed";
+            const count = counts[option];
+            const active = activeFilter === option;
+            return (
+              <button
+                key={option}
+                type="button"
+                className={`agent-stack-filter${active ? " active" : ""}`}
+                aria-pressed={active}
+                onClick={() => setFilter(option)}
+              >
+                {label} ({count})
+              </button>
+            );
+          })}
+        </div>
+      )}
+      {visibleLanes.length > 0 ? (
+        visibleLanes.map((lane) => (
+          <Lane
+            key={lane.id}
+            lane={lane}
+            open={expandedIds.has(lane.id)}
+            onToggle={() => setExpandedIds((prev) => toggleExpandedLaneId(prev, lane.id))}
+          />
+        ))
+      ) : (
+        <div className="agent-stack-empty" role="status">
+          <span>No {activeFilter === "running" ? "running" : "failed"} agents.</span>
+          <button
+            type="button"
+            className="agent-stack-reset"
+            onClick={() => setFilter("all")}
+          >
+            Show all ({counts.all})
+          </button>
+        </div>
+      )}
     </div>
   );
 }
