@@ -1,6 +1,7 @@
-import { createElement } from "react";
+import { act, createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { installMiniDom, MiniEvent } from "../../../../tests/helpers/mini-dom.js";
 import {
   DIAGRAM_KEYBOARD_HELP,
   RichDiagram,
@@ -84,5 +85,42 @@ describe("diagram keyboard zoom", () => {
     expect(viewportTags(html)).toHaveLength(0);
     expect(html).not.toContain(DIAGRAM_KEYBOARD_HELP);
     expect(html).not.toContain("aria-keyshortcuts");
+  });
+});
+
+describe("diagram keyboard Fit scroll reset", () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it("resets viewport scrollLeft and scrollTop when the focused Fit shortcut is pressed", async () => {
+    vi.resetModules();
+    const dom = installMiniDom();
+    const { createRoot } = await import("react-dom/client");
+    const { RichDiagram: Diagram } = await import("./RichDiagram.js");
+    const container = dom.document.body.appendChild(dom.document.createElement("div"));
+    const root = createRoot(container as unknown as Element);
+    try {
+      await act(async () => { root.render(createElement(Diagram, { source: SOURCE })); });
+      const viewport = dom.document.querySelector(".rich-diagram-viewport");
+      const zoomIn = dom.document.querySelector('[aria-label="Zoom in diagram"]');
+      expect(viewport).toBeTruthy();
+      expect(zoomIn).toBeTruthy();
+      await act(async () => { zoomIn!.dispatchEvent(new MiniEvent("click")); });
+      expect(dom.document.querySelector(".rich-diagram-zoom-status")?.textContent).not.toBe("Fitted");
+
+      const scrolled = viewport as typeof viewport & { scrollLeft: number; scrollTop: number };
+      scrolled.scrollLeft = 140;
+      scrolled.scrollTop = 90;
+      expect(scrolled.scrollLeft).toBe(140);
+      expect(scrolled.scrollTop).toBe(90);
+
+      viewport!.focus();
+      await act(async () => { viewport!.dispatchEvent(new MiniEvent("keydown", { key: "0" })); });
+
+      expect(scrolled.scrollLeft).toBe(0);
+      expect(scrolled.scrollTop).toBe(0);
+      expect(dom.document.querySelector(".rich-diagram-zoom-status")?.textContent).toBe("Fitted");
+    } finally {
+      await act(async () => { root.unmount(); });
+    }
   });
 });
