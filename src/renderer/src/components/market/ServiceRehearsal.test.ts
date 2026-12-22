@@ -102,8 +102,10 @@ describe("service rehearsal sample file count", () => {
         field.dispatchEvent(new MiniEvent(field.localName === "select" ? "change" : "input"));
       });
     };
+    // Hashing and rehearsal finish after the event handler returns, so poll
+    // outside act(); waiting inside act() can time out before React flushes.
     const settle = async (check: () => void) => {
-      await act(async () => { await vi.waitFor(check); });
+      await vi.waitFor(check);
     };
 
     try {
