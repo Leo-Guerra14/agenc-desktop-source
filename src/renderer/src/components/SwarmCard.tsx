@@ -381,50 +381,14 @@ export function filterAgentLanes(
   return lanes.filter((lane) => lane.failed === true);
 }
 
-export function toggleExpandedLaneId(
-  expanded: ReadonlySet<string>,
-  laneId: string,
-): ReadonlySet<string> {
-  const next = new Set(expanded);
-  if (next.has(laneId)) next.delete(laneId);
-  else next.add(laneId);
-  return next;
-}
-
-export function agentLaneOutputById(
-  lanes: readonly AgentLane[],
-  laneId: string,
-): string | undefined {
-  return lanes.find((lane) => lane.id === laneId)?.output;
-}
-
-function Lane({
-  lane,
-  open: controlledOpen,
-  onToggle,
-}: {
-  readonly lane: AgentLane;
-  readonly open?: boolean;
-  readonly onToggle?: () => void;
-}): ReactNode {
-  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
-  const open = controlledOpen ?? uncontrolledOpen;
+function Lane({ lane }: { readonly lane: AgentLane }): ReactNode {
+  const [open, setOpen] = useState(false);
   const expandable = lane.output !== undefined && lane.output.length > 0;
-  const handleToggle = () => {
-    if (!expandable) return;
-    if (onToggle) onToggle();
-    else setUncontrolledOpen((value) => !value);
-  };
   return (
-    <div
-      className={`swarm-lane ${lane.state}${lane.failed === true ? " err" : ""}`}
-      data-lane-id={lane.id}
-    >
+    <div className={`swarm-lane ${lane.state}${lane.failed === true ? " err" : ""}`}>
       <button
-        type="button"
         className="swarm-lane-head"
-        aria-expanded={expandable ? open : undefined}
-        onClick={handleToggle}
+        onClick={() => expandable && setOpen((value) => !value)}
       >
         <LaneDot
           running={lane.state === "running"}
@@ -438,7 +402,7 @@ function Lane({
         <LaneStats lane={lane} />
       </button>
       {open && lane.output !== undefined && (
-        <pre className="swarm-lane-out" data-lane-id={lane.id}>{lane.output}</pre>
+        <pre className="swarm-lane-out">{lane.output}</pre>
       )}
     </div>
   );
@@ -450,18 +414,13 @@ export function AgentStack({
   turnOver,
   lanesOverride,
   initialFilter = "all",
-  initialExpandedIds,
 }: {
   readonly items: readonly ToolItem[];
   readonly turnOver: boolean;
   readonly lanesOverride?: readonly AgentLane[];
   readonly initialFilter?: AgentStackFilter;
-  readonly initialExpandedIds?: readonly string[];
 }): ReactNode {
   const [filter, setFilter] = useState<AgentStackFilter>(initialFilter);
-  const [expandedIds, setExpandedIds] = useState<ReadonlySet<string>>(
-    () => new Set(initialExpandedIds ?? []),
-  );
   const lanes = lanesOverride ?? agentLanesFrom(items, turnOver);
   if (lanes.length === 0) return null;
 
@@ -494,12 +453,7 @@ export function AgentStack({
       )}
       {visibleLanes.length > 0 ? (
         visibleLanes.map((lane) => (
-          <Lane
-            key={lane.id}
-            lane={lane}
-            open={expandedIds.has(lane.id)}
-            onToggle={() => setExpandedIds((prev) => toggleExpandedLaneId(prev, lane.id))}
-          />
+          <Lane key={lane.id} lane={lane} />
         ))
       ) : (
         <div className="agent-stack-empty" role="status">

@@ -4,11 +4,9 @@ import { describe, expect, it } from "vitest";
 import type { ToolItem } from "../sessionProjection.js";
 import {
   AgentStack,
-  agentLaneOutputById,
   agentStackCounts,
   filterAgentLanes,
   shouldShowAgentStackFilters,
-  toggleExpandedLaneId,
   type AgentLane,
 } from "./SwarmCard.js";
 
@@ -79,34 +77,34 @@ describe("AgentStack filters and stable lane ID matching", () => {
     expect(filterAgentLanes(updatedLanes, "failed").map((l) => l.id)).toEqual(["l1", "l2"]);
   });
 
-  it("matches output and expanded state by stable lane ID even when two agents share the same name", () => {
+  it("keeps duplicate agent names as separate lanes and filters them by stable lane ID", () => {
     const duplicateNameLanes: AgentLane[] = [
       { id: "lane-a", name: "researcher", kind: "agent", task: "part 1", state: "done", output: "Output from lane A" },
       { id: "lane-b", name: "researcher", kind: "agent", task: "part 2", state: "done", failed: true, output: "Output from lane B" },
       { id: "lane-c", name: "writer", kind: "agent", task: "part 3", state: "running" },
     ];
 
-    expect(agentLaneOutputById(duplicateNameLanes, "lane-a")).toBe("Output from lane A");
-    expect(agentLaneOutputById(duplicateNameLanes, "lane-b")).toBe("Output from lane B");
+    expect(filterAgentLanes(duplicateNameLanes, "failed").map((lane) => lane.id)).toEqual(["lane-b"]);
+    expect(filterAgentLanes(duplicateNameLanes, "running").map((lane) => lane.id)).toEqual(["lane-c"]);
+    expect(filterAgentLanes(duplicateNameLanes, "all").map((lane) => lane.id)).toEqual(["lane-a", "lane-b", "lane-c"]);
 
-    const expanded = toggleExpandedLaneId(new Set(), "lane-b");
-    expect(expanded.has("lane-b")).toBe(true);
-    expect(expanded.has("lane-a")).toBe(false);
-
-    // Expanding lane-b renders ONLY lane-b's output even though lane-a has the identical name
     const html = renderToStaticMarkup(
       createElement(AgentStack, {
         items: [],
         turnOver: false,
         lanesOverride: duplicateNameLanes,
-        initialExpandedIds: ["lane-b"],
       }),
     );
-    expect(html).toContain('data-lane-id="lane-b">Output from lane B</pre>');
+    expect(html.match(/swarm-lane-name">researcher</g)?.length).toBe(2);
+    expect(html).toContain("part 1");
+    expect(html).toContain("part 2");
+    expect(html).toContain("writer");
+    // Lane disclosure stays collapsed until the lane itself is opened.
     expect(html).not.toContain("Output from lane A");
-
-    // Toggling lane-b again collapses it
-    expect(toggleExpandedLaneId(expanded, "lane-b").size).toBe(0);
+    expect(html).not.toContain("Output from lane B");
+    expect(html).toContain('class="swarm-lane-head"');
+    expect(html).not.toContain("aria-expanded");
+    expect(html).not.toContain("data-lane-id");
   });
 
   it("renders an easy-to-reset empty state when no lanes match the active filter and restores all lanes on All", () => {
