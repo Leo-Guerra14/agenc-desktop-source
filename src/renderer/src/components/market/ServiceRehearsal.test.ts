@@ -1,6 +1,7 @@
-import { createElement } from "react";
+import { act, createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { buttonNamed, installMiniDom, MiniEvent } from "../../../../../tests/helpers/mini-dom.js";
 import {
   RehearsalResultView,
   ServiceRehearsal,
@@ -23,6 +24,10 @@ const B = { name: "report.csv", bytes: 340, sha256: "b".repeat(64) };
 const C = { name: "chart.png", bytes: 5000, sha256: "d".repeat(64) };
 
 describe("service rehearsal sample file count", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   it("uses natural wording for zero, one and several files", () => {
     expect(rehearsalFileCountWords(0)).toBe("No files");
     expect(rehearsalFileCountWords(1)).toBe("1 file");
@@ -74,6 +79,76 @@ describe("service rehearsal sample file count", () => {
       expect(fetchSpy).not.toHaveBeenCalled();
     } finally {
       vi.unstubAllGlobals();
+    }
+  });
+
+  it("clears the prior result and file count when an edit invalidates the rehearsal", async () => {
+    const first = result([A, B, C]);
+    const second = result([B]);
+    const rehearse = vi.fn()
+      .mockResolvedValueOnce(first)
+      .mockResolvedValueOnce(second);
+    const onChange = vi.fn();
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+
+    const dom = installMiniDom();
+    const { createRoot } = await import("react-dom/client");
+    const view = dom.document.body.appendChild(dom.document.createElement("div"));
+    const root = createRoot(view as unknown as Element);
+    const enter = async (field: { value: string; localName: string; dispatchEvent(event: MiniEvent): boolean }, value: string) => {
+      await act(async () => {
+        field.value = value;
+        field.dispatchEvent(new MiniEvent(field.localName === "select" ? "change" : "input"));
+      });
+    };
+    const settle = async (check: () => void) => {
+      await act(async () => { await vi.waitFor(check); });
+    };
+
+    try {
+      await act(async () => {
+        root.render(createElement(ServiceRehearsal, { rehearse, onChange, disabled: false }));
+      });
+      const workflow = new File(["print(1)\n"], "job.py");
+      await act(async () => {
+        const input = view.querySelector("input")!;
+        Object.assign(input, { files: [workflow] });
+        input.dispatchEvent(new MiniEvent("change"));
+      });
+      await settle(() => expect(view.textContent).toContain("job.py"));
+
+      const outputs = view.querySelectorAll("textarea")[0]!;
+      const sample = view.querySelectorAll("textarea")[1]!;
+      await enter(outputs, "report.csv");
+      await enter(sample, "Summarize the sample.");
+      await act(async () => {
+        buttonNamed(dom, "Rehearse")!.dispatchEvent(new MiniEvent("click"));
+      });
+      await settle(() => expect(view.querySelector(".market-rehearsal-file-count")?.textContent).toBe("3 files"));
+      expect(view.textContent).toContain("Rehearsal passed.");
+      expect(view.textContent).toContain("out.txt (12 bytes)");
+      expect(onChange).toHaveBeenCalledWith(first.pin);
+
+      await enter(sample, "Summarize a different sample.");
+      expect(view.querySelector(".market-rehearsal-file-count")).toBeNull();
+      expect(view.textContent).not.toContain("Rehearsal passed.");
+      expect(view.textContent).not.toContain("3 files");
+      expect(view.textContent).not.toContain("out.txt (12 bytes)");
+      expect(onChange).toHaveBeenLastCalledWith(null);
+
+      await act(async () => {
+        buttonNamed(dom, "Rehearse")!.dispatchEvent(new MiniEvent("click"));
+      });
+      await settle(() => expect(view.querySelector(".market-rehearsal-file-count")?.textContent).toBe("1 file"));
+      expect(view.textContent).toContain("report.csv (340 bytes)");
+      expect(view.textContent).not.toContain("3 files");
+      expect(view.textContent).not.toContain("out.txt (12 bytes)");
+      expect(onChange).toHaveBeenLastCalledWith(second.pin);
+      expect(rehearse).toHaveBeenCalledTimes(2);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => root.unmount());
     }
   });
 });
