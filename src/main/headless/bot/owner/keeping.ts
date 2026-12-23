@@ -10,7 +10,7 @@ import { sep } from "node:path";
 import type { AgentView } from "../../../../vendor/agenc-wallet/types.js";
 import { onCard, onlyTapped, TELL, tooSoon } from "../background/chat.js";
 import { BotFailure, type BotContext, type ChatWord, type ToolAnswer, type ToolCall } from "../contract.js";
-import { amountOf, sum, sumWords } from "../money.js";
+import { amountOf, shortSol, sum, sumWords } from "../money.js";
 import { inRun, onceMore } from "../routine.js";
 import { decidedInChat } from "../store/key.js";
 import { COMMAND, decideInChat, moneyComesIn, openScreen, others, plain, TO_BEGIN, when } from "../words.js";
@@ -93,7 +93,7 @@ async function whatIsHere(ctx: BotContext): Promise<Here> {
   const read = view !== null && !view.offline && purses.every(purse => purse.balanceKnown && purse.usdcBalance != null);
   const money = sum([...purses.flatMap(purse => [purse.balance, purse.usdcBalance, purse.usdcHeld]), view?.held].flatMap(amount => amount ? [amountOf(amount)] : []));
   const work = ([[now.jobs.length, "job"], [now.orders.length, "order"], [now.services.length, "service"]] as const).filter(([count]) => count > 0);
-  const words = [`The one that is here ${read ? `has ${money.length ? sumWords(money) : "no money"}` : "could not be asked just now what money it has"}.`,
+  const words = [`The one that is here ${read ? `has ${money.length ? shortSol(sumWords(money)) : "no money"}` : "could not be asked just now what money it has"}.`,
     work.length > 0 && `${listed(work.map(([count, one]) => many(count, one)))} ${work.length === 1 && work[0]![0] === 1 ? "stops" : "stop"} with it.`,
     now.deposits.length > 0 && `The deposit of ${sumWords(now.deposits)} for work in hand is lost when nobody delivers it.`].filter(Boolean).join(" ");
   const opens = !readBackupNote(new Home(ctx.paths)) ? "nothing" : ctx.chat ? "backup" : "passphrase";

@@ -4,6 +4,8 @@ import {Place} from './place.mjs';
 import {JOURNEYS} from './journeys.mjs';
 import './rehearsal.mjs';
 import './page.mjs';
+import './chat.mjs';
+import './more.mjs';
 
 const spec=JSON.parse(process.argv[2]),{journey,at,who,what}=spec,{env}=process;
 const p=await Place.open({say:t=>{if(env.TALK)console.error(t);}}),{bench}=p,{kit,sdk}=bench.p;

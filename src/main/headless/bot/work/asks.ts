@@ -9,6 +9,8 @@ import { OUTPUT_AGREEMENT_CRITERION } from "../../../../vendor/agenc-wallet/job-
 import type { Money, WorkerQuote } from "../../../../vendor/agenc-wallet/types.js";
 import { BotFailure, NoAnswer, type Amount, type Ask, type AskEnd, type AskHandler, type BotContext, type OwnerRun, type Quote, type QuoteAnswer } from "../contract.js";
 import { amountOf, sol, sum, sumWords, words } from "../money.js";
+import { Home } from "../owner/home.js";
+import { restoreSettled } from "../owner/restored.js";
 import { inChat, moneyComesIn, plain, quoted, STOPPED, when } from "../words.js";
 import { lettingIn } from "./hand.js";
 import { faster, unused, walletJob, type Keeper } from "./keeper.js";
@@ -16,6 +18,8 @@ import type { Row } from "./journal.js";
 import { agreedOutputs, listed, refusedReason, unitsOf, type RefusedJob } from "./rules.js";
 
 export interface WorkAsk { job: string; task: string }
+/** `task`: the one job that was named in the chat, the registration is for it alone. Without one the bot takes jobs from then on, whatever becomes of any. */
+export interface RegisterAsk { task?: string }
 
 const print = (...parts: unknown[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 32);
 const some = (money: Money) => unitsOf(money) > 0n;
@@ -37,6 +41,10 @@ function notOpen(refused: RefusedJob | null): string {
   if (refused.code === "unavailable") throw new NoAnswer(`${why} Try again in a moment.`);
   return `This job cannot be taken any more. ${why}`;
 }
+
+/** Nothing is at a job's address. Right after it was posted that can be for a minute, so it is no end. */
+export const notThere = (task: string, why = "the address is wrong or the job is over"): BotFailure =>
+  new BotFailure("gone", `This job cannot be read on the marketplace yet. When it was posted a moment ago, try again in a minute. If it stays like this, ${why}.`, "later", { task });
 
 /** What a yes to a work quote moves out of the bot's wallet, and how much of it comes back. */
 function figures(quote: WorkerQuote): { lines: Quote["lines"]; costs: Amount[] } {
@@ -255,9 +263,9 @@ export function workAsks(keeperOf: (ctx: BotContext) => Keeper): AskHandler<neve
     ? { state: "done", outcome: "The bot is registered for paid work. It takes jobs inside your limits.", next: "Write to your bot now: Find a job." }
     : inChat() ? { state: "done", outcome: "The bot is registered for paid work." }
     : { state: "done", outcome: "The bot is registered for paid work. No limits are set, so it asks you about every single job.", next: "You can set limits here. Then write to your bot: Find a job." };
-  const register: AskHandler<Record<string, never>> = {
+  const register: AskHandler<RegisterAsk | null> = {
     kind: "register",
-    async quote(ctx) {
+    async quote(ctx, { data }) {
       if (await registered(ctx)) return { gone: "The bot is registered for work already." };
       if (await stoppedForGood(ctx)) return { gone: STOPPED };
       const restored = await fromBackup(ctx);
@@ -267,9 +275,9 @@ export function workAsks(keeperOf: (ctx: BotContext) => Keeper): AskHandler<neve
         fingerprint: print("resume", restored.restoredAt) };
       // The service checks that a bot is there. The owner looks at this because one asked.
       ctx.presence.wait("register");
-      // In the chat this goes ahead for the one job that was named. A service that knows how says with the figures whether that one is still open.
-      const task = inChat() ? keeperOf(ctx).wants : null, params: { agentId: string; task?: string } = { agentId: ctx.agentId, ...(task !== null && { task }) };
-      const quote: Awaited<ReturnType<typeof ctx.reader.call<"work.quoteManual">>> & { closed?: RefusedJob } = await ctx.reader.call("work.quoteManual", params);
+      // The service says with the figures whether that one job is still open, keeps it with them and looks once more when it starts.
+      const quote = await ctx.reader.call("work.quoteManual", { agentId: ctx.agentId, ...(data?.task !== undefined && { task: data.task }) });
+      if (quote.closed?.code === "missing") throw notThere(quote.closed.task);
       if (quote.closed) return { gone: `${notOpen(quote.closed)} So the bot was not registered for it, and nothing was paid.` };
       // A yes would fail. What the wallet of the owner lacks is said before it, rounded up to a sum a person sends.
       const lacks = BigInt(quote.shortfall?.lamports ?? 0);
@@ -287,7 +295,7 @@ export function workAsks(keeperOf: (ctx: BotContext) => Keeper): AskHandler<neve
         total: fromMain ? words(moved) : words(amountOf(quote.registration)), costs: fromMain ? [moved] : [amountOf(quote.registration)], paidBy: fromMain ? "owner" : "bot",
         fingerprint: print("register", ctx.agentId, quote.registration.lamports, quote.fromMain.lamports) };
     },
-    async approve(ctx, _ask, quote, run) {
+    async approve(ctx, { data }, quote, run) {
       // The wallet service registers a bot only while one is there. The owner answers because one asked.
       ctx.presence.wait("register");
       try {
@@ -295,10 +303,14 @@ export function workAsks(keeperOf: (ctx: BotContext) => Keeper): AskHandler<neve
         const restored = await fromBackup(ctx);
         if ((restored?.restoredAt ?? null) !== restoredAt) throw new BotFailure("changed", "This changed. Look at it again.", "now");
         if (restoredAt === null) {
-          await lettingIn(ctx, () => run("work.startManual", { agentId: ctx.agentId, fundingQuoteId: quote.quoteId }));
+          await lettingIn(ctx, () => run("work.startManual", { agentId: ctx.agentId, fundingQuoteId: quote.quoteId })).catch((error: unknown) => {
+            // It looked at the job and started nothing. New figures say what became of that one.
+            throw data?.task !== undefined && (error as { code?: string }).code === "NOT_ALLOWED" ? new BotFailure("expired", "This changed a moment ago. Nothing was sent.", "now") : error;
+          });
           return done(ctx);
         }
         await lettingIn(ctx, () => run("business.resume", { restoredAt }));
+        restoreSettled(new Home(ctx.paths));
         // The registration came back with the wallet. Where switching it on costs nothing more, this yes covers it. It counts
         // already, so a network that does not answer now takes nothing back: the bot asks for the registration once more.
         const works = await (async () => {

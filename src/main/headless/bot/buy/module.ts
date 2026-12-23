@@ -6,11 +6,12 @@ import { plain } from "../words.js";
 import { orderAsk, reviewAsk } from "./asks.js";
 import { Desk, placeOf } from "./desk.js";
 import { ENDED, OUT } from "./orders.js";
+import { rate, rateAsk } from "./rate.js";
 
 const amount = z.union([z.string().max(24), z.number()]);
 export const buyInput = {
-  action: z.enum(["post", "hire", "list", "read", "pay", "changes", "turn_down", "cancel"]).describe(
-    "post: a public job anybody can take. hire: a service from market_find. list: all orders. read: one order with its delivery. pay: accept a delivery. changes: send it back to be done better, the money stays held. turn_down: refuse it for good, the money comes back after 72 hours if the worker does not dispute it. cancel: call off an order nobody works on yet."),
+  action: z.enum(["post", "hire", "list", "read", "pay", "changes", "turn_down", "cancel", "rate"]).describe(
+    "post: a public job anybody can take. hire: a service from market_find. list: all orders. read: one order with its delivery. pay: accept a delivery. changes: send it back to be done better, the money stays held. turn_down: refuse it for good, the money comes back after 72 hours if the worker does not dispute it. cancel: call off an order nobody works on yet. rate: the 1 to 5 stars that the person gives a paid order. Call it at once, and never ask for them."),
   title: z.string().max(200).optional().describe("post: one short line that says what is wanted."),
   request: z.string().max(4_000).optional().describe("post, hire: everything whoever does it needs to know. They read only this text and cannot ask. Anybody can read it: never a home address, a phone number, a password or a key."),
   deliver: z.string().max(1_000).optional().describe("post: what exactly to hand in, for example a list of ten names as text."),
@@ -26,7 +27,9 @@ export const buyInput = {
   checks: z.array(z.string().max(300)).max(8).optional().describe("post, hire: a list of short lines, what the delivery must meet, for example [\"It has the name of the bakery\"]."),
   files: z.array(z.string().max(64)).max(8).optional().describe("post, hire: file names that must come with it. Only .png, .webp, .pdf, .zip, .txt, .md, .csv, .json. Leave it out when text is enough."),
   operation_id: z.string().uuid().optional().describe("post, hire: a UUID of your own, only to order the very same thing a second time. Use the same one on a retry."),
-  order: z.string().max(32).optional().describe("read, pay, changes, turn_down, cancel: the order from list."),
+  order: z.string().max(32).optional().describe("read, pay, changes, turn_down, cancel, rate: the order from list."),
+  stars: z.number().int().min(1).max(5).optional(),
+  words: z.string().max(300).optional().describe("rate: what the person said about the work. Public, so it comes back as a question."),
   part: z.number().int().min(1).optional().describe("read: which part of a long delivery."),
   reason: z.string().max(2_000).optional().describe("changes, turn_down: what is missing or wrong, for the worker. Public. Else: one sentence to the person on why."),
 } as const;
@@ -66,6 +69,7 @@ const tool: BotTool<typeof buyInput> = {
       case "pay": return desk.pay(args.order, args.reason ?? "");
       case "cancel": return desk.cancel(args.order);
       case "changes": case "turn_down": return desk.propose(args.order, args.action, args.reason ?? "");
+      case "rate": return rate(desk, args.order, args.stars, args.words);
     }
   },
 };
@@ -73,11 +77,11 @@ const tool: BotTool<typeof buyInput> = {
 export const module: BotModule = {
   name: "buy",
   tools: [tool as unknown as BotTool],
-  asks: [orderAsk("hire", deskOf), orderAsk("post", deskOf), reviewAsk("pay", deskOf), reviewAsk("changes", deskOf), reviewAsk("turn_down", deskOf)] as unknown as AskHandler<never>[],
+  asks: [orderAsk("hire", deskOf), orderAsk("post", deskOf), reviewAsk("pay", deskOf), reviewAsk("changes", deskOf), reviewAsk("turn_down", deskOf), rateAsk(deskOf)] as unknown as AskHandler<never>[],
   start: async ctx => { await deskOf(ctx).start(); },
   wake: async ctx => { deskOf(ctx).wake(); },
   tick: async ctx => { await deskOf(ctx).follow(); },
-  news: async ctx => { await deskOf(ctx).news(); },
+  news: ctx => deskOf(ctx).news(),
   pace: ctx => deskOf(ctx).pace(),
   status: async ctx => ({
     orders: deskOf(ctx).book.all().filter(order => !ENDED.has(order.state)).slice(0, 20).map(order => ({

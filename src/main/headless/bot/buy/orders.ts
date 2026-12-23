@@ -101,6 +101,8 @@ export interface Order {
    * `last`: it does not go back any more, so the owner has to turn it down.
    */
   short?: { at: number; files: string; last?: true };
+  /** The stars it got. They are given once. */
+  rated?: number;
   /** Changes were asked for as often as the marketplace allows. This delivery can only be paid or turned down. */
   final?: true;
   /** The settlement is known but not announced yet: its receipt waits for the chain to be final. */

@@ -95,7 +95,7 @@ it("restores every public post field, including the review unit, with a new pric
   const post = await f.openPost();
   const fields = (post: MiniElement) => [
     post.querySelector("textarea")!, post.querySelector(".market-dollar")!.querySelector("input")!,
-    post.querySelector('[aria-label="Done within"]')!, post.querySelector('[aria-label="Posting type"]')!,
+    post.querySelector('[aria-label="Done within"]')!, post.querySelector('[aria-label="Who is paid"]')!,
     post.querySelectorAll("textarea")[1]!, post.querySelector('[step="1"]')!,
     post.querySelector('[aria-label="Unit"]')!, post.querySelector('[id="market-review-window"]')!,
     post.querySelector('[aria-label="Required files"]')!, post.querySelector('[max="10000"]')!,
@@ -593,7 +593,7 @@ it.each(["needs_approval", "declined"])("keeps a single post in recovery when it
   } else {
     await click(buttonNamed(f.dom, "Check again")!);
     expect(disk.books.get(scope)?.pending?.retry).toBeUndefined();
-    expect(recovery?.textContent).toContain("The purchase is unconfirmed.");
+    expect(recovery?.textContent).toContain("It is not known yet whether this went through.");
   }
   expect(f.decisions()).toHaveLength(1);
 });

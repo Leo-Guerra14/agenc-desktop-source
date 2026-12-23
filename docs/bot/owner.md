@@ -11,6 +11,7 @@ The first tool of a chat that needs a wallet makes it (`setUp` in `background/ru
 | Action | What it does | A question first |
 | --- | --- | --- |
 | `show` | the address of the bot's wallet, what is in it, what it needs to begin | |
+| `history` (`days`) | what was earned, spent, sent in and sent out in the last days, 7 where nobody says it, and the last ten movements (`history.ts`) | |
 | `send` (`to`, `amount`, `asset`) | money out, to an address the person gave in this chat. `all` is everything that is there when it goes | yes, with the whole address |
 | `limits` (only the figures the person named) | what the bot may do alone. The rest stays as it is, or starts small: a week, 10 jobs, 3.00 USDC at risk, nothing bought (`wished` in `limits.ts`) | yes, with all of them |
 | `limits_off` | ends that at once. Work in hand is still finished | |
@@ -18,12 +19,14 @@ The first tool of a chat that needs a wallet makes it (`setUp` in `background/ru
 | `restore` (`file`, `code`, `which`), `new` | the wallet of such a file, or another, empty one. The wallet that was here goes into `earlier/` | yes, where the wallet that is here was ever used |
 | `stop_working` | ends paid work for good and brings the deposit for it back | yes |
 
-- **One address.** What asks for money names the bot's own wallet and no other (`moneyComesIn` in `words.ts`). Only these two tools may name addresses at all (`addresses` in `contract.ts`), because no words of others come in here.
+- **One address.** What asks for money names the bot's own wallet and no other (`moneyComesIn` in `words.ts`). Only these two tools may name addresses at all (`addresses` in `contract.ts`), because no words of others come in here, except the titles of jobs in `history`, in quotes and without an address.
+- **The sums of `history` are what is there.** The wallet service has one row for every transaction of this wallet, with the exact change it made. `movesOf` tells each unit of it apart by what it was for, and all of them together have to give the balance that is read in that moment. When they do not, the network is asked twice what came since, and what is missing then is named. Nothing is made up to fill it.
 - **No money to a stranger's address.** One that stood in a job, a delivery or a message is refused, when it is asked for, in the quote and once more right before it is sent (`strangers.ts`).
 - **Each payment is one quote of the wallet service**, noted before it is sent, and looked up when its answer is lost (`settle`). It is never sent twice.
 - **Nobody types back what was made a moment ago.** No code, no digits, no word. A backup counts as safe once it is told, because a chat knows nothing better.
 - **A recovery code stands in no file and in no log.** It is told once. No job, order or service goes out with a recovery code in it, whichever one it is (`holdsKey` in `store/key.ts`: its last letters are a check, so nothing else is taken for one). A file or a code that came with a job or an order brings no wallet back: whoever made it could spend what is sent there.
 - **A wallet with a passphrase comes over with its backup.** `restore` works for it too, and from then on the chat decides. What lies in its person's own purse is seen by nobody there, so one question asks whether all of it comes into the bot's wallet (`beside.ts`, `gather.ts`).
+- **Money that the wallet's USDC account did not take** (it is closed or frozen in that moment) stays with the marketplace: pay, a deposit, the price of an order that came back. The wallet service adds up the marketplace's own receipts (`usdcOwed` in the overview). It is told once, stands in the status and with `show`, and one question brings it in (`collect`, `owed.ts`). The bot's wallet pays the network for it, on the AgenC screen as well.
 - `agenc-market owner` says for such a wallet that there is nothing to do on the screen.
 
 # The AgenC screen, for a passphrase of one's own

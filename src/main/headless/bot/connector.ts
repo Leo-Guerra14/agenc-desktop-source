@@ -94,6 +94,10 @@ const saying = (before: string, answer: ToolAnswer): ToolAnswer => answer.ok ? {
 /** A card has no call of its own, so it goes with the names that Grok gave the call which led to it. */
 const namesOf = (meta: unknown): Record<string, unknown> => Object.fromEntries(Object.entries(meta ?? {}).filter(([name]) => name.startsWith("gen_ai.")));
 
+/** What only the schema library adds: the form of a UUID beside its name, and the ends of what a number can be. Every call is checked for them all the same, and a model reads this list with every message. */
+const lean = <T>(list: T): T => JSON.parse(JSON.stringify(list, (key, value: unknown) =>
+  (key === "pattern" && /0{8}-0{4}/.test(String(value))) || Math.abs(Number(value)) === Number.MAX_SAFE_INTEGER ? undefined : value)) as T;
+
 export async function serveConnector({ paths, version, modules = MODULES, input = process.stdin, output = process.stdout, connect, cards: withCards = false, replaced = () => false, times }: ConnectorOptions): Promise<void> {
   const own = randomUUID();
   const open = connect ?? (() => ensureBackground(paths, "connector", { setup: true }));
@@ -206,7 +210,7 @@ export async function serveConnector({ paths, version, modules = MODULES, input 
   const transport = new StdioServerTransport(input, output);
   const write = transport.send.bind(transport);
   transport.send = async message => {
-    await write(message);
+    await write("result" in message && "tools" in message.result ? lean(message) : message);
     // An answer. A question of our own has a number too.
     const id = "id" in message && !("method" in message) ? message.id : undefined;
     if (id === undefined) return;

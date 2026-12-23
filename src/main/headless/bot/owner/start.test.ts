@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BotFailure, type BotStatus, type LimitsInput, type LimitsView } from "../contract.js";
 import { COMMAND } from "../words.js";
+import { makeBackup } from "./backup.js";
 import { backupNeed, type BackupNote } from "./backups.js";
 import { more } from "./more.js";
 import { Interrupted, Ui, type Status } from "./pages.js";
@@ -364,6 +365,50 @@ describe("a backup", () => {
     expect(backupNeed({ ...note, confirmedAt: null }, seen(true, ["offer_1"]))).toBe("unconfirmed");
     expect(backupNeed(note, seen(true, ["offer_1", "offer_2"]))).toBe("older");
     expect(backupNeed(note, seen(false, ["offer_1"]))).toBe("older");
+  });
+});
+
+describe("a backup while AgenC does not answer", () => {
+  let away: boolean;
+  let asked: number;
+  let pages: Promise<unknown>;
+  beforeEach(async () => {
+    [away, asked] = [true, 0];
+    const talk = new Talk(async () => {
+      asked += 1;
+      if (away) throw new BotFailure("failed", "AgenC cannot start now. The disk is full.", "later");
+      return desk.client();
+    }, 1_500);
+    pages = makeBackup({ ...app, talk });
+    pages.catch(() => undefined);
+    await seat.see("Write this code on paper now.");
+    await seat.choose("1");
+    await seat.see("AgenC cannot start now. The disk is full.");
+  });
+
+  it("says so, waits for the person, and goes on once it answers", async () => {
+    const before = asked;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    // It used to ask itself again without an end, and no key and no closed window came through.
+    expect(asked).toBe(before);
+    away = false;
+    await seat.choose("a");
+    await seat.see("Type your passphrase to make the backup.");
+    expect(seat.prose).not.toContain("The disk is full.");
+    seat.hangUp();
+    await expect(pages).rejects.toMatchObject({ reason: "gone" });
+  });
+
+  it("goes back when the person wants to, and ends with its window", async () => {
+    await seat.choose("b");
+    await expect(pages).resolves.toBeNull();
+    pages = makeBackup({ ...app, talk: new Talk(async () => { throw new BotFailure("failed", "AgenC was removed from this computer."); }, 1_500) });
+    pages.catch(() => undefined);
+    await seat.see("Write this code on paper now.");
+    await seat.choose("1");
+    await seat.see("AgenC was removed from this computer.");
+    seat.hangUp();
+    await expect(pages).rejects.toMatchObject({ reason: "gone" });
   });
 });
 

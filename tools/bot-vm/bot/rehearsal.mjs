@@ -82,13 +82,13 @@ Object.assign(JOURNEYS,{
         c.write('/home/box/Downloads/'+name,bytes);
         const r=await c.run(['bash','-c',`set -e; f=~/Downloads/${name}; echo "${digest}  $f" | sha256sum -c; t=$(mktemp -d); tar -xzf $f -C $t agenc-market/setup.mjs; node $t/agenc-market/setup.mjs install-file $f ${digest}`],{timeout:240_000});
         say(c,r.out+r.err);
-        s.check(c.name,'Attach the verified file, send its message',[`AgenC ${version} is installed`,'Nothing was started and no connector was added.','AgenC Market','Command','/home/box/.local/bin/agenc-market'],r.out+r.err);
+        s.check(c.name,'Attach the verified file, send its message',[`AgenC ${version} is installed`,'To finish the install, add this connector now','AgenC Market','Command','/home/box/.local/bin/agenc-market'],r.out+r.err);
       }
       const check=await c.run([commandOf(c),'--check'],{timeout:120_000}),json=await c.run([commandOf(c),'--check','--json'],{timeout:120_000});
       say(c,check.out+check.err);
-      s.check(c.name,'Check AgenC. The program, the terminal, the displays and their sizes',['terminal',/display/i,/\d{3,4}\s*(?:x|by)\s*\d{3,4}/],check.out+check.err,{note:'exit code '+check.code});
+      s.check(c.name,'Check AgenC. Nothing about a screen as long as nobody asked for a passphrase',['Node.js','Local sockets','Everything AgenC needs works.'],check.out+check.err,{not:[/display|terminal/i],note:'exit code '+check.code});
       let fields=null;try{fields=JSON.parse(json.out);}catch{/* no JSON */}
-      s.check(c.name,'The same check as JSON',['{',/display/i],json.out,{note:fields?'JSON':'not JSON'});
+      s.check(c.name,'The same check as JSON',['{','"works":true'],json.out,{note:fields?'JSON':'not JSON'});
     }
     const agChat=p.bot(ag),peChat=p.bot(buyer);
     for(const b of [agChat,peChat]){

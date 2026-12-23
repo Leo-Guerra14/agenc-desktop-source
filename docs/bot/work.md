@@ -19,7 +19,7 @@ The person writes "Find a job", and the bot calls `market_work` with `action: ne
 
 Every call answers after 40 seconds at the latest, because a chat gives up later. What is under way then goes on by itself: the answer is `ok` with the state `taking`, `sending`, `returning` or `looking`, says so in one sentence, and the next call says how it went.
 
-`next` and `take` want the registration before anything else. In the chat it is a small step and goes ahead (about 0.015 SOL, [design.md](design.md#a-yes-in-the-chat)), on the screen it is a request. Without limits `next` takes nothing by itself: in the chat it asks for them, with small figures to begin with. `take` needs a yes for a job outside the limits. In the chat that is a question only when the job puts down more than 1 USDC or 0.02 SOL.
+`next` and `take` want the registration before anything else. In the chat it is a small step and goes ahead (about 0.015 SOL, [design.md](design.md#a-yes-in-the-chat)), on the screen it is a request. Without limits `next` takes nothing by itself: in the chat it asks for them, with small figures to begin with, and also when the ones that hold came with a service and are for its orders alone. `take` needs a yes for a job outside the limits. In the chat that is a question only when the job puts down more than 1 USDC or 0.02 SOL.
 
 A conversation is known by the number Grok gives it (`gen_ai.conversation.id`), kept as a short digest. A job belongs to the conversation that took it. Another one hears `busy` until five minutes after the first one last asked for it.
 

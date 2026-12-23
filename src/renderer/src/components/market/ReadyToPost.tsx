@@ -4,9 +4,11 @@ import { resting } from "../../market.js";
 import { onWindowShown } from "../../windowVisibility.js";
 import type { PurchaseCheck, SavedForm } from "./marketDraftStore.js";
 import type { QuotePress } from "./panelQuote.js";
-import { addPost, checkPost, editPost, keepPost, postAll, readPosts, removePost, type PreparedPost, type SavedPosts } from "./postList.js";
+import { addPost, checkPost, editPost, keepPost, postAll, readPosts, removePost, takePosted, type PreparedPost, type SavedPosts } from "./postList.js";
 import { paymentLabel } from "./parts.js";
 import { costText, rewardText, solText, totals } from "./postListQuote.js";
+import { deadlineMs } from "./localDeadline.js";
+import { whenWords } from "./plainWords.js";
 import "./readyToPost.css";
 
 const LOAD_FAILED = "Market could not read the list. Reopen Market to try again.";
@@ -19,6 +21,8 @@ export function usePostList(scope: string, shown: boolean, journal: { epoch: num
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [posting, setPosting] = useState<string>();
+  // How many requests left the list for Jobs since Hire was opened. A line says so until it is closed.
+  const [taken, setTaken] = useState(0);
   const channel = useRef<BroadcastChannel | null>(null);
   const name = "market.posts:" + scope;
   const running = useRef(false);
@@ -60,6 +64,19 @@ export function usePostList(scope: string, shown: boolean, journal: { epoch: num
       }
     } catch { /* A closed view can miss a notification. */ }
   };
+  const clear = async () => {
+    try {
+      const { list, posted } = await takePosted(scope);
+      if (!posted) return;
+      publish(list);
+      setTaken(count => count + posted);
+    } catch { /* Another window posts, or nothing could be saved. The rows are hidden, and go the next time. */ }
+  };
+  useEffect(() => {
+    if (!shown) return;
+    setTaken(0);
+    if (!running.current) void clear();
+  }, [scope, shown]);
   const run = async (work: (current: () => boolean) => Promise<string>, status = "") => {
     if (!shown || resting() || !ready || running.current) return;
     const active = generation.current;
@@ -70,6 +87,8 @@ export function usePostList(scope: string, shown: boolean, journal: { epoch: num
     try {
       await journal.beforePurchase();
       setMessage(current() ? await work(current) : "");
+      // Left meanwhile? Then the line waits for the next time Hire is opened, and so do the rows.
+      if (current()) await clear();
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Check the list again.");
       try { setSnapshot(await readPosts(scope)); }
@@ -89,6 +108,8 @@ export function usePostList(scope: string, shown: boolean, journal: { epoch: num
   };
   return {
     ...snapshot, ready, busy, formVersion, message, posting,
+    posted: taken + snapshot.rows.filter(row => row.posted).length,
+    closePosted: () => setTaken(0),
     add: (revision: string | undefined, press: QuotePress) =>
       run(() => move(addPost(scope, snapshot, revision, press), "Request added.")),
     edit: (index: number) => run(() => move(editPost(scope, snapshot, index), "Request moved to the form.")),
@@ -106,10 +127,10 @@ export function usePostList(scope: string, shown: boolean, journal: { epoch: num
       const { list: updated, approved } = await checkPost(scope, snapshot);
       publish(updated);
       refresh();
-      return approved ? "Request posted." : "The wallet did not approve the request.";
+      return approved ? updated.rows.find(row => row.revision === snapshot.pending?.revision)?.problem ?? "" : "The request was not approved.";
     }, "Checking the result."),
     post: () => run(async current => {
-      try { return await postAll(scope, snapshot, current, publish); }
+      try { return await postAll(scope, snapshot, current, publish, setMessage); }
       finally { refresh(); }
     }, "Checking prices and balance."),
   };
@@ -117,8 +138,17 @@ export function usePostList(scope: string, shown: boolean, journal: { epoch: num
 
 export type PostList = ReturnType<typeof usePostList>;
 
+/** What is posted is in Jobs. It says so in a line until the person closes it or opens Hire again. */
+export function PostedLine({ list, onJobs }: { list: PostList; onJobs?: () => void }) {
+  if (list.posted === 0) return null;
+  return <p className="market-muted market-hire-over" role="status">
+    <span>{list.posted === 1 ? "1 request is posted." : `${list.posted} requests are posted.`}</span>
+    {onJobs && <> <button type="button" className="market-link" onClick={onJobs}>See Jobs</button></>}
+    {!list.busy && <> <button type="button" className="market-link" onClick={list.closePosted}>Close</button></>}
+  </p>;
+}
+
 function rowStatus(row: PreparedPost, held: boolean, posting?: string) {
-  if (row.posted) return row.problem || "Posted";
   if (held) return posting === row.revision ? "Posting" : "Posting not confirmed.";
   return row.problem ? "Not posted. " + row.problem : "Waiting";
 }
@@ -137,21 +167,22 @@ export function ReadyToPost({ list, disabled, connectionPaused, canEdit }: {
   const position = rows.findIndex(row => row.revision === posting);
   const active = rows[position];
   const note = active ? "Posting " + (position + 1) + " of " + rows.length + ". " + jobTitle(active.fields.request) : message;
-  if (!rows.length && !pending) return <p role="status" hidden={!note}>{note}</p>;
+  if (rows.every(row => row.posted) && !pending) return <p role="status" hidden={!note}>{note}</p>;
   return <section className="market-post-list" aria-label="Ready to post">
     <h3>Ready to post</h3>
     <ol>
       {rows.map((row, index) => {
+        if (row.posted) return null;
         const f = row.fields;
         const held = pending?.revision === row.revision;
         const title = jobTitle(f.request.trim().split("\n")[0]);
         const label = title + ", request " + (index + 1);
-        const time = f.date ? f.date.replace("T", " ") + " UTC" : f.days + (f.days === "1" ? " day" : " days");
+        const time = f.date ? "by " + whenWords(deadlineMs(f.date)) : f.days + (f.days === "1" ? " day" : " days");
         return <li key={row.revision}>
           <div className="market-service-main">
             <strong>{title}</strong>
             <span>Reward {rewardText(row.cost, f.reward!)} · {time}</span>
-            <span className="market-muted" data-market-exact-amount={f.usdc ? "" : undefined}>{row.posted && row.problem ? "Original quote" : "Total"} {costText(row.cost) ?? "unavailable"}</span>
+            <span className="market-muted" data-market-exact-amount={f.usdc ? "" : undefined}>Total {costText(row.cost) ?? "unavailable"}</span>
             <details className="market-details">
               <summary aria-label={"Details for " + label}>Details</summary>
               <p>{f.request.trim()}</p>
@@ -168,7 +199,7 @@ export function ReadyToPost({ list, disabled, connectionPaused, canEdit }: {
             </span>
           </div>
           <div className="market-actions">
-            <button type="button" className="market-button" aria-label={"Edit " + label} disabled={blocked || held || !!row.posted || !canEdit}
+            <button type="button" className="market-button" aria-label={"Edit " + label} disabled={blocked || held || !canEdit}
               onClick={() => void list.edit(index)}>Edit</button>
             <button type="button" className="market-button" aria-label={"Remove " + label} disabled={blocked || held}
               onClick={() => void list.remove(index)}>Remove</button>

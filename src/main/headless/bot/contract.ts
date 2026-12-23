@@ -56,11 +56,11 @@ export const MAX_LIMITS_MS = 31 * 86_400_000;
 // ----------------------------------------------------------------- asks
 
 export const ASK_KINDS = [
-  "hire", "post", "pay", "changes", "turn_down", // buy
+  "hire", "post", "pay", "changes", "turn_down", "rate", // buy
   "claim", "deliver", "give_back", "register", "dispute", "accept_turn_down", // work
   "offer", "offer_change", "retire_service", // sell
   "top_up", "limits", // owner
-  "send", "stop", "gather", // chat
+  "send", "stop", "gather", "collect", // chat
 ] as const;
 export type AskKind = (typeof ASK_KINDS)[number];
 /** replaced: another request about the same thing took its place. */
@@ -104,8 +104,8 @@ export interface Quote {
   quoteId: string;
   expiresAt: number;
   heading: string;
-  /** `theirs`: words of somebody on the marketplace. A chat gets them as data only. */
-  lines: { label: string; value: string; theirs?: true }[];
+  /** `theirs`: words of somebody on the marketplace. A chat gets them as data only. `idle`: this part allows nothing, so a chat asks nothing about it. */
+  lines: { label: string; value: string; theirs?: true; idle?: true }[];
   /** A brief, a delivery or what the bot is about to publish, shown in full and scrollable. */
   text?: string;
   /** Who wrote `text`. "bot": the bot did, and it becomes public with the yes. Missing: somebody else. */
@@ -175,7 +175,7 @@ export interface AskBook {
 
 // --------------------------------------------------------------- events
 
-export type RunEvent = { type: "run"; what: "started" | "woke" | "wallet_up" | "wallet_down" | "stopped" | "notes_begun" | "routine_offered" | "routine_ran"; gapMs?: number };
+export type RunEvent = { type: "run"; what: "started" | "woke" | "wallet_up" | "wallet_down" | "stopped" | "notes_begun" | "routine_offered" | "routine_ran" | "routine_goes" | "only_awake"; gapMs?: number };
 /** A step that signs something, noted before it is sent. */
 export type StepEvent = { type: "step"; op: string; what: string; state: "begun" | "done" | "unknown" | "failed"; ref?: string };
 export type WorkEvent = {
@@ -338,22 +338,25 @@ export interface BotStatus {
   /** The wallet service answers. */
   ready: boolean;
   offline: boolean;
+  /** The balance is still being read. What stands here is the one from before. */
+  balanceLate?: true;
   network: "mainnet" | "sandbox";
   /** usdc null: it was not read just now. That is never the same as nothing. */
-  purse: { usdc: string | null; sol: string; heldUsdc: string; heldSol: string; known: boolean } | null;
+  /** Exact. `solWorth`: the dollars of `sol`, where its price is known. */
+  purse: { usdc: string | null; sol: string; solWorth?: string; heldUsdc: string; heldSol: string; known: boolean } | null;
   limits: LimitsView | null;
   /** Whether the bot may take paid jobs. Left out while it is not known. */
   registered?: boolean;
   /**
    * `next`: what comes next, and who does it. `busy`: the bot or AgenC still has to do something for it.
    * `atWork`: a conversation asked for it in the last five minutes, so it is no job for another one.
-   * `task`: its address on the marketplace.
+   * `task`: its address on the marketplace. `deposit`: for as long as it is out, so not after a first delivery.
    */
-  jobs: { job: string; task?: string; title: string; state: string; next?: string; busy?: boolean; atWork?: boolean; deliverBy: number | null; pay: string }[];
+  jobs: { job: string; task?: string; title: string; state: string; next?: string; busy?: boolean; atWork?: boolean; deliverBy: number | null; pay: string; deposit?: string }[];
   /** out: the next step is somebody else's. task: its address on the marketplace, once it has one. link: its public page, for a posted job. */
   orders: { order: string; title: string; state: string; price: string; until: number | null; out?: boolean; task?: string; link?: string; worker?: string }[];
-  /** waits: it is on offer, or would be, as long as a bot waits for orders. busy: it is off offer for the job in hand only. look: an order can have come that nobody has seen, during a sleep or in the last seconds before it went off offer. */
-  services: { service: string; name: string; state: string; price: string; text: string; waits: boolean; busy?: boolean; look?: boolean }[];
+  /** waits: it is on offer, or would be, as long as a bot waits for orders. stays: it is there also during a sleep, and a routine looks for its orders. busy: it is off offer for the job in hand only. look: an order can have come that nobody has seen, during a sleep or in the last seconds before it went off offer. */
+  services: { service: string; name: string; state: string; price: string; text: string; waits: boolean; stays?: boolean; busy?: boolean; look?: boolean }[];
   asks: { id: string; kind: AskKind; title: string; until: number }[];
   /** Answered with yes, and nobody can say yet how it ended. */
   pending?: { id: string; kind: AskKind; title: string }[] | undefined;
@@ -377,6 +380,8 @@ export interface BotPaths {
   /** The passphrase AgenC made for a wallet that is looked after in the chat. A wallet with a passphrase of its owner has none. */
   ownerKey: string;
   wallet: string; events: string; notices: string; asks: string; takeJobs: string;
+  /** What was told of the open questions, for a yes after a restart (store/told.ts). */
+  told: string;
   jobs: string; backups: string; log: string;
   /** The words of others, as strangers.ts keeps them. It stays when another wallet takes the place of this one: the chats stay too. */
   strangers: string;
@@ -445,8 +450,12 @@ export interface BotContext {
   replace(source: BackupSource | null, whichBot?: Making["whichBot"]): Promise<{ config: BotConfig; aside: string | null }>;
   /** Whether an address or a recovery code stands in the words of others that came through here, or in their files (strangers.ts). No money is sent to one, and no wallet comes from one. */
   strange(wanted: string): boolean;
-  /** What others did by now about jobs and orders that wait for them, payments too. After a sleep the next look of the background part is up to a minute away. */
-  news(scope?: "earnings"): Promise<void>;
+  /**
+   * What others did by now about jobs and orders that wait for them, payments too. After a sleep the next look of the background
+   * part is up to a minute away. False: nothing waited for them. Rejects at the end when some of it could not be read: then the rest
+   * is known, and that not.
+   */
+  news(scope?: "earnings"): Promise<boolean>;
   /** One at a time per key, in order: for steps that must not overlap, such as two orders. */
   alone<T>(key: string, work: () => Promise<T>): Promise<T>;
   /** The wallet service said that something changed. Not a reason to read everything again at once. */
@@ -467,7 +476,10 @@ export interface BotModule {
   asks?: AskHandler<never>[];
   /** Once the wallet service is open and open steps were looked up. Again after the wallet service was started anew. */
   start?(ctx: BotContext): Promise<void>;
-  /** After sleep, or after the connection to the wallet service was made again. No quote or deadline from before holds. */
+  /**
+   * After sleep, or after the connection to the wallet service was made again. No quote or deadline from before holds. Somebody
+   * waits for their first answer then, so nothing is read here: a tick follows as soon as that answer is out.
+   */
   wake?(ctx: BotContext): Promise<void>;
   /**
    * Looks after open steps and work in hand. Every 15 seconds while a module is quick, a bot waits for work or the
@@ -477,8 +489,8 @@ export interface BotModule {
   /** Asked after every tick and every tool call. Without it: idle. */
   pace?(ctx: BotContext): Pace;
   status?(ctx: BotContext): Promise<Partial<BotStatus>>;
-  /** Reads anew what waits for somebody else, no more than the status shows. Sends nothing. */
-  news?(ctx: BotContext): Promise<void>;
+  /** Reads anew what waits for somebody else, no more than the status shows. Sends nothing. False: nothing does. Rejects when something of it could not be read. */
+  news?(ctx: BotContext): Promise<boolean>;
   /** A delivered job for which this computer has yet to record the final receipt. Local state only. */
   awaitingPay?(ctx: BotContext): boolean;
 }

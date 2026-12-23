@@ -9,7 +9,7 @@ import type { ApprovalView, JobResult, JobView } from "../../../../vendor/agenc-
 import { BotFailure, NoAnswer, type Amount, type Ask, type AskHandler, type BotContext, type Quote, type QuoteAnswer } from "../contract.js";
 import { amountOf, sol, sumWords, words as amountText } from "../money.js";
 import { plain, quoted, when } from "../words.js";
-import { ASKED, brief, costsOf, FOR_A_DECISION, FOR_AN_ORDER, digestOf, failure, orderPrint, reviewPrint, whenIn, type Desk, type ReviewKind } from "./desk.js";
+import { ASKED, brief, costsOf, FOR_A_DECISION, FOR_AN_ORDER, digestOf, failure, moreSol, needsMore, orderPrint, reviewPrint, whenIn, type Desk, type ReviewKind } from "./desk.js";
 import type { Order } from "./orders.js";
 
 export interface OrderAsk { order: string }
@@ -113,13 +113,11 @@ function within<T>(ms: number, read: Promise<T>): Promise<T> {
 
 /** `textMs`: how long the text of the delivery is waited for. 0: it is not read. */
 async function review(ctx: BotContext, desk: Desk, id: string, textMs: number): Promise<Review | { gone: string }> {
-  // `look` takes its own turn, so a payment that happened meanwhile is known before anything is shown.
-  const order = await desk.look(id);
+  // This look takes its own turn, so a payment that happened meanwhile is known before anything is shown.
+  const { order, job: now } = await desk.lookAt(id);
   if (order.state !== "delivered") return { gone: desk.say(order) };
   const jobId = order.tries.at(-1)!.job!;
-  const [{ job }, { quote }] = await Promise.all([
-    ctx.reader.call("jobs.get", { jobId }), ctx.reader.call("jobs.reviewRecord", { jobId, termsOnly: true }),
-  ]).catch(error => { throw failure(error); });
+  const [job, { quote }] = await Promise.all([now ?? desk.job(order), ctx.reader.call("jobs.reviewRecord", { jobId, termsOnly: true })]).catch(error => { throw failure(error); });
   if (!quote) throw new NoAnswer("The terms of this delivery could not be read. Try again in a minute.");
   let delivery: JobResult | null = null, unread: string | null = null;
   if (textMs > 0) try { delivery = await within(textMs, desk.delivery(order, job)); }
@@ -184,7 +182,10 @@ export function reviewAsk(kind: ReviewKind, deskOf: DeskOf): AskHandler<ReviewAs
     const possible = { pay: delivery !== null && terms.canPay === true, turn_down: terms.actions.includes("reject"), changes: terms.actions.includes("change") };
     const instead = WAYS.filter(({ choice }) => choice !== kind && possible[choice]).map(way => ({ ...way }));
     const whole = delivery ? plain(delivery.text, 300_000) : "", text = kind === "pay" ? whole : beginning(whole);
-    const warning = await desk.lacks([cost], FOR_A_DECISION) ?? (terms.textAsFile ? `The worker sent one text in place of the file.${text === whole ? " Read all of it." : ""}` : unread);
+    // With its terms the wallet service says what the bot's wallet lacks for each decision. An older one does not.
+    const short = terms.missing?.[({ pay: "approve", changes: "change", turn_down: "reject" } as const)[kind]];
+    const lacks = terms.missing ? short ? needsMore(moreSol(BigInt(short.lamports))) : null : await desk.lacks([cost], FOR_A_DECISION);
+    const warning = lacks ?? (terms.textAsFile ? `The worker sent one text in place of the file.${text === whole ? " Read all of it." : ""}` : unread);
     return {
       quoteId: reviewId(kind, seen, reason), expiresAt: Math.min(ctx.now() + 5 * 60_000, terms.reviewEndsAt), fingerprint: reviewPrint(order, kind, reason, ask.data.again),
       heading: { pay: `Pay for ${quoted(order.wish.title, 60)}`, changes: `Ask for changes to ${quoted(order.wish.title, 60)}`, turn_down: `Turn down ${quoted(order.wish.title, 60)}` }[kind],

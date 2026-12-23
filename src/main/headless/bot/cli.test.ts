@@ -11,7 +11,8 @@ const run = promisify(execFile);
 let file: string, home: string;
 beforeAll(async () => { file = await program(); home = mkdtempSync(join(tmpdir(), "bot-cli-")); }, 60_000);
 afterAll(() => rmSync(home, { recursive: true, force: true }));
-const call = (...args: string[]) => run(process.execPath, [file, ...args], { env: { ...process.env, AGENC_MARKET_HOME: join(home, "H") }, timeout: 20_000 });
+/** On a computer without a display, whatever this one has. */
+const call = (...args: string[]) => run(process.execPath, [file, ...args], { env: { ...process.env, AGENC_MARKET_HOME: join(home, "H"), AGENC_MARKET_X11: join(home, "no-displays") }, timeout: 20_000 });
 
 describe("the program as one file", () => {
   it("answers plain questions and leaves nothing behind before setup", async () => {

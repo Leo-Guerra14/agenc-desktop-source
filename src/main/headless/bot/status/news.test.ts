@@ -38,6 +38,9 @@ describe.skipIf(worldMissing)("what others did meanwhile", { timeout: 180_000 },
     const { id } = await buyer.post({ request: "Name one bird of the coast.", usdc: "1.00" });
     const got = await eventually(async () => { const said = await work("next", { wait_seconds: 10 }); return said.data?.state === "yours" && said; }, "the job in hand", 60_000);
     expect(await work("deliver", { job: got.data.job, text: "The tern." })).toMatchObject({ data: { state: "sent" } });
+    // Its buyer has the next step. The wallet service looks at such a job again after ten seconds.
+    expect(await bot.ctx.news()).toBe(true);
+    await at.sleep(11_000);
     await world.market.finalize(false);
     expect((await buyer.approve(id)).status).toBe("paid");
     for (let i = 0; i < 2; i++) {
@@ -46,12 +49,14 @@ describe.skipIf(worldMissing)("what others did meanwhile", { timeout: 180_000 },
       expect(words(early)).toMatch(/^Paid, and the network still confirms it: "Name one bird of the coast", 0\.95 USDC\. Ask for market_status once more before you answer, /);
       expect(words(early)).not.toMatch(/Nothing new|Jobs in hand/);
       expect(early.data).toMatchObject({ jobs: [{ job: got.data.job, busy: false }], paid: [], deposits: [] });
+      expect(await bot.ctx.news()).toBe(true);
     }
     await world.market.finalize(true);
     const paid = await bot.tool("market_status");
     expect(paid.notices?.map(notice => notice.text)).toEqual(['Payment received: 0.95 USDC for "Name one bird of the coast". It is final.']);
     expect(words(paid)).not.toContain("still confirms");
     expect(paid.data).toMatchObject({ jobs: [], paid: [{ way: "received", amount: "0.95 USDC" }] });
+    expect(await bot.ctx.news()).toBe(false);
   });
 
   it("is in the first status: somebody took the order, and delivered it", async () => {
@@ -60,6 +65,7 @@ describe.skipIf(worldMissing)("what others did meanwhile", { timeout: 180_000 },
     const { order, task } = await placed(bot, { action: "post", title: "Ten names for a cat", request: "Send ten names for a grey cat, one per line.", reward_usdc: "2.00", deliver_hours: 24, review_hours: 24 });
     await take(other, task);
     expect((await bot.tool("market_status")).data).toMatchObject({ orders: [{ order, state: "in work" }] });
+    expect(await bot.ctx.news()).toBe(true);
     await hand(other, task, "Smoke\nAsh");
     await at.sleep(11_000);
     expect(words(await bot.tool("market_status"))).toMatch(/^"Ten names for a cat" is delivered and not decided\. Look now: market_buy with action read and order /);

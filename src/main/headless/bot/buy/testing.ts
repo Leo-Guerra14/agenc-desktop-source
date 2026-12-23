@@ -26,7 +26,8 @@ export async function hand({ owner, agentId }: Party, task: string, text: string
 /** The next delivery after a wish for changes. A worker believes such a wish two minutes after its delivery. */
 export async function handAgain(world: World, party: Party, task: string, text: string): Promise<void> {
   await world.sleep(130_000);
-  await eventually(async () => (await workersJob(party, task)).status === "working", "the worker to see the wish for changes");
+  // Its program begins the new round by itself and fails, now and then before anybody looks. The job is back in its hands all the same.
+  await eventually(async () => ["working", "problem"].includes((await workersJob(party, task)).status), "the worker to see the wish for changes");
   await hand(party, task, text);
 }
 /** A posted job or a hire that is on the marketplace, with the owner's yes where it needs one. */

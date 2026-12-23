@@ -15,7 +15,7 @@ import { WalletClientError } from "../../../../vendor/agenc-wallet/socket-client
 import { DELIVERY_UNREAD_WORDS, type ApprovalView, type JobResult, type JobStatus, type JobView, type ServiceView } from "../../../../vendor/agenc-wallet/types.js";
 import { BotFailure, NoAnswer, TOOL_MS, type Amount, type Ask, type AskEnd, type AskKind, type BotContext, type OrderEvent, type Pace, type ToolAnswer, type ToolCall } from "../contract.js";
 import { shortId } from "../ids.js";
-import { amountOf, networkCost, sol, sum, sumWords, words as amountText } from "../money.js";
+import { amountOf, shortSol, networkCost, sol, sum, sumWords, words as amountText } from "../money.js";
 import { privateFolder } from "../paths.js";
 import { offerRoutine } from "../routine.js";
 import { noHolds } from "../store/asks.js";
@@ -110,16 +110,25 @@ function changedSince(seen: SeenService | undefined, wish: HireWish): string | n
 const refused = (failed: BotFailure, data?: Record<string, unknown>): ToolAnswer =>
   ({ ok: false, error: failed.error, message: failed.message, again: failed.again, ...((data ?? failed.data) && { data: { ...failed.data, ...data } }) });
 
-/** Digest of what the owner decides on. Times and rates are left out, so the same thing looks the same tomorrow. */
-export const orderPrint = (order: Order, approval: ApprovalView): string =>
-  digestOf(order.digest, approval.price.units ?? approval.price.lamports, approval.service?.listingVersion ?? null, approval.marketFee?.bps ?? null,
-    approval.fees.lamports, approval.refundableDeposit?.lamports ?? null);
+/**
+ * Digest of what the owner decides on. Times and rates are left out, so the same thing looks the same tomorrow. In the chat what
+ * the network takes is compared as a sum (background/chat.ts), and a service that was off offer in the meantime is still the same
+ * one, although its listing has another version. What it says stands in the wish, and the wallet service orders no other.
+ */
+export const orderPrint = (order: Order, { price, service, terms, marketFee, fees, refundableDeposit }: ApprovalView): string => {
+  const units = price.units ?? price.lamports, share = marketFee?.bps ?? null;
+  return inChat() ? digestOf(order.digest, units, share, terms?.hire?.operatorFeeBps ?? null)
+    : digestOf(order.digest, units, service?.listingVersion ?? null, share, fees.lamports, refundableDeposit?.lamports ?? null);
+};
 /** `again` makes it another request than one with the same words that got a no before. */
 export const reviewPrint = (order: Order, kind: ReviewKind, reason: string, again = 0): string => digestOf(kind, order.id, order.payBy ?? null, reason, again);
 /** What the network wants every account to keep. It cannot be read here, so this is the most it can be today. On mainnet it is 329,600 now. */
 const STAYS = 890_880n;
 /** Beside its costs an order needs that and the 200,000 lamports the wallet service keeps aside for its fees. A decision needs only what stays. */
 export const FOR_AN_ORDER = 200_000n + STAYS, FOR_A_DECISION = STAYS;
+/** A person types it on a phone, and the network's costs move a little. A USDC stays exact. */
+export const moreSol = (missing: bigint): Amount => ({ asset: "SOL", units: ((missing + 999_999n) / 1_000_000n * 1_000_000n).toString() });
+export const needsMore = (amount: Amount): string => `We estimate the bot needs ${amountText(amount)} more.`;
 /** The most that leaves the bot's wallet. The wallet's total is in SOL and holds the price when that is in SOL too. */
 export function costsOf(approval: ApprovalView): Amount[] {
   const price = amountOf(approval.price), total = sol(approval.total?.lamports ?? approval.deposits.lamports);
@@ -135,7 +144,7 @@ function sentBack(notice: string): string {
 /** What the owner can do with a delivery that is there. */
 const toDecide = ({ final }: Order): string => `Read it, then pay${final ? " or turn it down" : ", ask for changes or turn it down"}.`;
 /** The public page of a posted job. A hire has none. */
-const pageOf = (order: Order): string | null => order.task && order.wish.kind === "post" ? `https://agenc.ag/tasks/${order.task}` : null;
+export const pageOf = (order: Order): string | null => order.task && order.wish.kind === "post" ? `https://agenc.ag/tasks/${order.task}` : null;
 /** Where an order is on the marketplace, for whoever has to find it there. */
 export function placeOf(order: Order): { task?: string; link?: string; worker?: string } {
   const link = pageOf(order);
@@ -695,22 +704,27 @@ export class Desk {
   }
 
   /** One order, looked at now. */
-  look(id: string): Promise<Order> {
+  async look(id: string): Promise<Order> { return (await this.lookAt(id)).order; }
+  /** `job`: what the wallet service said of it in this very look. Left out where nothing was asked, and where a step of its own ends with it: that step is not in it. */
+  lookAt(id: string): Promise<{ order: Order; job?: JobView }> {
     return this.turn(id, async order => {
-      const job = order.tries.at(-1)?.job;
+      let job: JobView | undefined;
       if (order.state === "sending") order = await this.#recover(order);
-      else if (!ENDED.has(order.state) && job) order = this.see(order, await this.job(order));
+      else if (!ENDED.has(order.state) && order.tries.at(-1)?.job) order = this.see(order, job = await this.job(order));
+      if (order.op) job = undefined;
       order = await this.#endStep(order);
       if (order.state === "asked") await this.#waiting(order);
       if (order.receipt === "open") await this.#close(order);
-      return this.order(id);
+      return { order: this.order(id), ...(job && { job }) };
     });
   }
 
   /** Those that somebody has in work first. The marketplace may be asked about three orders for one answer, not about twenty. */
-  async news(): Promise<void> {
+  async news(): Promise<boolean> {
     const out = this.book.open().filter(order => OUT.has(order.state)).sort((a, b) => Number(a.state === "placed") - Number(b.state === "placed"));
-    await Promise.all(out.slice(0, 3).map(order => this.look(order.id).catch(error => this.ctx.log(`order ${order.id}: ${error instanceof Error ? error.message : "look failed"}`))));
+    const unread = (await Promise.all(out.slice(0, 3).map(order => this.look(order.id).then(() => false, error => { this.ctx.log(`order ${order.id}: ${error instanceof Error ? error.message : "look failed"}`); return true; })))).includes(true);
+    if (unread) throw new NoAnswer("What became of an order is not read yet.");
+    return out.length > 0;
   }
 
   job(order: Order): Promise<JobView> {
@@ -818,7 +832,8 @@ export class Desk {
       const award = sum(legs.filter(leg => leg.kind === "deposit award").map(leg => amountOf(leg.amount)));
       const held = legs.some(leg => leg.kind === "refund" && leg.deferred);
       ctx.notices.add({ id: `back:${signature ?? order.id}`, kind: "attention", text: [
-        held ? `Money back: ${amountText(order.wish.price)} for ${quoted(order.wish.title)} belongs to the bot's wallet again, but the marketplace still holds it. This version of AgenC cannot collect it yet. It is not lost.`
+        // The question about it stands in the status (owner/owed.ts).
+        held ? `Money back: ${amountText(order.wish.price)} for ${quoted(order.wish.title)} belongs to the bot's wallet again, but it could not be paid in. It waits at the marketplace, and one yes brings it in.`
           : `Money back: ${amountText(order.wish.price)} for ${quoted(order.wish.title)} is in the bot's wallet again.${signature ? " It is final." : ""}`,
         award.length > 0 ? `The bot's wallet also got ${sumWords(award)}, the deposit of the worker who did not deliver.` : "", order.why].filter(Boolean).join(" ") });
     }
@@ -1063,9 +1078,7 @@ export class Desk {
       const has = { SOL: BigInt(agent.balance.lamports), USDC: BigInt(agent.usdcBalance?.units ?? agent.usdcBalance?.lamports ?? "0") };
       return costs.flatMap(({ asset, units }) => {
         const missing = BigInt(units) + (asset === "SOL" ? more : 0n) - has[asset];
-        if (missing <= 0n) return [];
-        // A person types it on a phone, and the network's costs move a little. A USDC stays exact.
-        return [{ asset, units: (asset === "SOL" ? (missing + 999_999n) / 1_000_000n * 1_000_000n : missing).toString() }];
+        return missing <= 0n ? [] : [asset === "SOL" ? moreSol(missing) : { asset, units: missing.toString() }];
       });
     };
     let missing = await read(false);
@@ -1078,7 +1091,7 @@ export class Desk {
     const short = exact.length ? `The bot's wallet lacks ${sumWords(exact)} for this.` : "";
     if (!extra) return short;
     const reserve = more === FOR_AN_ORDER ? " The network may require keeping up to 0.001 SOL." : "";
-    return `${short ? short + " " : ""}We estimate the bot needs ${amountText(extra)} more.${reserve}`;
+    return `${short ? short + " " : ""}${needsMore(extra)}${reserve}`;
   }
 
   /** The wallet's quote for an order that waits, made anew when the last one is about to run out. */
@@ -1263,7 +1276,7 @@ export class Desk {
       case "changes": return `${order.why ? `${title} came back.${why}` : `Changes to ${title} were asked for.`} ${price} stays held.${due ? ` The new delivery is due ${due}.` : ""}`;
       case "turned_down": return `${title} was turned down.${why} ${rule ? `The worker can dispute that until ${rule}. If not, ${price} comes back then.` : `${price} comes back if the worker does not dispute it.`}`;
       case "disputed": return `The worker disputes that ${title} was turned down. ${rule ? `The marketplace's reviewers decide until ${rule}. ` : ""}Without a decision ${price} comes back.`;
-      case "paid": return `${title} is paid with ${price}.${order.cost === undefined ? "" : ` In total it cost ${sumWords([order.wish.price, sol(order.cost)])}${order.wish.price.asset === "SOL" ? `, ${amountText(sol(order.cost))} of that` : ", the SOL"} for the network.`}`;
+      case "paid": return `${title} is paid with ${price}.${order.cost === undefined ? "" : shortSol(` In total it cost ${sumWords([order.wish.price, sol(order.cost)])}${order.wish.price.asset === "SOL" ? `, ${amountText(sol(order.cost))} of that` : ", the SOL"} for the network.`)}`;
       case "refunded": return `${price} for ${title} came back.${why}`;
       case "cancelled": return `${title} was cancelled.${why}`;
       case "declined": return `The answer to ${title} was no. Nothing was sent.`;
@@ -1298,7 +1311,7 @@ export class Desk {
       ...(order.payBy && { paid_by_itself_at: iso(order.payBy) }),
       ...(order.final && order.state === "delivered" && { no_more_changes: true }),
       ...(order.ruleBy && { decided_by: iso(order.ruleBy) }),
-      ...(order.cost !== undefined && { network_cost: amountText(sol(order.cost)) }),
+      ...(order.cost !== undefined && { network_cost: amountText(sol(order.cost)) }), ...(order.rated && { stars: order.rated }),
     };
   }
 
@@ -1312,9 +1325,9 @@ export class Desk {
   }
 
   async read(id: string, part = 1): Promise<ToolAnswer> {
-    const order = await this.look(id);
+    const { order, job: now } = await this.lookAt(id);
     if (!order.tries.at(-1)?.job || order.state === "asked") return this.#answer(order, []);
-    const job = await this.job(order);
+    const job = now ?? await this.job(order);
     const data: Record<string, unknown> = this.data(order);
     if (!["delivered", "turned_down", "disputed", "paid"].includes(order.state)) return { ok: true, text: this.say(order), data };
     try {

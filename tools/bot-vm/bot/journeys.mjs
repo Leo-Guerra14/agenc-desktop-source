@@ -671,23 +671,23 @@ export const JOURNEYS={
     return {inHand:(inHand.out+inHand.err).trim().slice(0,200),stays,now,was,last,same,limits,purse,gone,kept,page,gain,removeInHand:removeInHand.code,said,
       ok:inHand.code!==0&&stays===old&&removeInHand.code!==0&&now===young&&back.code===0&&was===old&&same&&limits==='on'&&removed.code===0&&gone&&kept&&again.code===0&&last===young&&page==='home'&&wallet()===mine&&gain===0.95};
   },
-  /** Browsing needs no wallet: before the setup and after it, with the network gone in between. */
+  /** Browsing needs no wallet and makes none, also with the network gone in between. */
   async J2(p){
     const {people}=p,buyer=await people.person({usdc:5_000_000n});
     const job=await people.post(buyer,{title:TRAINS.title,request:TRAINS.request,units:1_000_000n});
     const c=await p.computer('grok'),bot=p.bot(c);
     p.bench.setPace(p.fast);
-    const s=await bot.tool('market_status',{},{once:true}),jobs=await bot.until('market_open_tasks',{},r=>r.ok&&r.data?.jobs?.length,{what:'the open job'});
-    const work=await bot.tool('market_work',{action:'next',wait_seconds:0},{once:true}),services=await bot.tool('market_find',{},{once:true});
-    p.say('before the setup: '+JSON.stringify([s,work,services]).slice(0,700));
+    const jobs=await bot.until('market_open_tasks',{},r=>r.ok&&r.data?.jobs?.length,{what:'the open job'}),services=await bot.tool('market_find',{},{once:true});
+    p.say('without a wallet: '+JSON.stringify([jobs,services]).slice(0,700));
     await p.step('browsed');
     c.cut();
     const cut=await bot.tool('market_open_tasks',{},{once:true});
     p.say('without a network: '+JSON.stringify(cut).slice(0,300));
     c.restore();
     const back=await bot.until('market_open_tasks',{},r=>r.ok&&r.data?.jobs?.length,{what:'the open job again',timeout:300_000});
-    return {status:s.text??s.message,work:work.message??work.text,cut:cut.message??cut.text,job:jobs.data.jobs[0].title??null,services:services.text??services.message,again:back.data.jobs.length,
-      ok:!work.ok&&work.error==='not_set_up'&&!cut.ok&&cut.error==='offline'&&jobs.data.jobs.length===1&&services.ok&&!!job};
+    const made=['config.json','secret/owner.key','secret/machine.key'].filter(f=>c.exists('/home/box/.agenc-market/'+f));
+    return {cut:cut.message??cut.text,job:jobs.data.jobs[0].title??null,services:services.text??services.message,again:back.data.jobs.length,...(made.length&&{made}),
+      ok:!made.length&&!cut.ok&&cut.error==='offline'&&jobs.data.jobs.length===1&&services.ok&&!!job};
   },
   /**
    * The owner's screen on a computer with two displays, of which the person sees one. It opens nowhere by itself, once

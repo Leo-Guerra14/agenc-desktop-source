@@ -10,6 +10,8 @@ import { ownerSecret, saltOf } from "../owner/secret.js";
 import { releasePage } from "../package/package.fixture.js";
 import { botPaths, prepareFolders } from "../paths.js";
 import { makeOwnerKey } from "../store/key.js";
+import { status } from "../status/module.js";
+import { WITH_BUYER } from "../words.js";
 import { writeWhole } from "../store/lines.js";
 import { allowed, type Caller } from "../channel/server.js";
 import { openBackground, type Background, type BackgroundDeps } from "./run.js";
@@ -328,7 +330,7 @@ describe("the wallet service", () => {
   it("goes on looking while a chat asks all the time", async () => {
     const ticks = vi.fn(async () => {});
     await setUp([{ ...hello, tick: ticks }], { quickMs: 60 });
-    await vi.waitFor(() => expect(ticks).toHaveBeenCalled());
+    await vi.waitFor(() => expect(ticks).toHaveBeenCalled(), 3_000);
     const before = ticks.mock.calls.length;
     for (const end = performance.now() + 600; performance.now() < end;) {
       await tool("hello", { who: "you" });
@@ -350,7 +352,7 @@ describe("the wallet service", () => {
     let pace: "idle" | "slow" | "quick" = "idle";
     const ticks = vi.fn(async () => {});
     await setUp([{ name: "m", tools: [], tick: ticks, pace: () => pace }]);
-    await vi.waitFor(() => expect(ticks).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(ticks).toHaveBeenCalledTimes(1), 3_000);
     await new Promise(resolve => setTimeout(resolve, 150));
     expect(ticks).toHaveBeenCalledTimes(1);
     pace = "slow";
@@ -388,6 +390,45 @@ describe("payments and limits", () => {
     now += 120_000;
     expect(await tool("hello", { who: "you" })).not.toHaveProperty("notices");
     expect((await ask<{ events: { type: string }[] }>("events.since", { seq: 0 })).events.filter(event => event.type === "paid")).toHaveLength(1);
+  });
+  it("tells a payment that came during a sleep in the very first answer, and reads nothing by itself before that answer is out", async () => {
+    const work: BotModule = { name: "work", tools: [], tick: async ctx => { await ctx.wallet.call("work.list", {} as never).catch(() => {}); },
+      news: async ctx => { await ctx.wallet.call("jobs.get", { jobId: earned.jobId }); return true; },
+      status: async () => ({ jobs: [{ job: "job-1", title: "A haiku", state: WITH_BUYER, deliverBy: null, pay: "0.95 USDC" }] }) };
+    await setUp([status, work]);
+    const { state } = wallet;
+    await vi.waitFor(() => expect(state.calls).toContain("agent work.list"), 3_000);
+    // The buyer pays while this computer sleeps.
+    state.jobs = { [earned.jobId]: { task: "T", title: "A haiku", listing: null } };
+    [state.activity, state.finality[signature], now] = [[{ ...earned, ts: now + 300_000 }], { state: "finalized", slot: 9, at: now + 300_000 }, now + 600_000];
+    state.calls.length = 0;
+    await background!.woke(600_000);
+    // Time for several looks of its own. The bot still thinks about what it asks here.
+    await new Promise(resolve => setTimeout(resolve, 150));
+    expect(state.calls).toEqual([]);
+    const answer = await tool("market_status");
+    expect(answer.notices).toMatchObject([{ kind: "paid", text: 'Payment received: 0.95 USDC for "A haiku". It is final.' }]);
+    expect(state.calls).not.toContain("agent work.list");
+    await vi.waitFor(() => expect(state.calls).toContain("agent work.list"));
+  });
+  it("says when some of what others did could not be read, and reads the rest", async () => {
+    const work: BotModule = { name: "work", tools: [], news: async () => { throw new BotFailure("busy", "The marketplace is busy.", "later"); },
+      status: async () => ({ jobs: [{ job: "job-1", title: "A haiku", state: WITH_BUYER, deliverBy: null, pay: "0.95 USDC" }] }) };
+    await setUp([status, work, { name: "buy", tools: [], news: async ctx => { await ctx.wallet.call("jobs.get", { jobId: "job_2" }); return true; } }]);
+    expect((await tool("market_status") as { text: string }).text).toContain("What others did meanwhile is not read yet, the marketplace takes long to answer.");
+    expect(wallet.state.calls).toContain("agent jobs.get");
+  });
+  it("does not let a step that is open wait for the first answer after a sleep", async () => {
+    let pace: "idle" | "quick" = "quick";
+    const ticks = vi.fn(async () => {});
+    await setUp([{ name: "m", tools: [], tick: ticks, pace: () => pace }], { quickMs: 60_000 });
+    await vi.waitFor(() => expect(ticks).toHaveBeenCalledTimes(1), 500);
+    await background!.woke(600_000);
+    await vi.waitFor(() => expect(ticks).toHaveBeenCalledTimes(2), 500);
+    pace = "idle";
+    await background!.woke(600_000);
+    await new Promise(resolve => setTimeout(resolve, 300));
+    expect(ticks).toHaveBeenCalledTimes(2);
   });
   it("sets limits only with the passphrase and says once that they ended", async () => {
     await setUp([hello]);

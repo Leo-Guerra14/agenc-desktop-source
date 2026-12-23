@@ -57,6 +57,13 @@ export class People{
     if(usdc)await this.c.usdc(s.address,usdc);
     return s;
   }
+  /** USDC from one person to any wallet, as an app sends it: in a transaction, so the records of that wallet can find it. */
+  async pay(from,to,units){
+    const {token}=this.code,target=await token.ata(to),data=Buffer.alloc(10);
+    data[0]=12;data.writeBigUInt64LE(BigInt(units),1);data[9]=6;
+    await this.rpc.clientFor(from).send([...(this.c.read(target)?[]:[token.createUsdcAccount(from,to,target)]),
+      {programAddress:token.SPL,accounts:[{address:await token.ata(from.address),role:1},{address:USDC,role:0},{address:target,role:1},{address:from.address,role:2,signer:from}],data:Uint8Array.from(data)}]);
+  }
   /** Register somebody as a worker on the marketplace. */
   async register(signer,{agentId=randomBytes(32),stake=10_000_000n}={}){
     await this.rpc.clientFor(signer).registerAgent({agentId,authority:signer,capabilities:1n,endpoint:'https://agenc.ag/worker',metadataUri:null,stakeAmount:stake});

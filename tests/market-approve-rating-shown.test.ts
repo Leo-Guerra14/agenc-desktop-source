@@ -5,8 +5,10 @@
 import { beforeAll, expect, it } from "vitest";
 import { measureInLook } from "./helpers/look-page";
 
+/** Where the pay button stands: before a choice, while the cost is read, with the cost, with other stars, and without any again. */
+interface Places { readonly at: number[][]; readonly under: boolean }
 interface Shot { readonly pressed: string | null; readonly costShown: boolean; readonly approve: Record<string, unknown> | null }
-type Result = Record<"direct" | "reopened" | "decisionPutAway" | "newDelivery" | "lateQuote" | "costNotReviewed" | "expired" | "changedScore" | "requoted", Shot>
+type Result = { readonly places: Places } & Record<"direct" | "reopened" | "decisionPutAway" | "newDelivery" | "lateQuote" | "costNotReviewed" | "expired" | "changedScore" | "requoted", Shot>
   & { readonly files: { readonly chosenBefore: string; readonly chosenAfter: string; readonly sent: { files: unknown[]; note: string } | null };
       readonly filesKept: { readonly sent: { files: Array<{ name: string }> } | null } };
 
@@ -17,13 +19,14 @@ beforeAll(async () => {
     import { createRoot } from "react-dom/client";
     import { flushSync } from "react-dom";
     import { MarketJobs } from "./src/renderer/src/components/market/MarketJobs";
+    import "./src/renderer/market.css";
     window.measure = async () => {
       const usd = n => ({ lamports: String(n * 100000), usdCents: n });
       const wait = async f => { for (let i = 0; i < 100; i++) { if (f()) return; await new Promise(r => setTimeout(r, 20)); } throw Error("timeout: " + document.body.innerText.slice(-1500)); };
       // A star button's name is its aria-label ("4 stars"); it shows the stars themselves.
       const button = text => [...document.querySelectorAll("button")].find(b => (b.getAttribute("aria-label") ?? b.textContent.trim()).startsWith(text) || b.textContent.trim().startsWith(text));
       const pressed = () => [...document.querySelectorAll('[aria-label="Rating with payment"] button[aria-pressed="true"]')].map(b => b.getAttribute("aria-label") ?? b.textContent.trim()).join(",") || null;
-      const costShown = () => document.body.innerText.includes("Maximum debit");
+      const costShown = () => document.body.innerText.includes("In all, at most");
       const header = () => document.querySelector("button.market-job-row");
       const payable = () => button("Approve and pay") && !button("Approve and pay").disabled;
       async function scenario(steps, options = {}) {
@@ -138,6 +141,25 @@ beforeAll(async () => {
         await wait(() => costShown() && document.body.innerText.includes("2 of 5 stars"));
         return pay(state);
       });
+      // Stars add their cost, a Details and a longer button. The pointer is on its way to the button: it may not move.
+      out.places = await scenario(async state => {
+        await Promise.all(document.getAnimations().map(one => one.finished)); // The opened job slides in.
+        const box = () => button("Approve and pay").getBoundingClientRect();
+        const start = box(), at = [];
+        const note = () => at.push([Math.round(box().left), Math.round(box().top)]);
+        note();
+        for (const stars of ["5 stars", "2 stars"]) {
+          state.releaseRating = null;
+          button(stars).click();
+          await wait(() => state.releaseRating); note();
+          state.releaseRating();
+          await wait(() => document.body.innerText.includes(stars[0] + " of 5 stars")); note();
+        }
+        const under = document.elementFromPoint(start.left + start.width / 2, start.top + start.height / 2) === button("Approve and pay");
+        button("No rating").click();
+        await wait(() => !costShown()); note();
+        return { at, under };
+      }, { holdRating: true });
       const choose = names => {
         const input = document.querySelector('input[type="file"]');
         const transfer = new DataTransfer();
@@ -209,6 +231,12 @@ it("pays the stars picked with no other step, a fresh quote after one expired, a
   expect(result.costNotReviewed).toMatchObject({ pressed: "3 stars", costShown: true, approve: { ...plain, rating: 3, ratingQuoteId: "rating_q_3" } });
   expect(result.expired).toEqual({ pressed: "5 stars", costShown: true, approve: { ...plain, rating: 5, ratingQuoteId: "rating_q_5" } });
   expect(result.changedScore).toEqual({ pressed: "2 stars", costShown: true, approve: { ...plain, rating: 2, ratingQuoteId: "rating_q_2" } });
+});
+
+it("keeps the pay button in its place while stars are chosen", () => {
+  const { at, under } = result.places;
+  expect(at).toEqual(Array(6).fill(at[0]));
+  expect(under).toBe(true);
 });
 
 it("sends the files of a public note only while the file field shows them", () => {

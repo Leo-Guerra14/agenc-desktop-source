@@ -214,7 +214,7 @@ function Ready({ children, selection, data, offline, practice, practiceAvailable
       <div className="market-place" role="tabpanel" id="market-place-hire" aria-labelledby="market-tab-hire" hidden={place !== "hire"}
         onPointerDown={search.attend} onKeyDown={search.attend}>
         <MarketHire main={data.overview.main} key={data.overview.network + data.overview.main.address} walletScope={data.overview.network + ":" + data.overview.main.address} search={search} agents={data.overview.agents} chatAgentId={chatAgentId} offline={offline} rpcBusy={balancesBusy(data.overview)} usdcEnabled={data.overview.usdcEnabled} postCost={data.overview.postCost ?? null}
-          shown={hireShown} refresh={refresh} onHired={showJob} />
+          shown={hireShown} refresh={refresh} onHired={showJob} onJobs={() => { setRole("buying"); visit("jobs"); }} />
       </div>
       <div className="market-place" role="tabpanel" id="market-place-jobs" aria-labelledby="market-tab-jobs" hidden={place !== "jobs"}>
         <MarketJobs selectedTask={selection?.kind === "task" ? selection.id : undefined} data={data} role={role} onRole={setRole} focusJobId={focusJobId} onFocused={clearFocus}
@@ -256,7 +256,7 @@ function Waiting({ text }: { readonly text: string }) {
 export function DecisionWaits({ waits, data }: { waits: readonly WaitingDecision[]; data: MarketData | null }) {
   return <div className="market-banner" role="status">
     <div>
-      <strong>The wallet update is waiting for an answer.</strong>
+      <strong>The Market update is waiting for an answer.</strong>
       {waits.map(({ action, jobId, since }, i) => {
         const job = jobId && (data?.buying.find(job => job.id === jobId) ?? data?.working.find(job => job.id === jobId));
         return <p key={i}>{action}{job ? ` for “${jobTitle(job.title)}”` : ""}.
@@ -327,7 +327,7 @@ export function MarketPane({ projects = [] }: { readonly projects?: readonly Mar
         <DecisionWaits waits={host.waitingDecisions} data={data} />}
       {!practice && host.status === "ready" && host.message &&
         !(host.waitingDecisions?.length && host.message === WAITING_FOR_WALLET) && <div className="market-banner" role="status">
-        <span>Wallet update. {marketMessage(host.message)}</span>
+        <span>Market update. {marketMessage(host.message)}</span>
         {data && !data.jobsStale && data.working.filter(job => !data.staleJobIds?.has(job.id) &&
           (job.status === "working" || job.status === "changes_requested" || job.sending ||
             data.workAsks?.some(q => q.action !== "claim" && q.agentId === job.agentId && q.job.task === job.task)))

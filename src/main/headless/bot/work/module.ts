@@ -5,15 +5,17 @@
 import { z } from "zod";
 import { OUTPUT_AGREEMENT_CRITERION } from "../../../../vendor/agenc-wallet/job-exchange.js";
 import type { WorkerQuote } from "../../../../vendor/agenc-wallet/types.js";
-import { BotFailure, type Amount, type BotContext, type BotModule, type BotStatus, type LimitsView, type Pace, type ToolAnswer, type ToolCall, type WorkKind } from "../contract.js";
+import { BotFailure, NoAnswer, type Amount, type BotContext, type BotModule, type BotStatus, type LimitsView, type Pace, type ToolAnswer, type ToolCall, type WorkKind } from "../contract.js";
 import { walletWords } from "../answers.js";
 import { shortId } from "../ids.js";
 import { amountOf, sol, sumWords, words } from "../money.js";
 import { inRun, offerRoutine } from "../routine.js";
-import { proposal, proposeLimits } from "../owner/limits.js";
+import { Home } from "../owner/home.js";
+import { ordersOnly, proposal, proposeLimits } from "../owner/limits.js";
+import { waitsSince } from "../owner/restored.js";
 import { keysHere } from "../store/key.js";
 import { asked, inChat, moneyComesIn, openScreen, others, OTHERS_WORDS, PAID_SOON, plain, quoted, STOPPED, when, WITH_BUYER } from "../words.js";
-import { registered, stoppedForGood, TAKE_JOBS, workAsks } from "./asks.js";
+import { notThere, registered, stoppedForGood, TAKE_JOBS, workAsks, type RegisterAsk } from "./asks.js";
 import { briefOf, rememberBrief, type Row } from "./journal.js";
 import { AT_WORK_MS, faster, Keeper, lastScan, needsOwner, noMoney, PAID, PLEA_MAX, ranOut, READ_ON_MS, unlanded, unused, walletJob, type Look } from "./keeper.js";
 import { taskOf } from "./link.js";
@@ -37,12 +39,6 @@ const ORDER_LOOK_MS = 6_000;
 const JUST_LOOKED_MS = 8_000;
 /** An exact look costs about ten requests and the connection gives two a second. After this long a call goes on with what it has seen. */
 const LOOK_MS = 25_000;
-/**
- * On a slow connection the scan alone takes up the time of a call. So a call that did not get to the end of its scan, or that
- * got no answer after it, leaves it to the next one for this long.
- * With a new one each time, no call would ever get to the exact look at an order, and its buyer would wait for nothing.
- */
-const REST_MS = 2 * 60_000;
 /** A job whose claim failed a moment ago, with the wallet service's words for it. */
 const LOST = "lost";
 /** So long the status names a paid job whose payment is not final or not found yet. Nearly every one is within a minute. */
@@ -134,6 +130,11 @@ function stateWords(row: Row): string {
     case "ended": return row.outcome ?? "over";
   }
 }
+/** A wallet that came back from a backup and waits for the word about the old computer knows a job as it was then. Ends what is said of one. */
+function asInBackup(ctx: BotContext): string {
+  const made = waitsSince(new Home(ctx.paths));
+  return made === undefined ? "" : ` when the backup was made${made === null ? "" : `, ${when(made)}`}`;
+}
 /** How a job stands, as a whole sentence. */
 const standing = (row: Row) => row.step === "ended" ? `${quoted(row.title)} is over: ${row.outcome ?? "There is no more to do."}` : `${quoted(row.title)} is ${stateWords(row)}.`;
 const paidAt = (row: Row) => row.deliveredAt && row.reviewSecs ? row.deliveredAt + row.reviewSecs * 1000 : null;
@@ -171,9 +172,11 @@ const jobData = (row: Row) => ({ about: OTHERS_WORDS, ...rowData(row) });
 /** "The bot may not take jobs yet" as an answer, once. Null when it may take jobs. Asked for before anything else, because without it others are faster. `task`: for this one job. */
 async function registration(ctx: BotContext, call: ToolCall, view: LimitsView, task: string | null = null): Promise<ToolAnswer | null> {
   if (await registered(ctx)) return null;
-  keeperOf(ctx).wants = task;
   if (await stoppedForGood(ctx)) throw new BotFailure("off", STOPPED);
-  const ask = ctx.asks.open({ kind: "register", subject: ctx.agentId, title: TAKE_JOBS, reason: "The bot was asked to take paid jobs.", by: call.session, data: {} });
+  // The job stands with the question, so that a yes is for that one also after a restart. The one that was named last counts.
+  const data: RegisterAsk = inChat() && task !== null ? { task } : {}, older = ctx.asks.find("register", ctx.agentId);
+  if (older?.state === "open" && (older.data as RegisterAsk | null)?.task !== data.task) ctx.asks.close(older.id, { state: "replaced", outcome: "Another job was named since then. Nothing was sent." });
+  const ask = ctx.asks.open({ kind: "register", subject: ctx.agentId, title: TAKE_JOBS, reason: "The bot was asked to take paid jobs.", by: call.session, data });
   return asked(ask, `The bot may not take paid jobs yet, that needs a yes once.${view.limits?.work || inChat() ? "" : " On the same screen the person can also set limits: what the bot may do alone."}`);
 }
 const mayTakeMore = (view: LimitsView) => view.state === "on" && !!view.limits?.work && !!view.left && view.left.jobs > 0;
@@ -185,8 +188,9 @@ function limitsOff(view: LimitsView): BotFailure {
 
 /** In the chat that is one question. After the yes the bot looks again by itself. */
 function askForLimits(ctx: BotContext, call: ToolCall, view: LimitsView, kind?: WorkKind): ToolAnswer {
-  const ask = proposeLimits(ctx, call.session, proposal(view, ctx.now(), kind), `${whyNoMore(view)}.`);
-  return asked(ask, `${whyNoMore(view)}. With these the bot ${kind ? "takes orders for its service" : "finds jobs and does them"} without asking about each one.`);
+  const why = !kind && mayTakeMore(view) ? "The limits are only for orders of the bot's own service" : whyNoMore(view);
+  const ask = proposeLimits(ctx, call.session, proposal(view, ctx.now(), kind), `${why}.`);
+  return asked(ask, `${why}. With these the bot ${kind ? "takes orders for its service" : "finds jobs and does them"} without asking about each one.`);
 }
 
 /**
@@ -198,12 +202,9 @@ interface Found { fits: OpenJob[]; leftOut: LeftOutJob[]; missing: Amount[]; uns
 
 /** The best job that fits, or with `all` every one. One scan names them all, and only what can fit is looked at exactly, once. `orders`: only those for the bot's own services. */
 async function openJobs(ctx: BotContext, view: LimitsView, end: number, { all = false, orders = false, signal }: { all?: boolean; orders?: boolean; signal?: AbortSignal } = {}): Promise<Found> {
-  const keeper = keeperOf(ctx), { looks, journal, rest } = keeper, allowed = { view, seen: journal.tasks(), declined: declined(ctx) }, now = ctx.now();
-  const goesOn = rest !== null && now >= rest.at && now - rest.at < REST_MS;
-  keeper.rest = null;
-  const page = goesOn ? rest.page : await keeper.page(ctx, { facts: true }), at = goesOn ? rest.at : ctx.now();
-  keeper.rest = { at, page };
-  const open = (page.open ?? []).filter(facts => !orders || facts.own);
+  const keeper = keeperOf(ctx), { looks, journal } = keeper, allowed = { view, seen: journal.tasks(), declined: declined(ctx) }, now = ctx.now();
+  const scan = keeper.rest = await keeper.scan(ctx, orders);
+  const open = (scan.page.open ?? []).filter(facts => !orders || facts.own);
   const clock = keeper.clock(ctx) * 1000;
   const found: Found = { fits: [], leftOut: [], missing: [], unseen: 0, held: false };
   // Money that came in since makes a look at a job that was too dear worthless.
@@ -299,7 +300,9 @@ async function next(ctx: BotContext, call: ToolCall, waitSeconds: number, orders
       } else {
         const unregistered = await registration(ctx, call, view);
         if (unregistered) return unregistered;
-        if (!mayTakeMore(view)) { if (inChat()) return askForLimits(ctx, call, view); throw limitsOff(view); }
+        // In the chat a service brings limits for its orders along. Nobody was asked about other work by that.
+        if (inChat() && (!mayTakeMore(view) || ordersOnly(view.limits?.work))) return askForLimits(ctx, call, view);
+        if (!mayTakeMore(view)) throw limitsOff(view);
       }
       if (found && found.unseen === 0 && performance.now() - listedAt < LIST_AGAIN_MS) return null;
       for (let tries = 0; tries < 3; tries++) {
@@ -387,9 +390,12 @@ export const afterNothing = (sells: boolean, search: "next" | "wait" = "next"): 
 /** Whether a service is on offer, or would be, as long as somebody waits. What could not be read counts as yes. */
 const awaited = (ctx: BotContext): Promise<boolean> => ctx.status().then(now => now.offline || now.services.some(row => row.waits || row.busy), () => true);
 
+/** Whether a job is in hand here, so that no order is taken beside it. */
+export const hasWork = (ctx: BotContext): boolean => keeperOf(ctx).journal.open().some(row => !["delivered", "turned_down", "ended"].includes(row.step));
+
 /** The order for a service of the bot that it does next: one that it never had, with time enough. Null: none is there. One scan, and nothing is taken. */
 export async function openOrder(ctx: BotContext): Promise<string | null> {
-  const keeper = keeperOf(ctx), { open = [] } = await keeper.page(ctx, { facts: true });
+  const keeper = keeperOf(ctx), { open = [] } = await keeper.page(ctx, { facts: true, orders: true });
   const allowed = { view: await ctx.limits(), seen: keeper.journal.tasks(), declined: declined(ctx) }, clock = keeper.clock(ctx) * 1000;
   return open.filter(facts => facts.own && factReasons(facts, allowed, clock).length === 0).sort(betterFacts)[0]?.task ?? null;
 }
@@ -439,8 +445,7 @@ async function take(ctx: BotContext, call: ToolCall, task: string): Promise<Tool
     if (!job && missing.length > 0) throw lowMoney(ctx, call, missing, "to take this job");
     // It is looked at by its address, so no list has to know it yet. Right after it was posted there may still be nothing.
     if (!job && (!refused || ["missing", "unavailable"].includes(refused.code)))
-      throw new BotFailure("gone", `This job cannot be read on the marketplace yet. When it was posted a moment ago, try again in a minute. If it stays like this, ${
-        refused?.code === "unavailable" ? "this computer cannot open its text" : "the address is wrong or the job is over"}.`, "later", { task });
+      throw notThere(task, refused?.code === "unavailable" ? "this computer cannot open its text" : undefined);
     if (!job) throw refusal(refused, task);
     const reasons = reasonsAgainst(job, { view, seen: new Set(), declined: declined(ctx) }, keeper.clock(ctx) * 1000);
     const own = reasons.filter(reason => !FOR_THE_OWNER.has(reason.code) && !reason.guess), guess = reasons.find(reason => reason.guess);
@@ -505,16 +510,18 @@ function rowNamed(ctx: BotContext, name: string | undefined): Row {
 
 /** The person often hears from the buyer before the wallet service reads it. */
 const NOTHING_YET = "No answer from the buyer is known yet. When the person knows of a wish for changes already, tell them to write again in two minutes.";
+/** The marketplace did not say in time what the buyer did. */
+const NOT_READ = "What the buyer did since then is not read yet, the marketplace takes long to answer. Call this once more before you answer. If it says this again, tell the person so.";
 /** A job by its name. One that is with its buyer comes with what the buyer did by now. */
-async function rowNow(ctx: BotContext, name: string | undefined): Promise<Row> {
+async function rowNow(ctx: BotContext, name: string | undefined): Promise<{ row: Row; known: boolean }> {
   const row = rowNamed(ctx, name);
-  if (row.step !== "delivered") return row;
-  await keeperOf(ctx).lookAt(ctx, row);
-  return rowNamed(ctx, row.job);
+  if (row.step !== "delivered") return { row, known: true };
+  const known = await keeperOf(ctx).lookAt(ctx, row);
+  return { row: rowNamed(ctx, row.job), known };
 }
 
 /** What there is to say about a job, with everything the bot needs to go on. Null: its claim is not final yet. */
-async function about(ctx: BotContext, call: ToolCall, row: Row): Promise<ToolAnswer | null> {
+async function about(ctx: BotContext, call: ToolCall, row: Row, known = true): Promise<ToolAnswer | null> {
   if (row.step === "taking" || (row.step === "held" && !row.final)) return null;
   if (row.step === "held") return kept(ctx, row) ?? keeperOf(ctx).give(ctx, row, call.session, { asked: true });
   if (row.step === "turned_down" && !row.dispute) {
@@ -524,7 +531,7 @@ async function about(ctx: BotContext, call: ToolCall, row: Row): Promise<ToolAns
     return answer(`The buyer turned down ${quoted(row.title)}. data.reason says why. Whether to dispute it is for the person to decide. To tell the reviewers why the work is right, call deliver with this job and your words as text. If the buyer is right, call give_back.`,
       { ...jobData(row), ...others({ title: row.title, reason: why }) });
   }
-  return answer(row.step === "delivered" ? `${quoted(row.title)} was handed in. ${withBuyer(row)} ${NOTHING_YET}` : standing(row), jobData(row));
+  return answer(row.step === "delivered" ? `${quoted(row.title)} was handed in. ${withBuyer(row)} ${known ? NOTHING_YET : NOT_READ}` : standing(row), jobData(row));
 }
 
 /** The buyer wants changes or turned it down, and no bot was told yet. It does not matter who found out first, this call or the background. */
@@ -536,9 +543,9 @@ async function read(ctx: BotContext, call: ToolCall, name: string | undefined): 
   let task = "";
   const now = await ctx.alone("work", async () => {
     await keeperOf(ctx).look(ctx);
-    const row = await rowNow(ctx, name);
+    const { row, known } = await rowNow(ctx, name);
     task = row.task;
-    return about(ctx, call, row);
+    return about(ctx, call, row, known);
   });
   return now ?? handOver(ctx, call, end, { named: true, task });
 }
@@ -617,7 +624,7 @@ async function deliver(ctx: BotContext, call: ToolCall, name: string | undefined
   const now = await ctx.alone("work", async (): Promise<ToolAnswer | null> => {
     await keeper.look(ctx);
     // The job in hand when the bot asked. A moment later it can be with the buyer, or paid.
-    const row = await rowNow(ctx, known.job);
+    const { row } = await rowNow(ctx, known.job);
     // The buyer answered, and this text was written before the bot could read what. So it reads that first.
     const first = unread(ctx, row) ? await about(ctx, call, row) : null;
     if (first?.ok) return { ...first, text: `Nothing was sent. ${first.text}` };
@@ -770,16 +777,16 @@ async function list(ctx: BotContext): Promise<ToolAnswer> {
   await ctx.news("earnings");
   const keeper = keeperOf(ctx);
   await ctx.alone("work", () => keeper.look(ctx));
-  const mine = keeper.journal.open(), over = keeper.journal.ended();
+  const mine = keeper.journal.open(), over = keeper.journal.ended(), then = asInBackup(ctx);
   // While a job is in hand the wallet service lists no others.
   const view = await ctx.limits();
   const open = keeper.inHand() || !(await registered(ctx)) ? null : await openJobs(ctx, view, performance.now() + LOOK_MS, { all: true });
-  const parts = [mine.length ? `The bot has ${mine.length === 1 ? "one job" : `${mine.length} jobs`}: ${mine.slice(0, 5).map(row => `${quoted(row.title, 30)}, ${stateWords(row)}`).join("; ")}.` : "The bot has no job now.",
+  const parts = [mine.length ? `The bot has ${mine.length === 1 ? "one job" : `${mine.length} jobs`}: ${mine.slice(0, 5).map(row => `${quoted(row.title, 30)}, ${stateWords(row)}${then}`).join("; ")}.` : "The bot has no job now.",
     open && (open.fits.length ? `${open.fits.length} open ${open.fits.length === 1 ? "job fits" : "jobs fit"}, the best: ${quoted(open.fits[0]!.title, 40)} for ${words(amountOf(open.fits[0]!.payout))}.` : "No open job fits right now."),
     open && !mayTakeMore(view) ? "The limits allow no new job now." : "",
     open?.leftOut.length ? `${open.leftOut.length} left out, data.left_out says why.` : "", open ? askForOne(open.leftOut) : "", open?.unseen ? `${open.unseen} not looked at yet, ask again.` : ""];
   // The time that the status and the work order name: a deposit can want the work earlier than the job does.
-  const timed = (row: Row) => { const until = row.step === "held" && row.times && finishBy(row.times, keeper.clock(ctx)); return { ...rowData(row), ...(until && { deliver_by: new Date(until * 1000).toISOString() }) }; };
+  const timed = (row: Row) => { const until = row.step === "held" && row.times && finishBy(row.times, keeper.clock(ctx)); return { ...rowData(row), ...(then && { state: stateWords(row) + then }), ...(until && { deliver_by: new Date(until * 1000).toISOString() }) }; };
   return answer(parts.filter(Boolean).join(" "), { about: OTHERS_WORDS, jobs: mine.map(timed), over: over.map(rowData),
     ...(open && { open: open.fits.slice(0, 10).map(job => ({ task: job.task, title: plain(job.title, 120), pays: words(amountOf(job.payout)), deposit: words(amountOf(job.deposit)),
       due: job.deadline > 0 ? new Date(job.deadline * 1000).toISOString() : null })), left_out: leftOutData(open.leftOut) }) });
@@ -795,9 +802,6 @@ const input = {
   wait_seconds: z.number().int().min(0).max(45).optional().describe("Only for next: how long to wait when no job is there. wait takes 45 without it."),
 };
 
-async function safely(ctx: BotContext, what: string, work: () => Promise<unknown>): Promise<void> {
-  try { await work(); } catch (error) { ctx.log(`work ${what}: ${(error as Error)?.message ?? error}`); }
-}
 /** One look and the step that is due. A tool call in the middle of a step is left alone. */
 const round = (ctx: BotContext) => ctx.alone("work", async () => { await keeperOf(ctx).look(ctx); await keeperOf(ctx).act(ctx); });
 
@@ -844,11 +848,12 @@ export const module: BotModule = {
     keeper.desk.tidy(new Map(keeper.journal.ended(1_000).map(row => [row.job, row.endedAt ?? 0])), ctx.now());
     await ctx.alone("work", () => keeper.look(ctx));
   },
-  wake: ctx => safely(ctx, "after sleep", () => round(ctx)),
   async news(ctx) {
-    const keeper = keeperOf(ctx);
+    const keeper = keeperOf(ctx), { soon } = unpaid(ctx);
     const out = keeper.journal.open().filter(row => row.step === "delivered").slice(0, 3), end = performance.now() + READ_ON_MS;
-    if (out.length) await ctx.alone("work", async () => { for (const row of out) await keeper.lookAt(ctx, row, end); });
+    if (out.length && !await ctx.alone("work", async () => { let known = true; for (const row of out) if (!await keeper.lookAt(ctx, row, end)) known = false; return known; }))
+      throw new NoAnswer("What a buyer did meanwhile is not read yet.");
+    return out.length + soon.length > 0;
   },
   tick: ctx => round(ctx),
   pace(ctx): Pace {
@@ -862,11 +867,13 @@ export const module: BotModule = {
   async status(ctx): Promise<Partial<BotStatus>> {
     // Nobody is sent to register a wallet that can never work again.
     const known = await stoppedForGood(ctx).then(over => over ? undefined : registered(ctx)).catch(() => undefined);
-    const { rows, soon } = unpaid(ctx);
+    const { rows, soon } = unpaid(ctx), then = rows.length > 0 ? asInBackup(ctx) : "";
     // What the bot's wallet lacks for a job it took, until the delivery or the return brings it back.
-    const deposits = rows.flatMap(row => row.dispute?.bond ? [row.dispute.bond] : ["held", "sending", "returning"].includes(row.step) && row.times?.depositOut && row.deposit ? [row.deposit] : []);
-    return { deposits, ...(known !== undefined && { registered: known }), jobs: [...rows, ...soon].map(row => ({ job: row.job, task: row.task, title: plain(row.title, 120), state: row.step === "ended" ? PAID_SOON : stateWords(row), next: nextStep(ctx, row), busy: !["delivered", "turned_down", "ended"].includes(row.step),
-      deliverBy: dueHere(ctx, row), pay: row.pay ? words(row.pay) : "",
-      atWork: atWork(ctx, row) })) };
+    const out = (row: Row) => ["held", "sending", "returning"].includes(row.step) && row.times?.depositOut ? row.deposit : null;
+    const deposits = then ? [] : rows.flatMap(row => row.dispute?.bond ?? out(row) ?? []);
+    return { deposits, ...(known !== undefined && { registered: known }), jobs: [...rows, ...soon].map(row => ({ job: row.job, task: row.task, title: plain(row.title, 120), pay: row.pay ? words(row.pay) : "",
+      // What became of it since the backup is not known, so nothing is said to be due and nobody is sent to do it a second time.
+      ...(then && row.step !== "ended" ? { state: stateWords(row) + then, next: "market_work with action next asks about the old computer, then AgenC looks up what became of it", busy: false, deliverBy: null }
+        : { state: row.step === "ended" ? PAID_SOON : stateWords(row), next: nextStep(ctx, row), busy: !["delivered", "turned_down", "ended"].includes(row.step), deliverBy: dueHere(ctx, row), ...(out(row) && { deposit: words(out(row)!) }), atWork: atWork(ctx, row) }) })) };
   },
 };

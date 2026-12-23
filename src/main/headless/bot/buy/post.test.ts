@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { startBot, stopBots } from "../testing/bot.js";
 import { eventually, startWorld, worldMissing, type World } from "../testing/world.js";
-import { sol, words as amountText } from "../money.js";
+import { shortSol, sol, words as amountText } from "../money.js";
 import { safeAnswer, withoutAddress } from "../words.js";
 import { module } from "./module.js";
 import { buyLimits, hand, said, shown, take, until, waiting, worker } from "./testing.js";
@@ -75,10 +75,10 @@ describe.skipIf(worldMissing)("a posted job", { timeout: 120_000 }, () => {
 
     await eventually(() => bot.ctx.events.last("spent").length === 1, "the receipt");
     expect(said(bot).filter(text => text.startsWith("Payment sent"))).toHaveLength(1);
-    // What the whole order cost is exactly what is missing in the bot's wallet.
+    // What the whole order cost is exactly what is missing in the bot's wallet. A person reads four decimals of it.
     const kept = await eventually(async () => (await bot.tool("market_buy", { action: "read", order })).data.network_cost as string | undefined, "the total");
     expect(kept).toBe(amountText(sol(funded - await world.market.balance(home.config.bot))));
-    expect((await bot.tool("market_buy", { action: "read", order })) as { text?: string }).toMatchObject({ text: `"Haiku about a lighthouse" is paid with 2.00 USDC. In total it cost 2.00 USDC and ${kept}, the SOL for the network.` });
+    expect((await bot.tool("market_buy", { action: "read", order })) as { text?: string }).toMatchObject({ text: `"Haiku about a lighthouse" is paid with 2.00 USDC. In total it cost 2.00 USDC and ${shortSol(kept)}, the SOL for the network.` });
     expect(await world.market.usdc(home.config.bot)).toBe(3_000_000n);
   });
 

@@ -11,7 +11,7 @@ import type { PublicFields } from "./marketDraftStore.js";
 export const BAD_QUOTE = "The quote does not match this request. Edit it and check the details.";
 export const EXPIRED = "The quote expired. Check the list again.";
 export const DEADLINE_PASSED = "The deadline has passed. Edit the request.";
-const BAD_BALANCE = "Market could not check this wallet's balance.";
+const BAD_BALANCE = "Market could not check your balance.";
 
 /** Exact wallet units and the quoted dollar cost. The database holds no reusable quote. */
 export interface PostCost {
@@ -151,7 +151,7 @@ export function checkedCost(f: PublicFields, q: ApprovalView | null): PostCost {
 export function balanceProblem(scope: string, overview: WalletOverview, need: ReturnType<typeof totals>) {
   const { network, main } = overview;
   if (!main) return BAD_BALANCE;
-  if (scope !== network + ":" + main.address) return "The wallet changed. Open the list again.";
+  if (scope !== network + ":" + main.address) return "Another balance is in use now. Open the list again.";
   if (balancesBusy(overview)) return "The connection is busy. Check the balance again in a moment.";
   if (overview.offline || !main.balanceKnown) return BAD_BALANCE;
   if (need.usdc && (main.usdcFrozen || !overview.usdcEnabled || !main.usdcBalance)) return "The USDC balance is unavailable.";

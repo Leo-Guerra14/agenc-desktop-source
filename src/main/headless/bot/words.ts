@@ -16,13 +16,15 @@ export const inChat = (): boolean => chat !== null;
 /** After the end of the bot's work. Asking for a registration again would end nowhere. */
 export const STOPPED = "Paid work was stopped for good. This wallet never takes a job or an order again. It can still order from others.";
 
+/** One amount for everybody. A first service needs most of it: 0.053 SOL with what is kept ready for its orders (sell/one-question.test.ts). */
+const FOR_THE_NETWORK = "about 0.06 SOL for the network";
 /** What a bot tells the person of an empty wallet. Without it many say that a paid job needs no money first. */
-export const TO_BEGIN = "To begin it needs about 0.05 SOL for the network, and USDC: 0.30 or more is the deposit for a job, and comes back with the delivery.";
+export const TO_BEGIN = `To begin it needs ${FOR_THE_NETWORK}, and USDC: 0.30 or more is the deposit for a job, and comes back with the delivery.`;
 
 /** What a wallet that is looked after in the chat still lacks before the bot can work or order, with the way in. Empty when it has enough to begin. */
 export function toBegin(purse: { sol: string; usdc: string | null } | null): string {
   if (!purse) return "";
-  const lacks = [Number.parseFloat(purse.sol) === 0 && "about 0.05 SOL for the network", purse.usdc !== null && Number.parseFloat(purse.usdc) < 0.3 && "0.30 USDC or more for the deposit of a job, which comes back with the delivery"].filter(Boolean);
+  const lacks = [Number.parseFloat(purse.sol) === 0 && FOR_THE_NETWORK, purse.usdc !== null && Number.parseFloat(purse.usdc) < 0.3 && "0.30 USDC or more for the deposit of a job, which comes back with the delivery"].filter(Boolean);
   return lacks.length ? `Before it can work it needs ${lacks.join(", and ")}. ${moneyComesIn()}` : "";
 }
 

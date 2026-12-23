@@ -323,7 +323,7 @@ describe("a wallet with something in it", () => {
     expect(replace).toHaveBeenCalledWith(null, expect.any(Function));
     expect(words(done)).toBe("A new, empty wallet is here, and AgenC looks after it. From now on the person decides everything here in the chat, without a passphrase and without the AgenC screen: " +
       "what needs their word comes back with its figures, and market_answer brings their answer.\n" +
-      "To begin it needs about 0.05 SOL for the network, and USDC: 0.30 or more is the deposit for a job, and comes back with the delivery. " +
+      "To begin it needs about 0.06 SOL for the network, and USDC: 0.30 or more is the deposit for a job, and comes back with the delivery. " +
       `The person sends it on Solana to ${NEXT}, the bot's own wallet. Send only what you can afford to lose.\n` +
       "The wallet from before lies in ~/.agenc-market/earlier/2026-12-22T12-00-00-000Z. Its backup and its passphrase open it. Never delete that folder.\n" +
       "It has no backup yet. Offer the person one: action backup.");

@@ -308,7 +308,7 @@ it("does not say that money is in the wallet while the marketplace still holds i
   see(job("refunded"));
   clock.now += 11 * MINUTE;
   await d.follow(true);
-  expect(said).toEqual(["Money back: 1.00 USDC for \"Haiku\" belongs to the bot's wallet again, but the marketplace still holds it. This version of AgenC cannot collect it yet. It is not lost."]);
+  expect(said).toEqual(["Money back: 1.00 USDC for \"Haiku\" belongs to the bot's wallet again, but it could not be paid in. It waits at the marketplace, and one yes brings it in."]);
 });
 
 it("knows an order that was found on the marketplace when the same is asked for again", async () => {

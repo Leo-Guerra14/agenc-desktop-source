@@ -58,7 +58,7 @@ export function UsdcCredits({ overview, refresh }: Props) {
 
   function receipt(result: PaymentOutcome) {
     if (!quote || !matchesCollection(quote, result, outcome?.signature))
-      throw new Error("The wallet could not verify this receipt.");
+      throw new Error("Market could not verify this receipt.");
     setOutcome(result);
     setUncertain(false);
     if (result.state === "confirmed") setRows(current => current.filter(row => !sameCredit(row, quote)));

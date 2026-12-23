@@ -1,10 +1,11 @@
 /** What is going on, in one answer. Reads only. */
 import type { BotModule, BotStatus, ToolAnswer } from "../contract.js";
 import { z } from "zod";
-import { centsWords, sumWords } from "../money.js";
+import { centsWords, shortSol, solRead, sumWords } from "../money.js";
 import { inRun, offerRoutine, ROUTINE, routineRuns } from "../routine.js";
 import { howToAnswer, inChat, KEEP_WAITING, OTHERS_WORDS, PAID_SOON, quoted, short, TO_BEGIN, toBegin, TO_DECIDE, when, WITH_BUYER } from "../words.js";
-import { openOrder } from "../work/module.js";
+import { mayBeOrdered } from "../sell/module.js";
+import { hasWork, openOrder } from "../work/module.js";
 
 export const NOT_SET_UP = "AgenC has no wallet on this computer yet. You can browse jobs and services. The first call of any other market tool makes one by itself.";
 /** For whoever only looks. The first message of a chat starts it. */
@@ -19,18 +20,22 @@ const many = (count: number, one: string, more = one + "s") => `${count} ${count
 
 /**
  * A text for a phone is cut at its end, so what cannot wait and what the person has to do come first and the lists last.
- * `offer`: the question about a routine, always whole. `order`: the task of one that waits for a service that stays on offer during a sleep, false when none does, null when the marketplace did not answer, left out by whoever did not ask it. `unsaid`: notices that go out with this very answer. A routine asks this first, and says nothing when nothing is new. `run`: this is one, so it is not sent to wait for orders or to look for jobs. `late`: what others did meanwhile was not read in time.
+ * `offer`: the question about a routine, always whole. `order`: the task of one that waits for a service that stays on offer during a sleep, false when none does, null when the marketplace did not answer, left out by whoever did not ask it. `unsaid`: notices that go out with this very answer. A routine asks this first, and says nothing when nothing is new. `run`: this is one, so it is not sent to wait for orders or to look for jobs. `late`: whether what others did meanwhile was not read in time, left out where nothing waits for others or nobody looked for it.
  */
-export function statusWords(now: BotStatus, at = Date.now(), unsaid = 0, order?: string | false | null, offer = "", run = false, late = false): string {
+export function statusWords(now: BotStatus, at = Date.now(), unsaid = 0, order?: string | false | null, offer = "", run = false, late?: boolean): string {
   if (!now.setup) return NOT_SET_UP;
   const lines: string[] = [];
   if (!now.ready) lines.push("AgenC is starting. Ask again in a few seconds.");
-  else if (now.offline) lines.push("The marketplace cannot be reached right now. These figures may be old.");
-  // Minutes are the same in every time zone.
-  const due = now.jobs.find(job => job.deliverBy !== null && job.deliverBy > at);
-  if (due) lines.push(`${quoted(due.title)} is in hand and not handed in. That has to happen within ${many(Math.max(1, Math.floor((due.deliverBy! - at) / 60_000)), "minute")}, by ${
-    when(due.deliverBy!)}, or its pay and its deposit can be lost. ${due.atWork ? `A conversation is at work on it. If that is this one, go on now: call market_work with action read and job ${due.job}, then hand it in. AgenC never sends it twice, also when an answer was lost.`
-    : `${now.limits?.state === "on" ? "The limits allow it and its" : "Its"} deposit is paid, so do it before you answer: call market_work with action read and job ${due.job}.`}`);
+  // Only when nothing was answered at all. What is known is said, and what is not is named.
+  else if (now.offline && late !== false) lines.push("The marketplace cannot be reached right now. These figures may be old.");
+  else if (now.offline) lines.push("The balance could not be read right now, so it may be from before. What others did meanwhile is read.");
+  else if (now.balanceLate) lines.push("The balance is still being read, so it may be from before. Ask for market_status once more when the person wants to know it exactly.");
+  // Minutes and hours are the same in every time zone.
+  const due = now.jobs.find(job => job.deliverBy !== null && job.deliverBy > at), minutes = due ? Math.floor((due.deliverBy! - at) / 60_000) : 0;
+  // With changes to do the deposit is back already: it came with the first delivery.
+  if (due) lines.push(`${quoted(due.title)} is in hand and not handed in. That has to happen within ${minutes > 180 ? many(Math.floor(minutes / 60), "hour") : many(Math.max(1, minutes), "minute")}, by ${
+    when(due.deliverBy!)}, or its pay ${due.deposit ? "and its deposit " : ""}can be lost. ${due.atWork ? `A conversation is at work on it. If that is this one, go on now: call market_work with action read and job ${due.job}, then hand it in. AgenC never sends it twice, also when an answer was lost.`
+    : `${!due.deposit ? "Do it" : `${now.limits?.state === "on" ? "The limits allow it and its" : "Its"} deposit is paid, so do it`} before you answer: call market_work with action read and job ${due.job}.`}`);
   const { pending = [] } = now;
   if (pending.length) lines.push(`On its way after a yes: ${pending.slice(0, 3).map(ask => ask.title).join(", ")}${pending.length > 3 ? " and more" : ""}. The network has not said yet how ${pending.length === 1 ? "it" : "they"} ended. AgenC looks it up and sends nothing twice. Do not repeat it. Ask for market_status again in a minute.`);
   const toRead = now.orders.filter(order => order.state.startsWith(TO_DECIDE));
@@ -41,7 +46,7 @@ export function statusWords(now: BotStatus, at = Date.now(), unsaid = 0, order?:
   const unseen = now.services.filter(row => row.look), whose = `An order for ${unseen.length === 1 ? quoted(unseen[0]!.name) : "a service of the bot"}`;
   // A service that is there only while a bot waits hardly ever has one. For that alone nobody is sent to ask again.
   const likely = unseen.some(row => !row.waits);
-  if (now.ready && !now.offline && !now.jobs.some(job => job.busy)) {
+  if (now.ready && (!now.offline || late === false) && !now.jobs.some(job => job.busy)) {
     // By its address: an order that its buyer took back in the meantime must not become a search for some other job.
     if (unseen.length && order) lines.push(`${whose} waits, its buyer has paid. That is work in hand, so do it before you answer: call market_work with action take and task ${order}. If it is gone, take no other job for it.`);
     else if (likely && order === null) lines.push(`${whose} may have come meanwhile, but the marketplace did not answer. Ask for market_status once more before you answer. If it says this again, tell the person so and start no other job.`);
@@ -54,10 +59,12 @@ export function statusWords(now: BotStatus, at = Date.now(), unsaid = 0, order?:
   if (asks.length) lines.push(`${many(asks.length, "request")} ${asks.length === 1 ? "waits" : "wait"} for a yes${
     inChat() ? `: ${asks.slice(0, 3).map(ask => `${ask.title} (${ask.id})`).join(", ")}${asks.length > 3 ? " and more" : ""}.` : ` on the AgenC screen.${now.screen ? " It is open." : ""}`} ${howToAnswer()}`);
   const offered = now.services.slice(0, 3);
-  if (offered.length) lines.push(`Services: ${offered.map(row => `${quoted(row.name)} (${row.state})`).join(", ")}.${!run && offered.some(row => row.waits) ? " " + KEEP_WAITING : ""}`);
+  // In the chat a routine looks for orders where one service stays on offer. Nobody is held here for the others then.
+  const wait = !run && offered.some(row => row.waits) && !(inChat() && now.services.some(row => row.stays));
+  if (offered.length) lines.push(`Services: ${offered.map(row => `${quoted(row.name)} (${row.state})`).join(", ")}.${wait ? " " + KEEP_WAITING : ""}`);
   if (now.purse?.known) {
-    const none = inChat() && Number.parseFloat(now.purse.heldUsdc) === 0 && Number.parseFloat(now.purse.heldSol) === 0, held = none ? "" : ` Held for orders: ${now.purse.heldUsdc} and ${now.purse.heldSol}.`;
-    lines.push(`The bot's wallet has ${now.purse.usdc ? now.purse.usdc + " and " : ""}${now.purse.sol}${now.purse.usdc ? "" : ". The USDC could not be read right now"}.${held}${inChat() ? "" : " Money goes in and out on the page Money of the AgenC screen."}`);
+    const none = inChat() && Number.parseFloat(now.purse.heldUsdc) === 0 && Number.parseFloat(now.purse.heldSol) === 0, held = none ? "" : ` Held for orders: ${now.purse.heldUsdc} and ${shortSol(now.purse.heldSol)}.`;
+    lines.push(`The bot's wallet has ${now.purse.usdc ? now.purse.usdc + " and " : ""}${solRead(now.purse)}${now.purse.usdc ? "" : ". The USDC could not be read right now"}.${held}${inChat() ? "" : " Money goes in and out on the page Money of the AgenC screen."}`);
     // Not where the person's own money waits to come over: nobody has to send any.
     const lacks = now.asks.some(ask => ask.kind === "gather") ? "" : inChat() ? toBegin(now.purse) : /^0(\.0+)? SOL$/.test(now.purse.sol) ? `Without SOL the bot can neither take a paid job nor order. ${TO_BEGIN}` : "";
     if (lacks) lines.push(lacks);
@@ -100,16 +107,15 @@ export const status: BotModule = {
       "in one sentence with the time between two runs, for example every 2 hours. Set it up only after their yes, with this instruction, their language put in: " + ROUTINE,
     async run(ctx, { routine }, call) {
       if (routine) routineRuns(ctx, call.session);
-      let now = await ctx.status(), late = false;
-      if (now.orders.some(row => row.out) || now.jobs.some(job => job.state === WITH_BUYER || job.state === PAID_SOON)) {
-        late = await orLate(ctx.news().then(() => false, () => true), true);
-        now = await ctx.status();
-      }
+      // Only the marketplace knows of an order that came while nobody looked. On one connection whoever asks later waits longer, so this goes out beside the rest.
+      const looked = () => openOrder(ctx).then(task => task ?? false, () => null), wanted = async () => !hasWork(ctx) && await mayBeOrdered(ctx);
+      const beside = await wanted().catch(() => false) ? looked() : undefined;
+      // What others did comes first. Pay that is booked with it is in the balance then, which is read once, behind it.
+      const late = await orLate(ctx.news().then(out => out ? false : undefined, () => true), true), now = await ctx.status();
       // Somebody else has the next step, and nothing waits for the person.
       const looks = now.asks.length ? null : now.orders.some(row => row.out) ? "whether somebody delivered" : now.jobs.some(job => job.state === WITH_BUYER) ? "whether it is paid" : null;
-      // Only the marketplace knows of an order that came while nobody looked. Beside a job in hand no other is taken.
-      const order = now.jobs.some(job => job.busy) || !now.services.some(row => row.look) ? false
-        : await orLate(openOrder(ctx).then(task => task ?? false, () => null), null);
+      // Beside a job in hand no other is taken.
+      const order = now.jobs.some(job => job.busy) || !now.services.some(row => row.look) ? false : await orLate(beside ?? looked(), null);
       return { ok: true, text: statusWords(now, ctx.now(), ctx.notices.unsaid(), order, looks ? offerRoutine(ctx, call.session, looks, false) : "", inRun(ctx, call.session), late), data: { about: OTHERS_WORDS, ...now, ...(order && { order_waits: order }) } };
     },
   }],

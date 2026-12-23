@@ -65,8 +65,20 @@ describe("the connector", () => {
     expect(tools.map(tool => tool.name)).toEqual(TOOLS);
     for (const tool of tools) expect(tool.description).not.toMatch(/AgenC screen|passphrase/);
     // Some apps hand their model the tools and nothing of the instructions.
+    expect(tools.find(tool => tool.name === "market_wallet")!.description).toContain(" When they want out of AgenC, or want something gone and nothing is under way, name what this wallet holds and ask where that should go. ");
     for (const tool of tools) expect(tool.description).toMatch(/ Never answer for them\. Write to them as people do on a phone: at most three plain sentences, nothing bold, no list\.$/);
     expect(JSON.stringify(tools).length).toBeLessThan(22_000);
+  });
+  it("leaves out of the list what no model needs, and checks a call for it all the same", async () => {
+    chat = open({ modules: MODULES, connect: async () => live(() => ({ ok: true, text: "Here." })).client });
+    await chat.hello();
+    const { tools } = await chat.ask("tools/list") as { tools: { name: string; inputSchema: { properties: Record<string, object> } }[] };
+    const { properties } = tools.find(tool => tool.name === "market_buy")!.inputSchema;
+    expect(properties.operation_id).toEqual({ type: "string", format: "uuid", description: expect.any(String) });
+    expect(properties.part).toEqual({ type: "integer", minimum: 1, description: expect.any(String) });
+    expect(properties.stars).toEqual({ type: "integer", minimum: 1, maximum: 5 });
+    expect(await chat.tool("market_buy", { action: "list", operation_id: "not one" })).toMatchObject({ isError: true });
+    expect(await chat.tool("market_buy", { action: "list" })).toMatchObject({ isError: false });
   });
   it("offers the same tools for a wallet with a passphrase, and they all say that they cannot approve", async () => {
     withPassphrase();
