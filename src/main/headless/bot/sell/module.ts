@@ -27,8 +27,13 @@ const WORDS: Record<Service["state"], string> = {
   problem: "has a problem", retired: "was taken off for good",
 };
 
-/** `full`: every order it takes at a time is open. The marketplace lets no other in before one is paid. */
-interface Row { service: Service; away: Reason | null; full: boolean }
+/**
+ * `full`: every order it takes at a time is open. The marketplace lets no other in before one is paid. `soon`: a yes that also keeps it
+ * on offer during a sleep is being carried out. Its terms are first and that comes last, so nobody hears the opposite in between.
+ */
+interface Row { service: Service; away: Reason | null; full: boolean; soon: boolean }
+const staysSoon = (ctx: BotContext, { offerId, name, asleep }: Service): boolean => !asleep && ctx.asks.list().some(({ kind, subject, state, data }) =>
+  (kind === "offer" || kind === "offer_change") && (state === "approved" || state === "unknown") && (subject === offerId || subject === `name:${name.toLowerCase()}`) && (data as { asleep?: boolean } | null)?.asleep === true);
 
 /** When each service was seen on offer last, by its ID. */
 const onOffer = new Map<string, number>();
@@ -44,7 +49,7 @@ async function rowsOf(ctx: BotContext, own: Own): Promise<Row[]> {
     const reason = service.state === "away" || (service.state === "live" && limits) ? whyAway(service, { here, limits, own }) : null;
     // That nobody waits is no news as long as it is on offer.
     const away = service.state === "live" && reason?.why === "nobody" ? null : reason;
-    return { service, away, full: known(service) && away?.why !== "limits" && away?.why !== "money" && (open?.get(service.listing ?? "") ?? 0) >= service.terms.places };
+    return { service, away, soon: staysSoon(ctx, service), full: known(service) && away?.why !== "limits" && away?.why !== "money" && (open?.get(service.listing ?? "") ?? 0) >= service.terms.places };
   });
 }
 
@@ -68,7 +73,7 @@ const narrow = ({ asleep, terms }: Service) => !asleep && terms.places < PLACES;
 const said = (ctx: BotContext, row: Row) => [`${line(row.service)} ${wordsOf(row.service)}.`, why(ctx, row), narrow(row.service) && !ctx.chat ? NARROW : ""].filter(Boolean).join(" ");
 
 /** Nothing but a waiting bot is missing, or needed, for it to be on offer. */
-const waits = ({ service, away, full }: Row) => !service.asleep && !full && ["live", "checking", "away"].includes(service.state) && (away === null || away.why === "nobody");
+const waits = ({ service, away, full, soon }: Row) => !service.asleep && !soon && !full && ["live", "checking", "away"].includes(service.state) && (away === null || away.why === "nobody");
 
 const dataOf = ({ service, away, full }: Row) => ({
   service: service.id, name: service.name, state: service.state, price: words(service.price), hours: service.terms.hours, orders_at_a_time: service.terms.places,
@@ -239,7 +244,7 @@ async function note(ctx: BotContext, asKept = false): Promise<void> {
     if (before?.state === state && (state !== "problem" || before.reason === reason)) continue;
     ctx.events.add(`service:${service.id}:${state}:${before?.seq ?? 0}`, { type: "service", service: service.id, state, ...(reason && { reason }) });
     if (state === "live") ctx.notices.add({ id: `service:${service.id}:live`, kind: "attention",
-      text: `The service ${line(service)} is on offer for the first time.${service.asleep ? "" : " It is there only while a bot waits for orders."}` });
+      text: `The service ${line(service)} is on offer for the first time.${service.asleep || row.soon ? "" : " It is there only while a bot waits for orders."}` });
     if (state === "problem") ctx.notices.add({ id: `service:${service.id}:problem:${createHash("sha256").update(service.reason).digest("hex").slice(0, 12)}`,
       kind: "attention", text: short(`The service ${quoted(service.name)} is not on offer. ${service.reason}`, 300) });
   }

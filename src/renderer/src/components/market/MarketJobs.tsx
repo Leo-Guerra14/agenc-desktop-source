@@ -28,7 +28,7 @@ import { ChatDialog } from "../ModalOverlay.js";
 import { timelineEnabled } from "../../timeline.js";
 import { ContestEntries } from "./ContestEntries.js";
 import { walletNamesOf, type WalletNames } from "./contestWords.js";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { editBook } from "./marketDraftStore.js";
 import { isPictureType, type DeliveryFile } from "../../../../vendor/agenc-wallet/delivery-files.js";
 import { pictureProblem } from "../../../../shared/pictureSize.js";
@@ -47,7 +47,7 @@ import { reviewPayers, reviewShortfall, reviewTotal, useFundingScope, type Revie
 import { sellerTurnDownView } from "./sellerTurnDown.js";
 import { decisionOffered, decisionTermsWords, unsentDecision } from "./unsentDecision.js";
 import { ReviewNeedsMoney } from "./ReviewNeedsMoney.js";
-import { ActionError, Stars, add, openWebAddress, paymentLabel, useAction } from "./parts.js";
+import { ActionError, CardReadyNote, Stars, add, openWebAddress, paymentLabel, useAction, useCardGuard } from "./parts.js";
 import { askedChecks } from "./askedChecks.js";
 import { DeliveryAddresses, DeliveryText } from "./DeliveryText.js";
 import { approveAndPayLabel, limitWords } from "./plainWords.js";
@@ -638,7 +638,7 @@ function useDeliveryKey(job: JobView, quote: ReviewQuote | null | undefined) {
   return row + "#" + known.version;
 }
 
-function JobRow({ scope, job, stale, features, agentName, focused, onFocused, onReview, refresh, recheckJobs, walletNames, payers = [], workAsks }: {
+function JobRow({ scope, job, stale, features, agentName, focused, onFocused, onReview, refresh, recheckJobs, walletNames, payers = [], workAsks, movedAt }: {
   readonly scope?: string;
   readonly stale?: boolean;
   features: readonly string[];
@@ -657,6 +657,8 @@ function JobRow({ scope, job, stale, features, agentName, focused, onFocused, on
   readonly recheckJobs?: MarketData["recheckJobs"];
   /** The main balance and each agent's own money, so a short payer is named before the press. */
   readonly payers?: readonly ReviewPayer[];
+  /** When the list last moved. */
+  readonly movedAt: { readonly current: number };
 }) {
   const now = useNow();
   const waitsForPerson = needsPerson(job, now);
@@ -877,7 +879,8 @@ function JobRow({ scope, job, stale, features, agentName, focused, onFocused, on
   // decision is put away) the field comes back empty, so the chosen files go with it.
   const fileField = open && decision !== null;
   useEffect(() => { if (!fileField) setFiles([]); }, [fileField]);
-  const ratingOffered = open && features.includes("money-operations") && job.canApprove && whole.result !== null && job.kind === "hire" && !job.terms?.contest && plain && record?.quote?.canPay === true;
+  // The marketplace takes stars only for a price in SOL, as `canRate` says once the job is paid.
+  const ratingOffered = open && features.includes("money-operations") && job.canApprove && whole.result !== null && job.kind === "hire" && !job.price.mint && !job.terms?.contest && plain && record?.quote?.canPay === true;
   const reviewQuoteId = record?.quote?.id;
   // Stars reviewed on another card (an earlier delivery's quote, or before the job was closed) are dropped.
   useEffect(() => { if (!ratingOffered) setStars(null); }, [ratingOffered, reviewQuoteId]);
@@ -937,6 +940,8 @@ function JobRow({ scope, job, stale, features, agentName, focused, onFocused, on
   const checkReview = () => {
     if (!currentReview() || Date.now() >= validUntil) throw new Error("The delivery or costs changed. Review them again.");
   };
+  // Several deliveries wait open below each other. When one is paid the next one moves up, and the pointer still rests there.
+  const guard = useCardGuard(movedAt);
   const approve = async (): Promise<unknown> => {
     // The button always answers: what keeps it from paying is said on the card (a tester's test of 0.1.16).
     const why = blocked;
@@ -1128,8 +1133,9 @@ function JobRow({ scope, job, stale, features, agentName, focused, onFocused, on
             {/* Nothing is paid for a delivery the person cannot read here (`DeliveryUnread` says why). */}
             {job.canApprove && plain && shown !== null && !paymentBlocked && (!record?.termsAvailable || record.quote?.canPay === true || checkingFiles) && (
               <button key={review} type="button" className="market-button market-button-primary" disabled={action.busy || !complete || record === undefined || checkingFiles || holdText}
-                onClick={() => void action.run(approve, funds)} {...(action.busy ? { children: "Paying…" } : payButton)} />
+                onClick={() => { if (guard.take()) void action.run(approve, funds); }} {...(action.busy ? { children: "Paying…" } : payButton)} />
             )}
+            {guard.held && <CardReadyNote guard={guard} />}
             {job.canAskChanges && plain && offered("change") && (
               <button type="button" className="market-button" disabled={action.busy} onClick={() => begin("change")}>
                 Ask for changes
@@ -1256,6 +1262,12 @@ export function MarketJobs({ selectedTask, data, role, onRole, focusJobId, onFoc
         if (finished.has(note.jobId)) delete book.changes![key];
     }).catch(() => { /* Storage is unavailable. Try again on the next visit. */ });
   }, [scope, ended]);
+  // A job that came, went or changed moves the ones below it.
+  const states = jobs.map(job => `${job.id} ${job.status}`).join(), shown = useRef(states), movedAt = useRef(-Infinity);
+  useLayoutEffect(() => {
+    if (shown.current && shown.current !== states) movedAt.current = performance.now();
+    shown.current = states;
+  }, [states]);
   const names = new Map(data.overview.agents.map((agent: AgentView) => [agent.id, agent.name]));
   const walletNames = walletNamesOf(data.overview);
   const payers = reviewPayers(data.overview);
@@ -1280,7 +1292,7 @@ export function MarketJobs({ selectedTask, data, role, onRole, focusJobId, onFoc
         <MarketBoundary key={JSON.stringify([scope, job.id])} what="This job" of={job} row>
         <JobRow scope={scope} features={data.overview.capabilities ?? []} job={job}
           stale={data.jobsStale || data.staleJobIds?.has(job.id)} agentName={names.get(job.agentId) ?? null} walletNames={walletNames}
-          focused={job.id === focusJobId} onFocused={onFocused} onReview={onReview} refresh={refresh} recheckJobs={data.recheckJobs} payers={payers} workAsks={data.workAsks} />
+          focused={job.id === focusJobId} onFocused={onFocused} onReview={onReview} refresh={refresh} recheckJobs={data.recheckJobs} payers={payers} workAsks={data.workAsks} movedAt={movedAt} />
         </MarketBoundary>
       ))}
     </ul>

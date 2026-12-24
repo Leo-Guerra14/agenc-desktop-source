@@ -25,6 +25,8 @@ export interface Amount { asset: "USDC" | "SOL"; units: string }
  */
 export const WORK_KINDS = ["text", "files", "pull_request", "contest", "service"] as const;
 export type WorkKind = (typeof WORK_KINDS)[number];
+/** What a person can allow. A pull request needs a login, and none belongs where the code of others runs, so the bot takes no such job for now. */
+export const OFFERED_KINDS = ["text", "files", "contest", "service"] as const satisfies readonly WorkKind[];
 
 export interface WorkLimits { kinds: WorkKind[]; jobs: number; perJobCents: number; totalCents: number; minPayCents: number }
 export interface BuyLimits { orders: number; perOrderCents: number; totalCents: number; payAlone: boolean }
@@ -47,7 +49,7 @@ export interface LimitsView {
   state: "off" | "on" | "ended";
   endedBy: LimitsEnd | null;
   left: { ms: number; networkLamports: string; jobs: number; riskCents: number; orders: number; spendCents: number } | null;
-  /** Why the wallet service itself switched them off, in words for the owner. */
+  /** Why the wallet service itself switched them off, or why they allow no work any more, in words for the owner. */
   note?: string;
 }
 /** The longest time limits may run. */
@@ -56,7 +58,7 @@ export const MAX_LIMITS_MS = 31 * 86_400_000;
 // ----------------------------------------------------------------- asks
 
 export const ASK_KINDS = [
-  "hire", "post", "pay", "changes", "turn_down", "rate", // buy
+  "hire", "post", "pay", "changes", "turn_down", "choose", "rate", // buy
   "claim", "deliver", "give_back", "register", "dispute", "accept_turn_down", // work
   "offer", "offer_change", "retire_service", // sell
   "top_up", "limits", // owner
@@ -198,9 +200,11 @@ export type PaidEvent = {
   amount: Amount;
   /** The marketplace's share, when it is known. */
   fee: Amount | null;
+  /** What the person gets of it (receipt.ts). Older ones have none. */
+  receipt?: string;
 };
 /** The same for money the bot paid out. Key: "spent:" + signature. `order` only tells receipts apart, `market_buy` does not know it. */
-export type SpentEvent = { type: "spent"; signature: string; slot: number; paidAt: number | null; order: string; task?: string; title: string; amount: Amount };
+export type SpentEvent = { type: "spent"; signature: string; slot: number; paidAt: number | null; order: string; task?: string; title: string; amount: Amount; receipt?: string };
 export type BotEventBody =
   | RunEvent | StepEvent | WorkEvent | OrderEvent | ServiceEvent | AskEvent | LimitsEvent | PaidEvent | SpentEvent;
 export type BotEvent = { seq: number; at: number; key: string } & BotEventBody;
@@ -227,9 +231,11 @@ export interface NoticeBook {
   add(notice: Omit<Notice, "at">): void;
   /** What the next answer carries. Stays until the connector says it was written. */
   pending(limit?: number): Notice[];
-  /** How many were not said yet. Holds none of them back. */
-  unsaid(): number;
+  /** How many were not said yet, or whether this one was not. Holds none of them back. */
+  unsaid(id?: string): number;
   shown(ids: string[]): void;
+  /** Something else says it now, so nobody hears it any more. Its text, or null where somebody heard it already or is about to. */
+  drop(id: string): string | null;
 }
 
 // ---------------------------------------------------------------- tools
@@ -294,6 +300,8 @@ export interface ToolCall {
   told?: number | undefined;
   /** When the answer has to be there, by `performance.now()`. */
   until?: number | undefined;
+  /** When it came, by the clock on the wall (`sleptIn`). */
+  begun?: number | undefined;
 }
 
 /** The person's own answer, brought by the chat. show: only the figures, again. */
@@ -323,6 +331,8 @@ export interface BotTool<S extends z.ZodRawShape = z.ZodRawShape> {
 }
 /** Longest answer of any tool. */
 export const TOOL_MS = 50_000;
+/** The computer slept in the middle of this call, for longer than any chat waits. So its answer reaches nobody, and what it would have told goes with the next one. */
+export const sleptIn = ({ begun }: Pick<ToolCall, "begun">, now: number): boolean => begun !== undefined && now - begun > 2 * TOOL_MS;
 export const MAX_TEXT = 900;
 
 // ------------------------------------------------------- what is going on
@@ -366,9 +376,10 @@ export interface BotStatus {
   deposits: Amount[];
   /**
    * The newest backup file on this computer. safe: the owner said that it is on another device, and nothing is missing in it.
+   * Of one that was made in the chat nobody knows, so this is what it takes, in words.
    * older: made before the newest wallet or service, a new one is needed.
    */
-  backup: { file: string; madeAt: number; safe: boolean; older: boolean } | null;
+  backup: { file: string; madeAt: number; safe: boolean | string; older: boolean } | null;
   /** The owner's screen is open: the program in it answered just now. A window alone does not count. */
   screen: boolean;
 }
@@ -493,6 +504,10 @@ export interface BotModule {
   news?(ctx: BotContext): Promise<boolean>;
   /** A delivered job for which this computer has yet to record the final receipt. Local state only. */
   awaitingPay?(ctx: BotContext): boolean;
+  /** Why the payment for one of its orders went out without a yes, behind the usual words. Null: the person heard of it before. Undefined: no order of its own. */
+  whyPaid?(ctx: BotContext, job: string): string | null | undefined;
+  /** The deposit that came back with the delivery of one of its jobs (`job`: its short name). Undefined: no job of its own. */
+  depositBack?(ctx: BotContext, job: string): Amount | undefined;
 }
 
 // -------------------------------------------------------------- channel
@@ -504,6 +519,8 @@ export interface ChannelMethods {
   /** Only the connector sets what stands beside `args`. A model has no way to it. `standing`: questions of which it still shows a card. */
   "tool.call": { params: { name: string; args: Record<string, unknown>; call: string; session: string; standing?: string[] } & Pick<ToolCall, "seen" | "cards" | "tap" | "told">; result: ToolAnswer };
   "notice.shown": { params: { ids: string[] }; result: Record<string, never> };
+  /** For a tool that runs in the connector itself: what others did meanwhile goes out with its answer too. `late`: not all of it is read yet. */
+  news: { params: Record<string, never>; result: { notices: Notice[]; late: boolean } };
   stop: { params: Record<string, never>; result: Record<string, never> };
   "owner.state": { params: Record<string, never>; result: OwnerState };
   /** Tests only: a wallet without the owner's screen. The program people install refuses it, setup is in owner/making.ts. */

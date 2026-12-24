@@ -10,9 +10,9 @@
 import { answerOf } from "../answers.js";
 import { BotFailure, type Ask, type AskKind, type BotContext, type Card, type ChatWord, type Quote, type ToolAnswer, type ToolCall } from "../contract.js";
 import { sol, sum, sumWords, words as inWords } from "../money.js";
-import { inRun, offerRoutine, onceMore } from "../routine.js";
+import { inRun, onceMore } from "../routine.js";
 import { readTold, writeTold, type Told } from "../store/told.js";
-import { namesAddress, others, plain, quoted } from "../words.js";
+import { namesAddress, others, plain, quoted, waitFor } from "../words.js";
 import type { askDesk, Shown } from "./asks.js";
 
 /** Up to this nobody is asked about a step that the person's words named already: a job's deposit, the registration, handing in. */
@@ -42,16 +42,17 @@ const MAX_THEIRS = 4_000;
 const THEN: Partial<Record<AskKind, string>> = {
   register: "Go on with what the person wanted: call the same tool once more.",
   claim: "Call market_work with action read now and do the job.",
-  hire: "Later market_status says whether it is delivered.",
-  post: "Later market_status says whether somebody delivered.",
   pay: "That money was held for this order already, so what the wallet had beside it is still the same.",
-  changes: "Later market_status says whether the next delivery is there.",
   limits: "Go on with what the person wanted. To find a job, call market_work with action next now.",
   stop: "What is in the wallet goes out with market_wallet, action send, when the person wants it.",
 };
 /** All of one kind of money went out. Whoever named a sum wanted no more than that. */
 const ALL_OUT = "When they wanted everything out and something is still here, call send for that now. Do not ask before, the answer is the next question.";
-const thenOf = ({ kind, data }: Ask): string | undefined => kind === "send" && (data as { units?: string } | null)?.units === "all" ? ALL_OUT : THEN[kind];
+function thenOf({ kind, data }: Ask): string | undefined {
+  const { units, order } = (data ?? {}) as { units?: string; order?: string };
+  if (kind === "send" && units === "all") return ALL_OUT;
+  return order !== undefined && ["hire", "post", "changes"].includes(kind) ? waitFor(order) : THEN[kind];
+}
 /** The yes to a service is for everything it takes to sell (sell/asks.ts). The question says each of these that stands above it, so that nothing is asked after it and nothing is made up. */
 const SOLD: Readonly<Record<string, string>> = {
   Price: "the new price", "Time to deliver": "the time to deliver and that the deposit goes to the buyer after it", Text: "that the words are new", "Buyers pay": "the service and its price", "The bot gets": "what the bot gets of it",
@@ -62,6 +63,7 @@ const SOLD_BY: readonly AskKind[] = ["offer", "offer_change"];
 const SAY: Partial<Record<AskKind, string>> = {
   changes: "what the worker is asked to do better, and that the money stays held", turn_down: "that it is refused for good, when the money comes back, and what that costs",
   limits: "what you may do alone: how many jobs, or how many orders when that is in it, the most that can be put down or spent together, and until when", send: "how much goes to which address, the whole of it", stop: "that it is for good and what comes back",
+  choose: "which delivery gets how much, and which get nothing",
   rate: "the stars and the words exactly as they stand here, and that anybody can read them for good",
 };
 /** An answer that is a yes to something else, such as "4 dollars" or "ok, but only while you are awake". */
@@ -76,7 +78,7 @@ export const TELL_WITH_IT = (id: string, price: string, final = false) => `Show 
 /** Some bots bring the yes as a call to pay, or look at the question or the delivery once more before they bring it. */
 const HEARD = (id: string) => `This question stands in this conversation already. If the person read it and said yes to it since then, bring that now with market_answer, ask ${id}, answer yes, and do not ask again. If not: `;
 /** Money, what gives the buyer a deposit or a price back, and what lets the bot spend alone. Where a person has tapped on a card before, only a tap is a yes to one of these. */
-const TAPPED: readonly AskKind[] = ["send", "gather", "limits", "hire", "post", "pay", "offer", "offer_change", "dispute", "stop", "claim", "give_back", "accept_turn_down"];
+const TAPPED: readonly AskKind[] = ["send", "gather", "limits", "hire", "post", "pay", "choose", "offer", "offer_change", "dispute", "stop", "claim", "give_back", "accept_turn_down"];
 /** Whether a tap is the only yes to this in this chat. `kind` missing: the wallet as a whole (owner/keeping.ts). */
 export const onlyTapped = ({ cards }: ToolCall, kind?: AskKind): boolean => cards === "tapped" && (!kind || TAPPED.includes(kind));
 /** The same question on a card, where the chat shows them. `text`: our own lines alone. `words`: what the answer says before it tells what to do. */
@@ -88,7 +90,7 @@ export function onCard(call: ToolCall, ask: string, text: string, mark: object, 
 }
 /** What a person hears before they answer. The other figures stand in `data`, for when they ask. A kind that is not here tells all of them. */
 const FIRST: Partial<Record<AskKind, readonly string[]>> = {
-  hire: [], post: [], pay: [], changes: ["Your words"], turn_down: ["Your words", "What follows"], claim: ["Pays you", "Deposit"], offer: Object.keys(SOLD), offer_change: Object.keys(SOLD),
+  hire: [], post: ["Contest"], pay: [], choose: ["The others", "What follows"], changes: ["Your words"], turn_down: ["Your words", "What follows"], claim: ["Pays you", "Deposit"], offer: Object.keys(SOLD), offer_change: Object.keys(SOLD),
   limits: ["Work", "Buying", "Until"], send: ["To", "Then left"],
 };
 /** The time to deliver of a service that is there is news only where it changes. */
@@ -183,15 +185,15 @@ export function openChat({ desk, secret, alone, now, file }: ChatDeps) {
     };
   }
 
-  /** What became of it, and what the bot does next. `answer`: what the person said just now. `offer`: a last line of its own. */
-  function ended(ask: Ask, answer?: ChatWord, offer = ""): ToolAnswer {
+  /** What became of it, and what the bot does next. `answer`: what the person said just now. */
+  function ended(ask: Ask, answer?: ChatWord): ToolAnswer {
     if (ask.state === "approved") return underWay(ask.id);
     const outcome = ask.outcome ?? "", data = { state: ask.state, ask: ask.id };
     if (ask.state === "failed") return { ok: false, error: "failed", message: outcome, again: "never", data };
     if (ask.state === "gone" || ask.state === "expired" || ask.state === "replaced") return { ok: false, error: "gone", message: outcome || "That question is over.", again: "never", data };
     const then = ask.state === "done" ? thenOf(ask) : ask.state === "unknown" ? "Do not repeat it. market_status says how it ended."
       : ask.state === "declined" && answer === "yes" ? "It was answered with no before. When the person wants it after all, call the tool that asked for it once more. That gives a new question." : undefined;
-    return { ok: true, text: [outcome, then].filter(Boolean).join(" ") + offer, data };
+    return { ok: true, text: [outcome, then].filter(Boolean).join(" "), data };
   }
   const late = (id: string, answer: ChatWord = "show"): ToolAnswer => ({ ok: true, data: { state: "asked", ask: id },
     text: `The marketplace takes long to give the figures. Nothing was sent. Call market_answer with ask ${id} and answer ${answer} in a moment.` });
@@ -318,8 +320,7 @@ export function openChat({ desk, secret, alone, now, file }: ChatDeps) {
         if (done === "under way") return underWay(id);
         if (done.quote) return question(done as Figures, call, unsent(agreed(before, done.quote), done.quote, before));
         told.delete(nameOf(call, id));
-        // From here on somebody else has the next step, and the bot hears of nothing while nobody writes.
-        return ended(done.ask, answer, done.ask.state === "done" && ["hire", "post", "changes"].includes(done.ask.kind) ? offerRoutine(ctx, call.session, "whether somebody delivered") : "");
+        return ended(done.ask, answer);
       }
       const shown = await inTime(desk.quote(ctx, id), until);
       if (!shown) return late(id);

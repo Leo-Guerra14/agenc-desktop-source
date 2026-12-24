@@ -200,7 +200,8 @@ const LEGACY_WALLET_SOCKET_DIGEST = "9bc296b9314117c3d9d35359fbe36bd7f6db1eab6d8
  * A new version takes the first row, and the released pin of the one before it stays below.
  */
 const WALLET_RELEASES = [
-  ["0.1.41", walletPin.bundle.sha256],
+  ["0.1.42", walletPin.bundle.sha256],
+  ["0.1.41", "22131a7397519aeaccac8521e1033e629abc0c60db27fb524213bb1d9462a679"],
   ["0.1.39", "c5e158073cda32669301d03234c4dd529016a3c40df5845b1d3b700337568161"],
   ["0.1.38", "96067575640ec5859473ed1d1c30364fd2221e34ee06704bb02142552511be99"],
   ["0.1.37", "6a44d0052f24d07446c6d51504b6f6eb5bfa305f2c9a04a4e8283915d8bb904a"],

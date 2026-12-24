@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { LimitsView } from "../contract.js";
-import { firstLimits, limitsLines, ordersWords, proposal, sameLimits, wished, withOrders } from "./limits.js";
+import { firstLimits, limitsLines, offered, ordersWords, proposal, sameLimits, wished, withOrders } from "./limits.js";
 
 it("speaks of one job as of one", () => {
   const now = Date.UTC(2026, 11, 22, 3), first = firstLimits(now);
@@ -56,4 +56,19 @@ it("takes limits that came with a service for no answer about other work, and le
   const text = on({ work: { kinds: ["text"], jobs: 5, perJobCents: 70, totalCents: 210, minPayCents: 75 } }, { jobs: 5, riskCents: 210 });
   expect(wished(text, NOW, { jobs: 6 }).work).toEqual({ kinds: ["text"], jobs: 6, perJobCents: 70, totalCents: 210, minPayCents: 75 });
   expect(wished(text, NOW, { kinds: ["service", "text"] }).work!.kinds).toEqual(["service", "text"]);
+});
+
+it("counts limits without a kind that nobody offers any more, and says why where it was the only one", () => {
+  const work = { kinds: ["text" as const], jobs: 5, perJobCents: 70, totalCents: 210, minPayCents: 75 }, had = (...kinds: ("text" | "pull_request")[]) => on({ work: { ...work, kinds } }, { jobs: 5, riskCents: 210 });
+  const text = had("text");
+  expect(offered(text)).toBe(text);
+  expect(offered(OFF)).toBe(OFF);
+  expect(offered(had("text", "pull_request"))).toEqual(text);
+  const none = offered(had("pull_request")), WHY = "The limits allow only jobs that need a pull request on GitHub, and the bot takes no such jobs for now.";
+  expect(none).toEqual({ ...text, limits: { ...text.limits, work: null }, note: WHY });
+  expect(limitsLines(none.limits!, NOW)[0]).toMatchObject({ label: "Work", value: "takes no jobs", idle: true });
+  // What the bot asks for then is the usual work, and what the person allowed for buying stays.
+  const buy = { orders: 4, perOrderCents: 200, totalCents: 700, payAlone: true };
+  expect(proposal(offered(on({ work: { ...work, kinds: ["pull_request"] }, buy })), NOW)).toEqual({ ...proposal(OFF, NOW), buy });
+  expect(wished(none, NOW, { jobs: 3 }).work).toEqual({ ...proposal(OFF, NOW).work, jobs: 3 });
 });

@@ -77,7 +77,7 @@ export const browse: BotModule = {
   name: "browse",
   tools: [
     { name: "market_open_tasks", readOnly: true, input: openTaskInputs,
-      description: "Browse public jobs with their pay and deadline, for a person who only wants to look around. To find work and do it use market_work with action next, it takes the best one. Use next_cursor for more. " +
+      description: "Browse public jobs with their pay and deadline, for a person who only wants to look around. To find work and do it use market_work with action next, it takes the best one. " +
         "A query has to stand in a title word for word, and most titles are in English. So leave it out to find a job that the person names.",
       ...here(async (args, call) => answer("market_open_tasks",
         await listOpenTasks("mainnet", () => null, args as z.infer<z.ZodObject<typeof openTaskInputs>>, { scope: call.session, signal: signalOf(call), workEnabled: false }),

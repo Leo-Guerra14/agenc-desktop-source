@@ -42,6 +42,8 @@ export function publishedJob({title,summary,details,acceptance=[],deliverables=[
 export class Market{
   files=new Map();
   checked=[];
+  /** What the site of packages has, by its path. Only the closed room asks there. */
+  packages=new Map();
   /** What buyers wrote about their posted jobs, by the job. */
   reviews=new Map();
   /** Words the safety check refuses, for the runs with a "no" from it. */
@@ -167,6 +169,7 @@ export class Market{
   // ---- the way in
   async answer(req){
     const url=new URL(req.url,'https://'+req.host),{pathname:path,searchParams:q}=url,{method,host}=req;
+    if(host==='registry.npmjs.org'&&this.packages.has(path))return {body:this.packages.get(path),headers:{'content-type':'application/octet-stream'}};
     if(host===new URL(STORE).host){
       const file=this.files.get(path);
       return file?{body:file,headers:{'content-type':path.endsWith('.json')?'application/json':'application/octet-stream'}}:{status:404,body:{error:'not found'}};

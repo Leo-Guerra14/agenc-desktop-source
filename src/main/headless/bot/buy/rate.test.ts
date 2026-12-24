@@ -39,7 +39,8 @@ describe.skipIf(worldMissing)("stars for paid work", { timeout: 240_000 }, () =>
     expect(rated).toMatchObject({ ok: true, data: { state: "done" } });
     const cost = before - await world.market.balance(bot.home.config.bot);
     expect(wordsOf(rated)).toMatch(/^"Three boat names" has 5 stars from you now, for everybody to see\. That cost 0\.00\d+ SOL for the network\.$/);
-    expect(cost).toBeGreaterThan(0n);
+    // The deposit of the order can be back by then.
+    expect(cost > 0n || await closed() === 1).toBe(true);
     expect(await given()).toBe(1);
     expect(bot.ctx.asks.list("open")).toEqual([]);
     await eventually(async () => await closed() === 1, "the place of the service");

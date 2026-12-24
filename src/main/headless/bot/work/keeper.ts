@@ -8,14 +8,16 @@
 import type { MethodResult } from "../../../../vendor/agenc-wallet/protocol.js";
 import type { JobView, WorkerJobView, WorkerQuote } from "../../../../vendor/agenc-wallet/types.js";
 import { OUTPUT_AGREEMENT_CRITERION } from "../../../../vendor/agenc-wallet/job-exchange.js";
-import { BotFailure, type Amount, type Ask, type AskKind, type BotContext, type GuardMethods, type ToolAnswer, type WorkEvent } from "../contract.js";
+import { BotFailure, MAX_TEXT, type Amount, type Ask, type AskKind, type BotContext, type GuardMethods, type ToolAnswer, type WorkEvent } from "../contract.js";
 import { shortId } from "../ids.js";
 import { amountOf, readUsdc, sol, usdc, words } from "../money.js";
-import { inChat, namesAddress, others, plain, quoted, when } from "../words.js";
+import { inChat, namesAddress, NOT_OUTSIDE, others, plain, quoted, RUN_ONLY_THERE, when } from "../words.js";
 import { Desk } from "./desk.js";
 import { briefOf, Journal, rememberBrief, type Row } from "./journal.js";
 import type { WorkResult } from "./result.js";
+import { lookThroughAll } from "./room.js";
 import { agreedOutputs, currencyOf, unitsOf, wantsPullRequest, type OpenJob, type RefusedJob } from "./rules.js";
+import { Runs } from "./runs.js";
 import { finishBy, FREE_RETURN_SECS, heldStep, returnIsFree } from "./times.js";
 
 /** The longest job text the folder keeps. A chat gets its first part. */
@@ -138,6 +140,8 @@ export const takenElsewhere = ({ title, job }: Pick<Row, "title" | "job">): stri
 export class Keeper {
   readonly desk: Desk;
   readonly journal: Journal;
+  /** Commands for the job in hand. */
+  readonly runs = new Runs();
   readonly looks = new Map<string, Look>();
   /** Jobs whose text the bot was given to read before it takes them (`take`). */
   readonly toRead = new Set<string>();
@@ -152,6 +156,7 @@ export class Keeper {
   constructor(ctx: BotContext) {
     this.#wokeAt = this.#lookedAt = ctx.now();
     this.desk = new Desk(ctx.paths.jobs);
+    lookThroughAll(ctx.paths.jobs);
     this.journal = new Journal(ctx.paths, ctx.log);
   }
 
@@ -248,6 +253,19 @@ export class Keeper {
     return now.known;
   }
 
+  /** What the wallet service said of one job just now, for whoever asked for it. */
+  saw(ctx: BotContext, view: JobView): Promise<void> {
+    return this.#follow(ctx, view);
+  }
+  /** The turn-down was accepted, so the job is over with that very step. The wallet service lists it as delivered for a moment more, until it has read how it was settled. */
+  accepted(ctx: BotContext, job: string): void {
+    const row = this.journal.get(job);
+    if (!row || row.step === "ended") return;
+    this.#end(row, ctx.now(), "The buyer got the money back.");
+    this.#closeAsks(ctx, row);
+    this.journal.put({ ...row, accepted: true });
+  }
+
   /** Jobs that were opened with the owner's reading connection, and when. */
   readonly #opened = new Map<string, number>();
   /**
@@ -273,11 +291,13 @@ export class Keeper {
     row.outcome = outcome;
     row.endedAt = now;
     delete row.brief;
+    void this.runs.stop(row.job, "the job is over").then(() => this.desk.sweep(row.job));
   }
 
   async #follow(ctx: BotContext, view: JobView): Promise<void> {
     const task = view.task!, now = ctx.now();
     const old = this.journal.get(shortId("job", task));
+    if (old?.accepted) return;
     // A claim the wallet service holds has a round. A paid job can read as a problem too, for a moment before it is paid.
     const held = (view.status === "working" || view.status === "problem") && view.round !== undefined;
     if (!held && view.status === "problem") {
@@ -566,18 +586,24 @@ export class Keeper {
     }
     this.journal.put(row);
     const left = until && Math.max(0, Math.floor((until - this.clock(ctx)) / 60));
-    const text = [row.round > 0 ? `The buyer wants changes to ${quoted(row.title)}. ${row.note ? "data.changes says what." : "Their words could not be read just now. Call market_work with action read once more before you change anything."}` : `${quoted(row.title)} is yours.`,
+    // The rule for its code stands in data in any case. Nothing else of this text may be cut for it.
+    const say = (rule: string) => [row.round > 0 ? `The buyer wants changes to ${quoted(row.title)}. ${row.note ? "data.changes says what." : "Their words could not be read just now. Call market_work with action read once more before you change anything."}` : `${quoted(row.title)} is yours.`,
       offer && "It is an order for your own service, so hand in exactly what data.service promises.",
       row.pay && `It pays ${words(row.pay)}.`,
       row.taskInText && "Include the full task address from data.task in the delivery text.",
       doItNow(row.job),
-      files.length > 0 && `Put the files named in data.files into ${folder}/out.`,
+      rule,
+      files.length > 0 && "Make the files named in data.files with action run, in /job/out.",
       until && `Hand it in by ${when(until * 1000)}, ${left} minutes from now.`,
       row.round > 0 ? "The buyer keeps the work you handed in before and gets the whole price back when this job is given back. So action give_back asks the person first."
         : "If you cannot do it, give it back at once with action give_back.",
       nothingGoesThere(`${brief.request} ${row.note ?? ""}`)].filter(Boolean).join(" ");
-    return { ok: true, text, data: { state: "yours", job: row.job, task: row.task, round: row.round, ...others({ title: row.title, text: brief.request, checks, ...(row.note && { changes: row.note }) }),
-      ...(offer && { service: { name: offer.name, summary: offer.summary, gives: offer.terms?.outputs ?? [] } }), files, folder, deliver_by: until ? new Date(until * 1000).toISOString() : null, minutes_left: left } };
+    const whole = say(RUN_ONLY_THERE), text = whole.length <= MAX_TEXT ? whole : say("");
+    // What is ours stands before the words of the buyer, so that nobody takes it for theirs.
+    return { ok: true, text, data: { state: "yours", job: row.job, task: row.task, round: row.round, deliver_by: until ? new Date(until * 1000).toISOString() : null, minutes_left: left,
+      run_code: `${RUN_ONLY_THERE} Give it job ${row.job} and command. There data.folder is /job: a command starts in /job/work, what came with the job is in /job/in, and files for the buyer go into /job/out. ${NOT_OUTSIDE}`,
+      folder, files, ...(offer && { service: { name: offer.name, summary: offer.summary, gives: offer.terms?.outputs ?? [] } }),
+      ...others({ title: row.title, text: brief.request, checks, ...(row.note && { changes: row.note }) }) } };
   }
 
   // ------------------------------------------------------------ the owner

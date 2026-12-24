@@ -665,7 +665,8 @@ void app.whenReady().then(async () => {
     // The balance's record was started by the turn-down above: cancelling
     // does not cost that again, and the screen does not say it would.
     assert.doesNotMatch(await js<string>(`return ${cafe}.innerText;`), /marketplace record/);
-    await js(`[...${cafe}.querySelectorAll("button")].find(b=>b.innerText.trim()==="Cancel and get the reward back").click(); return true;`);
+    // The row is read once more right after the post. Until then its buttons are off, as they are for a person.
+    await clickJobDecision(cafe, "Cancel and get the reward back");
     await clickText("Cancel job", ".overlay");
     await untilText("Cancelled. The reward came back.", 30_000);
     await capture("live-4k-request-cancelled");

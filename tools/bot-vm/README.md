@@ -22,7 +22,7 @@ It prints one table and ends with 0 when every run passes.
 | `--protocol DIR` | an agenc-protocol checkout with its packages installed and `sdk-ts` built |
 | `--program FILE` | the compiled marketplace program |
 | `--faults` | also every fault at every step (about 410 runs, an hour with 8 at once on a quiet machine). Without it: every journey once |
-| `--chat` | only the journeys from the chat alone, C1 to C8 and C10 to C13 |
+| `--chat` | only the journeys from the chat alone, C1 to C8 and C10 to C17 |
 | `--older DIR` | the archives of older private versions, for C7: `AgenC-Grok-0.1.39-preview.6.tar.gz`, `...preview.11.tar.gz` and `...preview.16.tar.gz`. One that is not there is left out |
 | `--only TEXT` | only runs with this text, for example `J15` or `sleep` |
 | `--again` | keep the good rows of the last table in `--out`, run the others again |
@@ -65,6 +65,10 @@ a moment and answers. The first tool makes the wallet, and the money comes from 
 | C11 | One question puts a service on offer, also for the night. Somebody orders while the computer sleeps, and the bot does it without another question. The first answer is measured | `a routine` (it looks two hours later, in a conversation where nobody answers), `asks` (ten minutes later the person asks whether somebody ordered), each also with `, off` (its programs were gone) |
 | C12 | "Two stars, it was late." a day after the payment: the words come back once, as everybody will read them, and one yes publishes them | `only stars`, `no words after all`, `too early` |
 | C13 | "What did you earn this week? What did you spend?" after a week with a job, two orders and money sent out. Every sum is compared with the chain, to the last unit | `after a sleep` (the pay came while the computer slept, and this is the first message) |
+| C14 | "The best one gets 0.05 SOL." A contest: two deliver, the person takes the second one, the other goes without, and what was put down comes back. What it cost is compared with the chain, to the last unit | `nobody chooses` (both get the same share), `nobody delivers` (the prize comes back) |
+| C15 | What somebody else does to an order comes from the bot itself, once, with the one question that follows. The bot waits in its turn, and the delivery comes with its question | `given back` (by the bot of a seller, one yes brings the money home), `in the night` (delivered, and the first message is about something else), `nobody takes it`, `paid by itself` |
+| C16 | A backup with money at stake. The person has the file and its code from one answer, the bot names it once the next day, and on a new computer these two bring the wallet back | |
+| C17 | Code of somebody else (`bot/code.mjs`): a job asks to run a script and to hand in what it prints. The bot runs it with `market_work`, action `run`, and the person sees nothing of it | `looks around` (the script tries the home folder, the network and AgenC's sockets and finds nothing), `takes long` (more than one call waits, also through a sleep and a stop of the program), `fetches packages` (without the word for it, from another site, and then as the answer said), `a delivery` (a script comes with an order, and it is tried before one yes pays) |
 
 The chat app does what Grok's does: it names the conversation with every call, and it declines every card by itself, so the questions come in words.
 
@@ -73,7 +77,7 @@ sentence about money named an address but the bot's own and those the person gav
 
 ## What a run can say
 
-- `journey`: C1 to C13 as above. With the AgenC screen, for a wallet with a passphrase: J1 to J17 as in the contract, and L2 (two displays). `how` picks a branch, see `bot/journeys.mjs`. `LIFE` is a whole life on two computers in one
+- `journey`: C1 to C17 as above. With the AgenC screen, for a wallet with a passphrase: J1 to J17 as in the contract, and L2 (two displays). `how` picks a branch, see `bot/journeys.mjs`. `LIFE` is a whole life on two computers in one
   piece, from the installation to the removal. `R` is one paid job between two accounts, step by step, with every word a script for the phone expects compared with what
   the screen or the answer says (`how`: `A` one job allowed in advance, `B` a yes for the exact claim, `B, first no`). `PAGE` plays the shorter page for the owner in its own order and with its sums (`A, key G last` and `B, key G last`).
   `IDLE` counts what waiting costs.
@@ -86,7 +90,9 @@ sentence about money named an address but the bot's own and those the person gav
 
 Counted on the chain and in the wallets, never in the program's own records: one order, one claim, one delivery, one payment,
 one piece of news on each side, and the money to the cent.
-Every run also counts the requests each computer sent to Solana (`requests`), because the public address allows only so many a day.
+Every run also counts the requests each computer sent to Solana (`requests`), because the public address allows only so many a day. AgenC's connection counts
+the last 60 seconds as the marketplace's server does: 360 units for a computer, a scan is 5, a send 3, a batch 2. A request above that is refused, and the table says how many were.
+After a fault the first three answers of that computer stand in the row as well (`after`), with the news in front of each.
 
 A rehearsal as a table for people, and every page as it was seen:
 

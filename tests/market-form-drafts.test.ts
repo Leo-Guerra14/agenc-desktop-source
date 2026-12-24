@@ -13,6 +13,8 @@ const enter = (node: MiniElement, value: string) => act(async () => {
   node.value = value;
   node.dispatchEvent(new MiniEvent(node.localName === "select" ? "change" : "input"));
 });
+/** As the field for a date and time gives it back: that leaves out seconds that are 0. */
+const inADay = () => `${new Date(Date.now() + 86400000).toISOString().slice(0, 16)}:30`;
 const dispose: Array<() => void> = [];
 beforeEach(() => {
   vi.resetModules();
@@ -101,7 +103,7 @@ it("restores every public post field, including the review unit, with a new pric
     post.querySelector('[aria-label="Required files"]')!, post.querySelector('[max="10000"]')!,
     post.querySelector('[maxlength="20"]')!,
   ];
-  const values = [" Write a report ", "4.00", "3", "3", "Check A\nCheck B", new Date(Date.now() + 86400000).toISOString().slice(0, 19),
+  const values = [" Write a report ", "4.00", "3", "3", "Check A\nCheck B", inADay(),
     "3600", "24", "first.csv\nnext.md", "9500", "9223372036854775809"];
   for (const [i, node] of fields(post).entries()) { expect(node, values[i]).toBeTruthy(); await enter(node, values[i]!); }
   await tick();
@@ -149,7 +151,7 @@ it("keeps the post and each listing separate and consumes only the successful hi
   await enter(first.querySelectorAll("textarea")[1]!, "Check it");
   await enter(first.querySelector('[aria-label="Unit"]')!, "3600");
   await enter(first.querySelector('[id="market-review-window"]')!, "48");
-  const date = new Date(Date.now() + 86400000).toISOString().slice(0, 19);
+  const date = inADay();
   await enter(first.querySelector('[step="1"]')!, date);
   await enter(first.querySelector("select")!, "other");
   await enter((await f.hire(1)).querySelector("textarea")!, "Second service");

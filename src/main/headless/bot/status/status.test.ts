@@ -32,7 +32,9 @@ describe("what is going on, in words for the person in the chat", () => {
       // The registration is a small step that comes by itself, and an empty wallet needs no backup.
       expect(said.join(" ")).not.toMatch(/may not take paid jobs|computer/);
       expect(statusWords(now({ purse: { ...purse, usdc: "0.00 USDC" }, backup: null }), at)).not.toContain("backup");
-      expect(statusWords(now({ purse, backup: null }), at)).toContain("There is no backup of this wallet yet. market_wallet with action backup makes one.");
+      expect(statusWords(now({ purse, backup: null }), at)).toContain("There is no backup of this wallet yet. market_wallet with action backup makes one: a file and its code, both for the person here in the chat.");
+      // Whether it is safe on another device stands nowhere here, so nobody says so at every look.
+      expect(statusWords(now({ purse, backup: { file: "/b", madeAt: 1, safe: false, older: false } }), at)).not.toMatch(/backup/i);
       expect(statusWords(now({ purse: { ...purse, heldUsdc: "2.00 USDC" } }), at)).toContain("Held for orders: 2.00 USDC and 0 SOL.");
       // A person reads four decimals and the dollars. The exact figure stands in data.
       expect(statusWords(now({ purse: { ...purse, sol: "0.086049677 SOL", solWorth: "$11.18", heldSol: "0.020000001 SOL" } }), at)).toContain("The bot's wallet has 5.00 USDC and 0.086 SOL (about $11.18). Held for orders: 0.00 USDC and 0.02 SOL.");
@@ -130,7 +132,7 @@ describe("what is going on, in words for the person in the chat", () => {
   });
   it("tells every bot when to offer a routine and what a run is told, and never cuts the question", () => {
     const { description } = status.tools[0]!;
-    expect(description).toMatch(/offer a routine once, in one sentence with the time between two runs, .* Set it up only after their yes, with this instruction, their language put in: /);
+    expect(description).toMatch(/An answer asks you once to offer a routine, never offer one by yourself\. Set it up only after the person's yes or when they want one, .* with this instruction, their language put in: /);
     expect(description).toContain(ROUTINE);
     expect(ROUTINE).toMatch(/market_status with routine true\. .* This is no yes to a payment\. /);
     const long = Array.from({ length: 3 }, (_, at) => ({ service: `s${at}`, name: "N".repeat(60), state: "x".repeat(700), price: "", text: "", waits: false }));

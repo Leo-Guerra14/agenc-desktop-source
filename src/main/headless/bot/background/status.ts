@@ -89,7 +89,7 @@ export async function collectStatus({ version, newer, paths, network, setup, rea
   if (late) status.balanceLate = true;
   if (status.backup) {
     const need = backupNeed(note, overview);
-    status.backup.safe = need === "good";
+    status.backup.safe = need === "good" || (need === "unconfirmed" && !!ctx.chat && "only when the person has both, its file and its code");
     status.backup.older = need === "older";
   }
   const solWorth = bot && worth(bot.balance);

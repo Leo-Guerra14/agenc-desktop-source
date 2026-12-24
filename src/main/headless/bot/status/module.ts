@@ -3,7 +3,7 @@ import type { BotModule, BotStatus, ToolAnswer } from "../contract.js";
 import { z } from "zod";
 import { centsWords, shortSol, solRead, sumWords } from "../money.js";
 import { inRun, offerRoutine, ROUTINE, routineRuns } from "../routine.js";
-import { howToAnswer, inChat, KEEP_WAITING, OTHERS_WORDS, PAID_SOON, quoted, short, TO_BEGIN, toBegin, TO_DECIDE, when, WITH_BUYER } from "../words.js";
+import { howToAnswer, inChat, KEEP_WAITING, NOT_READ, OTHERS_WORDS, PAID_SOON, quoted, short, TO_BEGIN, toBegin, TO_DECIDE, when, WITH_BUYER } from "../words.js";
 import { mayBeOrdered } from "../sell/module.js";
 import { hasWork, openOrder } from "../work/module.js";
 
@@ -15,7 +15,7 @@ export function notSetUp(): ToolAnswer {
   return { ok: true, text: NOT_SET_UP, data: { setup: false } };
 }
 
-const madeBy = (what: string) => inChat() ? "market_wallet with action backup makes one." : `${what} is made on the page Backup of the AgenC screen.`;
+const madeBy = (what: string) => inChat() ? "market_wallet with action backup makes one: a file and its code, both for the person here in the chat." : `${what} is made on the page Backup of the AgenC screen.`;
 const many = (count: number, one: string, more = one + "s") => `${count} ${count === 1 ? one : more}`;
 
 /**
@@ -51,7 +51,7 @@ export function statusWords(now: BotStatus, at = Date.now(), unsaid = 0, order?:
     if (unseen.length && order) lines.push(`${whose} waits, its buyer has paid. That is work in hand, so do it before you answer: call market_work with action take and task ${order}. If it is gone, take no other job for it.`);
     else if (likely && order === null) lines.push(`${whose} may have come meanwhile, but the marketplace did not answer. Ask for market_status once more before you answer. If it says this again, tell the person so and start no other job.`);
     else if (likely && order === undefined) lines.push(`${whose} may have come meanwhile. This command does not ask the marketplace, market_status does.`);
-    else if (late && !soon.length) lines.push("What others did meanwhile is not read yet, the marketplace takes long to answer. Ask for market_status once more before you answer. If it says this again, tell the person so.");
+    else if (late && !soon.length) lines.push(NOT_READ);
     else if (!(unseen.length && order === null) && !unsaid && !toRead.length && !soon.length && !now.asks.length && !pending.length) lines.push("Nothing new.");
   }
   // What paying a delivery costs comes with the look at it (buy/desk.ts). Named here too it was asked about twice.
@@ -74,14 +74,15 @@ export function statusWords(now: BotStatus, at = Date.now(), unsaid = 0, order?:
   const empty = inChat() && now.purse?.known === true && Number.parseFloat(now.purse.sol) === 0 && Number.parseFloat(now.purse.usdc ?? "0") === 0;
   if (now.backup === null) { if (!empty) lines.push(inChat() ? `There is no backup of this wallet yet. ${madeBy("It")}` : `There is no backup yet. If this computer is deleted, the money is gone. ${madeBy("It")}`); }
   else if (now.backup.older) lines.push(`The backup is older than the newest wallet or service. ${madeBy("A new one")}`);
-  else if (!now.backup.safe) lines.push(`The backup is not safe on another device yet. When the person asks for it, attach this file here: ${now.backup.file}`);
+  // In the chat nobody can say that it is, so each one is named once, the next day (owner/keeping.ts).
+  else if (!now.backup.safe && !inChat()) lines.push(`The backup is not safe on another device yet. When the person asks for it, attach this file here: ${now.backup.file}`);
   const { limits, state, left, endedBy } = now.limits ?? {};
   if (state === "on" && limits && left) {
     const parts = [
       limits.work && `${many(left.jobs, "more job")}, up to ${centsWords(left.riskCents)} at risk`,
       limits.buy && `${many(left.orders, "more order")}, up to ${centsWords(left.spendCents)}`,
     ].filter(Boolean);
-    lines.push(`The limits hold until ${when(limits.until)}: ${parts.join("; ") || "nothing"}.`);
+    lines.push(`The limits hold until ${when(limits.until)}: ${parts.join("; ") || "nothing"}.${now.limits?.note ? ` ${now.limits.note}` : ""}`);
   } else if (state === "ended") lines.push(`The limits ended (${endedBy === "time" ? "the time is over" : "used up"}). Nothing new is started.`);
   else if (state === "off") lines.push(`${now.limits?.note ?? "No limits are set."} ${inChat() ? "The bot asks before it spends." : "Every job and every order waits for a yes on the AgenC screen."}`);
   if (now.registered === false && !run && !inChat()) lines.push("The bot may not take paid jobs yet. If the person wants it to, market_work with action next asks for it.");
@@ -103,8 +104,8 @@ export const status: BotModule = {
     name: "market_status", readOnly: true, maxText: STATUS_TEXT,
     input: { routine: z.boolean().optional().describe("true only in a run of a routine.") },
     description: "What AgenC is doing here, in one answer: new payments, the job in hand with the time left, deliveries to look at, what waits for a yes, the bot's wallet, limits, services. Ask this first in a routine, in a new conversation, and whenever you do not know what the person speaks of. " +
-      "You sleep when nobody writes, and AgenC does nothing then. So when the person leaves while an order is out, a job is in hand or a payment is expected, offer a routine once, " +
-      "in one sentence with the time between two runs, for example every 2 hours. Set it up only after their yes, with this instruction, their language put in: " + ROUTINE,
+      "You sleep when nobody writes, and AgenC does nothing then. An answer asks you once to offer a routine, never offer one by yourself. " +
+      "Set it up only after the person's yes or when they want one, for example every 2 hours, with this instruction, their language put in: " + ROUTINE,
     async run(ctx, { routine }, call) {
       if (routine) routineRuns(ctx, call.session);
       // Only the marketplace knows of an order that came while nobody looked. On one connection whoever asks later waits longer, so this goes out beside the rest.
@@ -113,10 +114,10 @@ export const status: BotModule = {
       // What others did comes first. Pay that is booked with it is in the balance then, which is read once, behind it.
       const late = await orLate(ctx.news().then(out => out ? false : undefined, () => true), true), now = await ctx.status();
       // Somebody else has the next step, and nothing waits for the person.
-      const looks = now.asks.length ? null : now.orders.some(row => row.out) ? "whether somebody delivered" : now.jobs.some(job => job.state === WITH_BUYER) ? "whether it is paid" : null;
+      const looks = !now.asks.length && (now.orders.some(row => row.out) || now.jobs.some(job => job.state === WITH_BUYER));
       // Beside a job in hand no other is taken.
       const order = now.jobs.some(job => job.busy) || !now.services.some(row => row.look) ? false : await orLate(beside ?? looked(), null);
-      return { ok: true, text: statusWords(now, ctx.now(), ctx.notices.unsaid(), order, looks ? offerRoutine(ctx, call.session, looks, false) : "", inRun(ctx, call.session), late), data: { about: OTHERS_WORDS, ...now, ...(order && { order_waits: order }) } };
+      return { ok: true, text: statusWords(now, ctx.now(), ctx.notices.unsaid(), order, looks ? offerRoutine(ctx, call.session) : "", inRun(ctx, call.session), late), data: { about: OTHERS_WORDS, ...now, ...(order && { order_waits: order }) } };
     },
   }],
 };

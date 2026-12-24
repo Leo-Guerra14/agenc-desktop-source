@@ -210,7 +210,7 @@ Object.assign(JOURNEYS,{
       }
       s.check('worker','The four trial values together',['Jobs: 1','for one job: 0.30 USDC','together: 0.30 USDC','Least pay for a job: 0.95 USDC'],o.picture());
       await o.pick('Kinds:');await o.see('answers in words');s.page('worker','kinds',o.picture());
-      s.check('worker','Kinds: answers in words and orders for its own services are on, the rest is off',['[x] answers in words','[x] orders for its own services','[ ] answers with files','[ ] pull requests on GitHub','[ ] contests'],o.picture());
+      s.check('worker','Kinds: answers in words and orders for its own services are on, the rest is off',['[x] answers in words','[x] orders for its own services','[ ] answers with files','[ ] contests'],o.picture());
       await o.pick('orders for its own services');await o.see('[ ] orders for its own services');
       s.check('worker','Only answers in words',['[x] answers in words','[ ] orders for its own services'],o.picture());
       await o.pick('Back');await o.see('Take no jobs');await o.pick('Back');await o.see('Allow this');

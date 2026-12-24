@@ -16,6 +16,7 @@ import { amountOf, refusedWords, sum, sumWords, words } from "../money.js";
 import { inChat, when } from "../words.js";
 import { answer, chatAsks, wallet } from "./chat.js";
 import { gather } from "./gather.js";
+import { remind } from "./keeping.js";
 import { collect, owedMoney } from "./owed.js";
 import { limitsLines, limitsProblem, mostAtRisk, saveLimits } from "./limits.js";
 
@@ -110,4 +111,5 @@ const newLimits: AskHandler<LimitsInput> = {
 };
 
 export const module: BotModule = { name: "owner", tools: [answer, wallet], asks: [...[topUp, newLimits, gather, collect] as unknown as AskHandler<never>[], ...chatAsks],
+  news: async ctx => { remind(ctx); return false; },
   tick: async ctx => { owedMoney(ctx, await ctx.reader.call("overview", { localOnly: true }), "AgenC"); } };

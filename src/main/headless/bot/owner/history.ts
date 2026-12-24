@@ -1,18 +1,20 @@
 /**
  * What came into the bot's wallet and what went out, from the wallet service's own records: one row for every transaction,
  * with the exact change it made. Each row is told apart by what it was for. What the records do not say is never made up:
- * it stands there as unknown, and money that no row explains is named.
+ * it stands there as unknown, and money that no row explains is named. The receipt of a payment that somebody asks for later
+ * comes from the same rows.
  */
 import type { HistoryCursor, HistoryRow } from "../../../../vendor/agenc-wallet/money-operations.js";
 import type { Amount, BotContext, ToolAnswer } from "../contract.js";
-import { amountOf, shortSol, sumWords } from "../money.js";
-import { OTHERS_WORDS, quoted, when } from "../words.js";
+import { amountOf, shortSol, sum, sumWords } from "../money.js";
+import { AS_IT_STANDS, receiptOf, type Payment } from "../receipt.js";
+import { OTHERS_WORDS, quoted, SENT_OUT, when } from "../words.js";
 
 /** What a sum was for. `network`: fees, what the network keeps for a record, and the deposits it takes in SOL. */
 type For = "earned" | "orders" | "refunds" | "put_down" | "back" | "awarded" | "collected" | "in" | "out" | "registration" | "network" | "unknown";
 interface Move { what: For; asset: Amount["asset"]; units: bigint }
-/** A job or an order as the records name it. In SOL its price goes in one sum with the network's costs, so it tells them apart. `paid`: this very row brought it, the bot did that job. */
-interface Known { title: string; sol: bigint; paid?: boolean }
+/** A job or an order as the records name it. In SOL its price goes in one sum with the network's costs, so it tells them apart. `paid`: this very row brought it, the bot did that job. `bought`: the bot ordered it. */
+interface Known { title: string; sol: bigint; paid?: boolean; bought?: boolean }
 
 const PLUS: Readonly<Record<string, For>> = { reward: "earned", "operator fee": "earned", "referrer fee": "earned", refund: "refunds", "deposit return": "back", "bond return": "back",
   "deposit award": "awarded", "bond award": "awarded", "credit collected": "collected" };
@@ -71,7 +73,7 @@ async function purseOf(ctx: BotContext): Promise<Purse | null> {
 /** What a row was about. The titles are words of whoever wrote the job. */
 async function knownOf(ctx: BotContext): Promise<(row: HistoryRow) => Known | undefined> {
   const [{ jobs }, { activity }] = await Promise.all([ctx.reader.call("jobs.list", { agentId: ctx.agentId, limit: 200 }), ctx.reader.call("activity.list", { limit: 500 })]);
-  const all = new Map(jobs.flatMap(({ id, task, title, role, price }) => [id, ...(task ? [task] : [])].map(name => [name, { title, sol: role === "working" || price.mint ? 0n : BigInt(price.lamports) }] as const)));
+  const all = new Map(jobs.flatMap(({ id, task, title, role, price }) => [id, ...(task ? [task] : [])].map(name => [name, { title, sol: role === "working" || price.mint ? 0n : BigInt(price.lamports), bought: role === "buying" }] as const)));
   // Pay in SOL comes in a transaction of its buyer, and only this note says what reached the wallet.
   const pay = new Map(activity.flatMap(({ kind, jobId, amount, signature }) => kind === "earned" && jobId && signature && amount && !amount.mint ? [[signature, { title: all.get(jobId)?.title ?? "", sol: BigInt(amount.lamports), paid: true }] as const] : []));
   return ({ signature, jobId = "" }) => pay.get(signature) ?? all.get(jobId);
@@ -123,4 +125,41 @@ export async function history(ctx: BotContext, days = 7): Promise<ToolAnswer> {
     has && `In the wallet now: ${has}${told.length && had ? `. Before all this: ${had}` : ""}`, missing, told.length ? "Answer only what they asked, in one or two sentences. The last movements with their day stand in data." : ""].filter(Boolean).join("\n");
   return { ok: true, text: shortSol(text), data: { about: OTHERS_WORDS, since: new Date(from).toISOString(), sums: Object.fromEntries(told.map(([label, amount]) => [label, amount])), ...(has && { now: has }), ...(had && { before: had }), ...(missing && { missing }),
     last: rows.flatMap(row => lineOf(row, movesOf(row, ctx.bot, known(row)), known(row)) ?? []).slice(0, LINES) } };
+}
+
+// ----------------------------------------------------------------------- one receipt, asked for later
+
+/** What a row was as a payment. Null: a step of a job, or something that only the network took. */
+function paymentIn(row: HistoryRow, rows: readonly HistoryRow[], bot: string, known?: Known): Pick<Payment, "way" | "amount"> | null {
+  const moves = movesOf(row, bot, known), of = (what: For, sign = 1n) => said(sign * net(moves, "USDC", what), sign * net(moves, "SOL", what));
+  // The price of an order left the wallet when it was placed. Of a contest that pays several in SOL, no row says how much it paid.
+  const inUsdc = sumWords(sum((row.usdcMovements ?? []).filter(({ kind }) => kind === "reward" || kind.endsWith(" fee")).map(leg => amountOf(leg.amount))));
+  const inSol = row.kind === "settlement" && rows.filter(({ kind, jobId }) => kind === "settlement" && jobId === row.jobId).length === 1 ? said(0n, known?.sol ?? 0n) : "nothing";
+  const ways: [Payment["way"], string][] = [["Received", of("earned")], ["Back", of("refunds")], [known?.bought ? "Back" : "Received", of("collected")], ["Sent", of("out", -1n)], ...(known?.bought ? [["Paid", inUsdc], ["Paid", inSol]] as [Payment["way"], string][] : [])];
+  const found = ways.find(([, amount]) => amount !== "nothing");
+  return found ? { way: found[0], amount: found[1] } : null;
+}
+
+/** The newest payment that has all of these words in its name, its day or its sum. Whoever asks has often just paid, so the network is asked for what is new. */
+export async function receiptAgain(ctx: BotContext, which = ""): Promise<ToolAnswer> {
+  let rows = await rowsOf(ctx, true);
+  const behind = async () => (await ctx.reader.call("wallet.moneyHistory", { account: ctx.bot, limit: 1, kept: true })).catchingUp === true;
+  if (await behind()) {
+    await new Promise(resolve => setTimeout(resolve, AGAIN_MS));
+    rows = await rowsOf(ctx, true);
+  }
+  const known = await knownOf(ctx), sent = new Map(ctx.events.last("step", 2_000).map(({ ref, what }) => [ref, SENT_OUT.exec(what)?.[2]]));
+  const all = rows.flatMap(row => {
+    const payment = row.failed ? null : paymentIn(row, rows, ctx.bot, known(row)), to = sent.get(row.signature);
+    const title = payment?.way !== "Sent" ? known(row)?.title || "a job" : to ? `Money out to ${to}` : "Money out";
+    return payment ? [{ ...payment, title, row, name: `${quoted(title)}, ${row.at ? when(row.at) : "at an unknown time"}, ${payment.amount}` }] : [];
+  });
+  const words = which.toLowerCase().match(/\d+\.\d+|[\p{L}\p{N}]+/gu) ?? [], names = (list: typeof all) => list.slice(0, 5).map(({ name }) => name).join("; ");
+  const [found, ...others] = all.filter(({ name }) => words.every(word => name.toLowerCase().includes(word)));
+  const late = await behind() ? " A payment of the last minutes is not in the records yet. If they mean that one, call this again in a minute." : "";
+  if (!found) return { ok: true, text: `${all.length ? `No payment has this name. The last ones: ${names(all)}. If they mean one of these, call this again with words from its name.` : "Nothing was paid, received or sent yet."}${late}` };
+  const { way, amount, title, row } = found, { signature, at, jobId } = row;
+  const final = (await ctx.finality(signature).catch(() => null))?.state === "finalized";
+  return { ok: true, text: [receiptOf({ way, title, amount, signature, at, final, rows: rows.filter(other => other === row || (jobId !== undefined && other.jobId === jobId)), bot: ctx.bot }), AS_IT_STANDS,
+    `${words.length && others.length ? `Others with this name: ${names(others)}. For one of them call this again with its name and day.` : ""}${late}`.trim()].filter(Boolean).join("\n") };
 }

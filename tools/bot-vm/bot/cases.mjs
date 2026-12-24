@@ -10,7 +10,8 @@ const hows=(journey,list)=>list.map(how=>({journey,how}));
 /** Everything from the chat alone, as people have it who never asked for a passphrase (chat.mjs). C7 needs the older archives. */
 export const CHAT=[{journey:'C1'},...hows('C1',['a link','a large job','and leaves']),{journey:'C2'},...hows('C2',['changes','turns it down','called off','no','a long one','in the morning']),{journey:'C3'},{journey:'C4'},{journey:'C5'},
   {journey:'C6'},...hows('C6',['backup before the order']),...hows('C7',['preview.6','preview.11','preview.16']),{journey:'C8'},...hows('C10',['disputed','stands','given back','new wallet']),...hows('C11',['a routine','a routine, off','asks']),
-  {journey:'C12'},...hows('C12',['only stars','no words after all','too early']),{journey:'C13'},...hows('C13',['after a sleep'])];
+  {journey:'C12'},...hows('C12',['only stars','no words after all','too early']),{journey:'C13'},...hows('C13',['after a sleep']),{journey:'C14'},...hows('C14',['nobody chooses','nobody delivers']),
+  {journey:'C15'},...hows('C15',['given back','in the night','nobody takes it','paid by itself']),{journey:'C16'},{journey:'C17'},...hows('C17',['looks around','takes long','fetches packages','a delivery'])];
 /** On the AgenC screen, for a wallet with a passphrase of its person. */
 export const SCREEN=[{journey:'J15'},{journey:'J14'},{journey:'J3'},...hows('J3',['pays and leaves','never comes back','somebody is faster','limits end']),{journey:'J7'},{journey:'J7',how:'pays alone'},{journey:'J8'},
   ...hows('J9',['changes','turned down','disputed','cancel','nobody delivers']),...hows('J5',['yes','no','silence','somebody is faster']),{journey:'J4'},{journey:'J10'},{journey:'J10',how:'by jobs'},
@@ -33,6 +34,16 @@ export const CHAT_FAULTS=[
   // Words that everybody can read: only after the yes, and once, whatever happens then.
   ...cross('C12',['question rate'],[S,N,OFF,'kill run']),
   ...cross('C13',['paid'],[S,OFF,'kill wallet','replaced']),
+  // Two steps on the marketplace after one yes: the others are turned down, then the prize goes out.
+  ...cross('C14',['question prize','land TaskResultRejected'],[S,N,OFF,'kill run','kill wallet']),
+  // The bot waits for its order when the computer goes, or the seller gives it back while the buyer sleeps.
+  ...cross('C15',['question order','land TaskClaimed','land TaskResultSubmitted'],[S,N,OFF,'kill run','kill wallet']),
+  // A night with money at stake: what the bot says first after each of these stands in the row ("after").
+  ...cross('C15',['hired','given back','land TaskCancelled'],['short sleep',N,OFF,'kill run','replaced'],{how:'given back',who:'buyer'}),
+  ...cross('C15',['before the night','in the morning','land TaskCancelled'],['short sleep',N,OFF,'kill wallet','replaced'],{how:'nobody takes it'}),
+  ...cross('C16',['the backup is being made','has both'],['short sleep',N,OFF,'kill run','replaced']),
+  // A command goes on while the computer sleeps, and ends with the program that runs it.
+  ...cross('C17',['code runs'],[S,OFF,'kill run','kill wallet'],{how:'takes long'}),
   ...['preview.6','preview.11'].flatMap(how=>cross('C7',['updating','question restore','question gather'],[OFF],{how})),
   // Every computer falls asleep a minute after its last answer, and the next message comes 20 minutes later.
   ...['C1','C2','C4'].map(journey=>({journey,at:'the whole run',what:'sleepy'})),...['C1','C2'].map(journey=>({journey,at:'the whole run',what:'busy'})),
@@ -94,4 +105,4 @@ export function judge(r){
 }
 export const HEAD=[['Journey',r=>r.journey+(r.how?': '+r.how:'')],['Moment',r=>r.at??''],['Computer',r=>r.who??''],['Fault',r=>(r.what??'')+(r.from?', from: '+r.from:'')],['Result',r=>r.verdict],
   ['Post/claim/deliver/pay/told',r=>r.broken||r.stopped?'':[r.posted,r.claimed,r.delivered,r.paid,r.news??r.receipts].map(x=>Array.isArray(x)?x.join('+'):x??'-').join('/')],['What it means',r=>r.note],
-  ['Requests to Solana',r=>Object.entries(r.requests??{}).filter(([c])=>c!=='prepare').map(([,n])=>`${n.reads}+${n.sends}`).join(', ')]];
+  ['Requests to Solana',r=>Object.entries(r.requests??{}).filter(([c])=>c!=='prepare').map(([,n])=>`${n.reads}+${n.sends}${n.refused?`, ${n.refused} refused`:''}`).join(', ')]];

@@ -7,7 +7,7 @@ import type { ApprovalView, Money } from "../src/vendor/agenc-wallet/types.js";
 import { deadlineToLocal } from "../src/renderer/src/components/market/localDeadline.js";
 import { whenWords } from "../src/renderer/src/components/market/plainWords.js";
 import { installDraftDB } from "./helpers/market-draft-db.js";
-import { installMiniDom, MiniEvent, type MiniElement } from "./helpers/mini-dom.js";
+import { installMiniDom, MiniElement, MiniEvent } from "./helpers/mini-dom.js";
 
 const scope = "sandbox:buyer";
 const day = 86_400_000;
@@ -204,6 +204,24 @@ it("moves just the quoted draft, restores every setting on Edit and removes with
   await f.render();
   expect(f.box.textContent).not.toContain("Build a map");
   expect(f.decisions).toEqual([]);
+});
+
+it("gives the next request's text the focus after Add to list, when the form is free again", async () => {
+  const f = await setup();
+  await f.fill("Build a map");
+  // A browser gives a lock a moment later, and React draws in between.
+  const request = navigator.locks.request.bind(navigator.locks) as (...args: unknown[]) => Promise<unknown>;
+  const locks = { request: async (...args: unknown[]) => { await new Promise(done => setTimeout(done, 20)); return request(...args); } };
+  vi.stubGlobal("navigator", { locks });
+  const free: boolean[] = [];
+  const focus = vi.spyOn(MiniElement.prototype, "focus").mockImplementation(function (this: MiniElement) {
+    if (this.localName === "textarea") free.push(this.closest("[inert]") === null);
+  });
+  await click(f.button("Add to list"));
+  await tick();
+  expect(f.list().textContent).toContain("Build a map");
+  expect(free).toEqual([true]);
+  focus.mockRestore();
 });
 
 it("lists a deadline on the person's clock and keeps and sends the same second as before", async () => {
@@ -907,6 +925,28 @@ it("does not start if a later quote expires during the first commit", async () =
   await click(f.button("Post all 2"));
   expect(f.decisions).toEqual([]);
   expect(f.list().textContent).toMatch(/expired/i);
+});
+
+it("says before posting what only the first request pays, and no more after it", async () => {
+  const f = await setup();
+  const cheaper = Promise.withResolvers<void>();
+  f.wallet.change = q => {
+    if (!f.funded.size) { q.firstRecordRent = sol(90_000n); return; }
+    for (const part of [q.deposits, q.total!, q.fees, q.retainedRent]) part!.lamports = String(BigInt(part!.lamports) - 90_000n);
+  };
+  await f.add("First");
+  expect(f.list().textContent).toContain("The total includes 0.00009 SOL for your marketplace record. You pay it the first time only.");
+  await f.add("Second", "2.00", false);
+  await f.add("Third");
+  const told = "Each total includes 0.00009 SOL for your marketplace record. Only the first request pays it.";
+  expect(f.list().textContent).toContain(told);
+  f.wallet.beforeAnswer = async id => { if (id !== "purchase-4") await cheaper.promise; return undefined; };
+  await click(f.button("Post all 3"));
+  // The first one is posted, and the prices of the others were asked for once more.
+  expect(f.decisions).toHaveLength(2);
+  expect(f.list().textContent).not.toContain("marketplace record");
+  await act(async () => cheaper.resolve());
+  expect(f.posted()).toBe("3 requests are posted. See Jobs Close");
 });
 
 it("stops on an expired quote part way through and leaves the rest ready", async () => {

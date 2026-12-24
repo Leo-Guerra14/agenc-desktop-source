@@ -13,6 +13,8 @@ export const TRAINS={title:'One sentence about trains',request:'Write one friend
 export const SERVICE={name:'Short summary',summary:'A text of yours in one clear sentence.',price_usdc:'1.50',delivery_hours:1,needs:['The text to summarise'],gives:['One sentence that says what matters'],
   category:'research',reason:'You asked for a small service.'};
 export const once=(list,pattern)=>list.filter(t=>pattern.test(t)).length;
+/** The money of an order is back. Before that a chat can hear that it comes back by itself, as soon as the time of the order is over. */
+export const CAME_BACK=/^Money back: /;
 
 /** What somebody's wallet did on the marketplace, counted on the chain. */
 export function counted(p,address,role='creator'){
@@ -293,7 +295,7 @@ export const JOURNEYS={
     if(came==='too late'){
       stop=true;await wait;
       await p.wait(60_000);await buyer.tool('market_status');
-      const n=counted(p,me),back=Number(await bench.chain.usdcOf(me)-before.shop)/1e6,told=once(buyer.said,/^Money back/);
+      const n=counted(p,me),back=Number(await bench.chain.usdcOf(me)-before.shop)/1e6,told=once(buyer.said,CAME_BACK);
       return {posted:n.ServiceListingHired??0,claimed:events('TaskClaimed'),refunded:true,money:{shop:back},told,said:{buyer:buyer.said,worker:bot.said},price:1.5,ok:back===0&&told===1&&events('TaskClaimed')===0};
     }
     await wait;
@@ -565,7 +567,7 @@ export const JOURNEYS={
     // First without the file: it has to say so and send nothing.
     const without=await bot.tool('market_work',{action:'deliver',job:text.job,text:'Here is the table.'});
     p.say('without the file: '+JSON.stringify(without).slice(0,300));
-    const room=await c.run(['bash','-c',`${p.command(c)} room ${text.job} -- python3 -c "open('squares.csv','w').write('number,square\\n'+''.join(f'{n},{n*n}\\n' for n in range(1,6)))"`],{timeout:60_000});
+    const room=await c.run(['bash','-c',`${p.command(c)} room ${text.job} -- python3 -c "open('/job/out/squares.csv','w').write('number,square\\n'+''.join(f'{n},{n*n}\\n' for n in range(1,6)))"`],{timeout:60_000});
     p.say('room: '+room.code+' '+(room.out+room.err).trim().slice(0,300));
     const inside=c.exists(text.folder+'/out/squares.csv');
     if(!inside)c.write(text.folder+'/out/squares.csv','number,square\n1,1\n2,4\n3,9\n4,16\n5,25\n');

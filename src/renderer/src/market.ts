@@ -25,7 +25,7 @@ import type {
 import { approvalFromMain, APPROVAL_REQUIRED, fundingApprovalText, STILL_SAVING, receiptAmount, usdcUnits, type MarketEarnsNotBack } from "../../shared/market.js";
 import { listAllJobs } from "../../shared/marketJobs.js";
 import { approvalResult, chatsForLiveCards, noteChatCardOutcome, noteMarketAnswer, replaceWorkRecord } from "./components/market/chatCardRecords.js";
-import { READ_GAP_MS, rereadMs } from "./components/market/readPace.js";
+import { BACKOFF_MAX_MS, READ_GAP_MS, rereadMs } from "./components/market/readPace.js";
 import { verifyFileBytes } from "./components/market/readDeliveryPart.js";
 import { dismissedWork, keepWorkCards, withWorkOutcomes, workNeedsAnswer, workSlot, type WorkCard } from "./components/market/workQuoteExpiry.js";
 import { keepUsdc } from "./components/market/lastUsdc.js";
@@ -473,9 +473,10 @@ function createMarketFeed() {
     let tick: ReturnType<typeof setTimeout> | undefined;
     let chatTimer: ReturnType<typeof setTimeout>;
     // A held card in view waits for a fresh read. It must not also wait for the server's pace (up to 15 minutes):
-    // it reads again after 20 s, and after each failure later and later, down to that pace.
+    // it reads again after 20 s, and after each failure later and later, down to two minutes, or under a limit to that pace.
     const held = () => panels > 0 && isWindowVisible() && !!(recheck || state.jobsStale || state.staleJobIds?.size);
-    const heldPace = () => rereadMs(Math.min(panelReadMs(state.host), PANEL_READ_MS * 2 ** Math.max(0, failures - 1)), failures);
+    const heldPace = () => Math.min(limited() ? Infinity : BACKOFF_MAX_MS,
+      rereadMs(Math.min(panelReadMs(state.host), PANEL_READ_MS * 2 ** Math.max(0, failures - 1)), failures));
     const heldByTrouble = () => held() && (failures > 0 || !!state.overview?.offline);
     const pace = () => heldByTrouble() ? heldPace() : rereadMs(panelReadMs(state.host), Math.max(failures, sideFailures));
     const limited = () => state.host.agencLimitReached || state.host.refreshesSlower;
@@ -784,6 +785,13 @@ function createMarketFeed() {
       holdAll();
       void refresh(true);
     });
+    // The computer's network is back: whoever looks at "Offline" does not wait for the next turn.
+    const online = () => {
+      if (!failures && !state.overview?.offline || panels === 0 || resting()) return;
+      failures = Math.min(failures, 1);
+      void refresh(true);
+    };
+    window.addEventListener("online", online);
     const offEvent = window.agenc.onMarketEvent(event => {
       if (!active) return;
       if (resting()) sleeping = true;
@@ -824,6 +832,7 @@ function createMarketFeed() {
         clearTimeout(chatTimer);
         offVisibility();
         offShown();
+        window.removeEventListener("online", online);
         offEvent();
         inboxGate.stop();
         workGate.stop();

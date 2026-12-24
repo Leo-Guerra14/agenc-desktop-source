@@ -9,8 +9,8 @@ import type { ApprovalView, JobResult, JobView } from "../../../../vendor/agenc-
 import { BotFailure, NoAnswer, type Amount, type Ask, type AskHandler, type BotContext, type Quote, type QuoteAnswer } from "../contract.js";
 import { amountOf, sol, sumWords, words as amountText } from "../money.js";
 import { plain, quoted, when } from "../words.js";
-import { ASKED, brief, costsOf, FOR_A_DECISION, FOR_AN_ORDER, digestOf, failure, moreSol, needsMore, orderPrint, reviewPrint, whenIn, type Desk, type ReviewKind } from "./desk.js";
-import type { Order } from "./orders.js";
+import { ASKED, brief, costsOf, FOR_A_DECISION, FOR_AN_ORDER, failure, moreSol, needsMore, orderPrint, reviewPrint, whenIn, type Desk, type ReviewKind } from "./desk.js";
+import { digestOf, type Order } from "./orders.js";
 
 export interface OrderAsk { order: string }
 export interface ReviewAsk extends OrderAsk {
@@ -28,7 +28,7 @@ const line = (label: string, value: string | null | undefined): Line[] => value 
 const own = (checks: readonly string[] | undefined): string[] => (checks ?? []).filter(check => !check.startsWith("Agreed outputs v1: ")).map(check => plain(check, 300));
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
-function split(price: Amount, bps: number | undefined): string | null {
+export function split(price: Amount, bps: number | undefined): string | null {
   if (bps === undefined) return null;
   const fee = BigInt(price.units) * BigInt(bps) / 10_000n;
   return `${amountText({ ...price, units: (BigInt(price.units) - fee).toString() })} to the worker, ${amountText({ ...price, units: fee.toString() })} to the marketplace`;
@@ -54,12 +54,14 @@ async function orderQuote(ctx: BotContext, desk: Desk, order: Order, approval: A
   const back = BigInt(approval.refundableDeposit?.lamports ?? "0");
   const checks = own(approval.acceptance);
   const lacks = await desk.lacks(costs, FOR_AN_ORDER);
+  const contest = terms?.contest, once = BigInt(approval.contestCosts?.registrationRent.lamports ?? 0) + BigInt(approval.contestCosts?.registrationStake.lamports ?? 0);
   return {
     quoteId: approval.id, expiresAt: approval.expiresAt, fingerprint: orderPrint(order, approval),
-    heading: wish.kind === "hire" ? `Hire ${quoted(service?.name ?? wish.title)}` : `Post ${quoted(wish.title, 60)} as a public job`,
+    heading: wish.kind === "hire" ? `Hire ${quoted(service?.name ?? wish.title)}` : contest ? `Hold the contest ${quoted(wish.title, 60)}` : `Post ${quoted(wish.title, 60)} as a public job`,
     lines: [
+      ...line("Contest", contest && `up to ${contest.maxEntries} can deliver until ${when(terms.deadline * 1_000)}. The one you choose gets the prize. Without a choice until ${when(contest.releaseAt * 1_000)} everybody who delivered gets an equal share of it.`),
       // The screen repeats this one right above the passphrase.
-      ...line("To", wish.kind === "hire" ? `the provider of ${quoted(service?.name ?? wish.title)}, once you accept the delivery`
+      ...line("To", contest ? null : wish.kind === "hire" ? `the provider of ${quoted(service?.name ?? wish.title)}, once you accept the delivery`
         : "whoever takes the job, once you accept the delivery"),
       // Anybody can give a service any name. The address is only its provider's.
       ...line("Provider", wish.kind === "hire" ? service?.provider : null),
@@ -67,9 +69,10 @@ async function orderQuote(ctx: BotContext, desk: Desk, order: Order, approval: A
       ...line("Of that", split(price, approval.marketFee?.bps)),
       ...line("Operator", terms?.hire && terms.hire.operatorFeeBps > 0 ? `up to ${amountText(amountOf(terms.hire.operatorFee))} of the price` : null),
       ...line("Network", `up to ${amountText(sol(approval.fees.lamports))} for fees and for the job's record, not returned`),
-      ...line("Deposit", back > 0n ? `${amountText(sol(back))}, comes back when the job is done` : null),
+      ...line("Registration", once > 0n ? `${amountText(sol(once))} once, the same that the bot needs for paid work` : null),
+      ...line("Deposit", back > 0n ? `${amountText(sol(back))}, comes back when the ${contest ? "contest is over" : "job is done"}` : null),
       ...line("Deliver by", terms && whenIn(terms.deadline * 1_000, ctx.now())),
-      ...line("Your review", `${span(wish.reviewSecs)} after the delivery. Then it is paid by itself.`),
+      ...line("Your review", contest ? null : `${span(wish.reviewSecs)} after the delivery. Then it is paid by itself.`),
       ...line("Files", wish.files.join(", ")),
       ...line("Public", wish.kind === "post" ? "Everybody can read the text and take the job." : null),
       ...line("Its record", service && (service.record === "ready" ? record(service) : "could not be read just now")),
@@ -242,7 +245,7 @@ export function reviewAsk(kind: ReviewKind, deskOf: DeskOf): AskHandler<ReviewAs
       const desk = deskOf(ctx);
       const known = await desk.reviewed(order, kind).catch(() => "open" as const);
       if (known === "open") return null;
-      if (known) return { state: "done", outcome: desk.say(desk.see(order, known)), ref: order.id };
+      if (known) return { state: "done", outcome: desk.say(await desk.paid(desk.see(order, known), known)), ref: order.id };
       return { state: "failed", outcome: `The decision did not reach the network. Nothing was sent. ${desk.payLine(order)}`.trim(), ref: order.id };
     }),
   };

@@ -7,7 +7,7 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { WalletMethod } from "../../../../vendor/agenc-wallet/protocol.js";
-import { BotFailure, MAX_LIMITS_MS, WORK_KINDS, type Ask, type BotContext, type LimitsEnd, type LimitsInput, type LimitsView, type OwnerRun, type WorkKind } from "../contract.js";
+import { BotFailure, MAX_LIMITS_MS, OFFERED_KINDS, type Ask, type BotContext, type LimitsEnd, type LimitsInput, type LimitsView, type OwnerRun, type WorkKind } from "../contract.js";
 import { centsWords, sol, words } from "../money.js";
 import { when } from "../words.js";
 import { afterChange } from "./bar.js";
@@ -22,6 +22,17 @@ const KIND_WORDS: Readonly<Record<WorkKind, string>> = {
   text: "answers in words", files: "answers with files", pull_request: "pull requests on GitHub",
   contest: "contests, where only one is paid", service: "orders for its own services",
 };
+
+/**
+ * Limits can have been saved with a kind that nobody offers any more (`OFFERED_KINDS`). They count without it, and where it
+ * was the only one they allow no work and say why.
+ */
+export function offered(view: LimitsView): LimitsView {
+  const work = view.limits?.work, kinds = work?.kinds.filter(kind => OFFERED_KINDS.some(one => one === kind)) ?? [];
+  if (!work || kinds.length === work.kinds.length) return view;
+  return { ...view, limits: { ...view.limits!, work: kinds.length > 0 ? { ...work, kinds } : null },
+    ...(kinds.length === 0 && { note: "The limits allow only jobs that need a pull request on GitHub, and the bot takes no such jobs for now." }) };
+}
 
 /** Low on purpose: enough for a first day, small enough to lose. */
 export function firstLimits(now: number): LimitsInput {
@@ -120,7 +131,7 @@ async function changeWork(app: App, start: LimitsInput): Promise<LimitsInput> {
         { key: "2", label: `Most to put down for one job: ${centsWords(work.perJobCents)}`, value: "each" },
         { key: "3", label: `Most to put down together: ${centsWords(work.totalCents)}`, value: "all" },
         { key: "4", label: `Least pay for a job: ${centsWords(work.minPayCents)}`, value: "pay" },
-        { key: "5", label: `Kinds: ${work.kinds.length} of ${Object.keys(KIND_WORDS).length}`, value: "kinds" },
+        { key: "5", label: `Kinds: ${work.kinds.length} of ${OFFERED_KINDS.length}`, value: "kinds" },
         { key: "6", label: "Take no jobs", value: "off" },
         { key: "b", label: "Back", value: "back" },
       ],
@@ -147,16 +158,15 @@ async function changeWork(app: App, start: LimitsInput): Promise<LimitsInput> {
 async function chooseKinds(app: App, start: readonly WorkKind[]): Promise<WorkKind[]> {
   let kinds = [...start];
   for (;;) {
-    const all = Object.keys(KIND_WORDS) as WorkKind[];
     const pick = await app.ui.choose<WorkKind | "back">({
       title: "Kinds of work", body: ["A number switches a kind on or off."], idleMs: PAGE_IDLE_MS,
       options: [
-        ...all.map((kind, index) => ({ key: String(index + 1), label: `[${kinds.includes(kind) ? "x" : " "}] ${KIND_WORDS[kind]}`, value: kind })),
+        ...OFFERED_KINDS.map((kind, index) => ({ key: String(index + 1), label: `[${kinds.includes(kind) ? "x" : " "}] ${KIND_WORDS[kind]}`, value: kind })),
         { key: "b", label: "Back", value: "back" as const },
       ],
-      preselected: all.length,
+      preselected: OFFERED_KINDS.length,
     });
-    if (pick === "back") return all.filter((kind) => kinds.includes(kind));
+    if (pick === "back") return OFFERED_KINDS.filter((kind) => kinds.includes(kind));
     kinds = kinds.includes(pick) ? kinds.filter((kind) => kind !== pick) : [...kinds, pick];
   }
 }
@@ -200,7 +210,7 @@ const ENDED: Readonly<Record<LimitsEnd, string>> = {
 
 /** What the page starts from: what holds now, what held until its end for as long again, or the first proposal. */
 function proposalOf({ limits, state }: LimitsView, now: number): LimitsInput {
-  if (limits === null || state === "off") return firstLimits(now);
+  if (limits === null || state === "off" || (state === "ended" && !limits.work && !limits.buy)) return firstLimits(now);
   const { until, setAt, networkLamports, work, buy } = limits;
   return { until: state === "on" ? until : now + Math.min(MAX_LIMITS_MS, Math.max(HOUR, until - setAt)), networkLamports, work, buy };
 }
@@ -236,7 +246,7 @@ export function withOrders({ state, limits, left }: LimitsView, now: number, dep
   return {
     until: held?.until ?? Math.ceil((now + 29 * DAY) / DAY) * DAY,
     networkLamports: BigInt(networkLamports) > BigInt(FIRST_NETWORK) ? networkLamports : FIRST_NETWORK,
-    work: { kinds: WORK_KINDS.filter(kind => kind === "service" || work?.kinds.includes(kind)), jobs: Math.max(FIRST_WORK.jobs, jobs),
+    work: { kinds: OFFERED_KINDS.filter(kind => kind === "service" || work?.kinds.includes(kind)), jobs: Math.max(FIRST_WORK.jobs, jobs),
       perJobCents: Math.max(deposit, Math.min(work?.perJobCents ?? 0, totalCents)), totalCents, minPayCents: (work ?? FIRST_WORK).minPayCents },
     buy: buy && orders > 0 && spendCents > 0 ? { ...buy, orders, totalCents: spendCents, perOrderCents: Math.min(buy.perOrderCents, spendCents) } : null,
   };

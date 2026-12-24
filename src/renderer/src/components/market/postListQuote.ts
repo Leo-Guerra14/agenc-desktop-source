@@ -20,6 +20,8 @@ export interface PostCost {
   usdc: string;
   reward: string;
   back: string;
+  /** Part of `sol` until this person has posted once: their record on the marketplace. Only the first request pays it. */
+  record?: string;
 }
 
 export function totals(rows: readonly { cost: PostCost }[]) {
@@ -33,6 +35,11 @@ export function totals(rows: readonly { cost: PostCost }[]) {
     back += BigInt(cost.back);
   }
   return { sol, usdc, back, usdCents };
+}
+
+/** What each price counts for the person's record, although only the first request pays it. */
+export function recordOnce(rows: readonly { cost: PostCost }[]) {
+  return rows.reduce((most, { cost }) => BigInt(cost.record ?? 0) > most ? BigInt(cost.record!) : most, 0n);
 }
 
 export const solText = (value: string | bigint) => exactAmount({ lamports: String(value), usdCents: null });
@@ -65,7 +72,7 @@ export function sameReward(price: Money, cost: PostCost) {
 
 export function validCost(cost: PostCost, token: boolean) {
   return !!cost && units(cost.sol) && units(cost.usdc) && units(cost.reward) && units(cost.back) &&
-    cost.reward !== "0" && cost.sol !== "0" && (token ? cost.usdc === cost.reward : cost.usdc === "0") &&
+    (cost.record === undefined || units(cost.record)) && cost.reward !== "0" && cost.sol !== "0" && (token ? cost.usdc === cost.reward : cost.usdc === "0") &&
     BigInt(cost.back) + (token ? 0n : BigInt(cost.reward)) <= BigInt(cost.sol);
 }
 
@@ -143,7 +150,8 @@ export function checkedCost(f: PublicFields, q: ApprovalView | null): PostCost {
   const usdCents = f.usdc || moves.usdCents == null ? null : centsOf(moves);
   if (!f.usdc && (usdCents === null || usdCents <= 0)) throw new Error(BAD_QUOTE);
   const back = q.refundableDeposit ? amount(q.refundableDeposit) : deposits - fees;
-  const cost = { sol: String(sol), ...(usdCents !== null && { usdCents }), usdc: f.usdc ? String(reward) : "0", reward: String(reward), back: String(back) };
+  const record = q.firstRecordRent ? amount(q.firstRecordRent) : 0n;
+  const cost = { sol: String(sol), ...(usdCents !== null && { usdCents }), usdc: f.usdc ? String(reward) : "0", reward: String(reward), back: String(back), ...(record > 0n && { record: String(record) }) };
   if (back !== deposits - fees || !validCost(cost, !!f.usdc)) throw new Error(BAD_QUOTE);
   return cost;
 }

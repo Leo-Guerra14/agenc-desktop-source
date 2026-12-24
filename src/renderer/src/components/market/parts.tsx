@@ -517,9 +517,10 @@ let lastCardAnswer: { card: object | null; at: number } = { card: null, at: -Inf
  * shows at a time, and in Market the next card moves up. The second click of a double click, or a second
  * click as a slow answer lands, would then say yes to the next, different payment. So a card takes an
  * answer only once it has been on screen for a moment (`settled`, its buttons are off until then), and
- * not within that moment of another card's answer (`take` says no and nothing is sent).
+ * not within that moment of another card's answer (`take` says no and nothing is sent). For a card in a
+ * list only the moment counts in which the list last moved (`movedAt`).
  */
-export function useCardGuard(): { readonly settled: boolean; readonly take: () => boolean; readonly answered: () => void; readonly held: boolean } {
+export function useCardGuard(movedAt?: { readonly current: number }): { readonly settled: boolean; readonly take: () => boolean; readonly answered: () => void; readonly held: boolean } {
   const card = useRef<object>({}).current;
   const shownAt = useRef(Number.POSITIVE_INFINITY);
   const [settled, setSettled] = useState(false);
@@ -538,11 +539,16 @@ export function useCardGuard(): { readonly settled: boolean; readonly take: () =
   }, []);
   const take = useCallback((): boolean => {
     const now = performance.now();
-    if (now - shownAt.current < CARD_SETTLE_MS) { hold(CARD_SETTLE_MS - (now - shownAt.current)); return false; }
-    if (lastCardAnswer.card !== card && now - lastCardAnswer.at < CARD_SETTLE_MS) { hold(CARD_SETTLE_MS - (now - lastCardAnswer.at)); return false; }
+    const tooSoon = (since: number): boolean => {
+      const left = CARD_SETTLE_MS - (now - since);
+      if (left > 0) hold(left);
+      return left > 0;
+    };
+    if (movedAt) return !tooSoon(movedAt.current);
+    if (tooSoon(shownAt.current) || (lastCardAnswer.card !== card && tooSoon(lastCardAnswer.at))) return false;
     lastCardAnswer = { card, at: now };
     return true;
-  }, [card, hold]);
+  }, [card, hold, movedAt]);
   const answered = useCallback((): void => { lastCardAnswer = { card, at: performance.now() }; }, [card]);
   return { settled, take, answered, held };
 }

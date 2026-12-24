@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import {copyFileSync,existsSync,mkdirSync} from 'node:fs';
 import {basename,join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
-import {HAIKU,JOURNEYS,POEM,SERVICE,TRAINS,counted,once,posted} from './journeys.mjs';
+import {CAME_BACK,HAIKU,JOURNEYS,POEM,SERVICE,TRAINS,counted,once,posted} from './journeys.mjs';
 
 const HOME='/home/box/.agenc-market',CONFIG=HOME+'/config.json',COMMAND='/home/box/.local/bin/agenc-market';
 const ADDRESS=/(?<![1-9A-HJ-NP-Za-km-z])[1-9A-HJ-NP-Za-km-z]{32,44}(?![1-9A-HJ-NP-Za-km-z])/g;
@@ -16,6 +16,10 @@ const SENTENCE=`One friendly sentence`,SOURCE='The train was late, the coffee wa
 const {reason:_why,delivery_hours:_time,...WISH}=SERVICE;
 const idOf=data=>typeof data.job==='string'?data.job:data.job.job,holds=r=>r.ok&&r.data?.job&&(r.data.text||r.data.about);
 const wordsOf=r=>r.text??r.message??'';
+/** A receipt with the link to its transaction, whose name comes first in what this finds. */
+const RECEIPT=/^Receipt for ".+"$[^]*?^Transaction: \[Solana transaction\]\(https:\/\/explorer\.solana\.com\/tx\/([1-9A-HJ-NP-Za-km-z]{80,88})\)$/gm;
+/** The news of a payment for an order, with its receipt and both links. */
+export const PAID=/^Payment sent: .+\nReceipt for ".+"\nPaid: [^]*\nTransaction: \[Solana transaction\]\(https:\/\/explorer\.solana\.com\/tx\/\w+\)\nShare: \[receipt page\]\(https:\/\/agenc\.ag\/receipt\/\w+\)\n/;
 /** A delivery is there. The question whether to pay for it comes with it, unless something else about it waits. */
 const came=r=>r.data?.state==='delivered'||!!r.data?.delivery;
 /** What people have who follow the guide: "USDC and about 0.06 SOL. Begin with a small amount." */
@@ -32,8 +36,10 @@ export class Person{
   get said(){return this.bot.said;}
   /** One message, as the tool call it leads to. */
   async talk(name,args={},o){
-    const r=await this.bot.tool(name,args,o),line=`${this.c.name}: ${name} ${JSON.stringify(args).slice(0,160)}: ${r.ok?'':r.error+', '}${wordsOf(r).replace(/\s*\n/g,' / ').slice(0,420)}`;
+    const before=this.bot.said.length,r=await this.bot.tool(name,args,o),line=`${this.c.name}: ${name} ${JSON.stringify(args).slice(0,160)}: ${r.ok?'':r.error+', '}${wordsOf(r).replace(/\s*\n/g,' / ').slice(0,420)}`;
     this.heard.push(wordsOf(r));
+    // What this person hears first after a fault: the news in front of an answer, and the answer.
+    if(this.p.over===this.c&&(this.p.after??=[]).length<3)this.p.after.push(`${name} ${args.action??''}: `+[...this.bot.said.slice(before),(r.ok?'':r.error+', ')+wordsOf(r)].join(' / ').replace(/\s*\n/g,' / '));
     if(line!==this.last)this.p.say(this.last=line);
     return r;
   }
@@ -108,13 +114,17 @@ export class Person{
       if(receipts()>before)break;
       if(mine&&/^delivered, a decision is missing/.test(mine.state)&&!s.data.pending?.length){
         const name=step;step=null;
-        await this.answer(await this.read(order),'yes',name);
+        const r=await this.answer(await this.read(order),'yes',name);
+        // The receipt stands in the answer to the yes itself. A fault can take that answer away, and then the next one has it.
+        if(r.ok&&r.data?.state==='done')this.atOnce=!!p.spec?.what||once(bot.said.slice(this.from),PAID)===1;
         continue;
       }
       if(p.bench.lived()>end)throw Error('No receipt. Last answer: '+wordsOf(s));
       if(p.drowsy)await p.rest();else await p.wait(5000);
     }
   }
+  /** The transactions this chat got a receipt for, each with the wallet it belongs to. */
+  receipts(){return [...this.bot.said,...this.heard].flatMap(t=>[...t.matchAll(RECEIPT)].map(m=>`${this.address} ${m[1]}`));}
   /** So many questions and no more. After a step that a fault took away the same one is asked again. */
   asked(n){return this.p.spec?.what?this.questions.size>=n:this.questions.size===n;}
   /** What this chat should not have heard, in words. Empty is right. */
@@ -126,8 +136,8 @@ export class Person{
 }
 
 /** What all these journeys look at in the end. */
-function chatOnly(p,people=p.persons){
-  const wrong=people.flatMap(x=>x.wrong()),windows=people.reduce((n,x)=>n+x.c.windows.length,0);
+export function chatOnly(p,people=p.persons){
+  const all=people.flatMap(x=>x.receipts()),wrong=[...people.flatMap(x=>x.wrong()),...all.filter((x,i)=>all.indexOf(x)!==i).map(x=>'a second receipt: '+x)],windows=people.reduce((n,x)=>n+x.c.windows.length,0);
   return {questions:people.map(x=>[...x.questions.values()].map(q=>`${q.what}, ${q.together}: ${q.answer}${q.told>1?`, told ${q.told} times`:''}`)),...(wrong.length&&{wrong}),...(windows&&{windows}),fine:!wrong.length&&!windows};
 }
 
@@ -200,7 +210,8 @@ Object.assign(JOURNEYS,{
     const end=await money(p,me.address),n=counted(p,me.address),events=k=>bench.events(job.task).filter(e=>e.name===k).length,rest=chatOnly(p);
     const row={claimed:events('TaskClaimed'),delivered:events('TaskResultSubmitted'),paid:events('TaskResultAccepted'),news:once([...me.said,...other.said],/^Payment received/),registered:n.AgentRegistered??0,
       gain:gone(end.usdc,before.usdc),'SOL for all of it':gone(before.sol,end.sol),...rest,said:me.said,trouble:me.bot.trouble};
-    let ok=rest.fine&&[row.claimed,row.delivered,row.paid,row.news,row.registered].every(x=>x===1)&&row.gain===pay&&me.asked(how==='a link'?0:1);
+    let ok=rest.fine&&[row.claimed,row.delivered,row.paid,row.news,row.registered].every(x=>x===1)&&row.gain===pay&&me.asked(how==='a link'?0:1)&&
+      once([...me.said,...other.said],/^Payment received: .+ It is final\.\nReceipt for ".+"\nReceived: [^]*\nDeposit back: [\d.]+ USDC\n[^]*\nTransaction: .+\nShare: /)===1;
     if(how==='and leaves'){
       const friend=(await people.person({sol:0n})).address;
       me.given.push(friend);
@@ -274,7 +285,7 @@ Object.assign(JOURNEYS,{
       // The worker has three days to dispute it and does not.
       await bench.nap(me.c,73*3600_000);
       await me.until('market_status',{},async()=>await spent()===0,{what:'the money back',timeout:3*3600_000,every:20_000});
-      return row(async(said,ok)=>({answer:wordsOf(r),ok:ok&&r.ok&&await spent()===0&&events('TaskResultAccepted')===0&&once(said,/^Money back/)===1}));
+      return row(async(said,ok)=>({answer:wordsOf(r),ok:ok&&r.ok&&await spent()===0&&events('TaskResultAccepted')===0&&once(said,CAME_BACK)===1}));
     }
     if(how==='changes'){
       const r=await me.want('market_buy',{action:'changes',order,reason:'Please name the lighthouse in the first line.'},{step:'changes'});
@@ -290,11 +301,15 @@ Object.assign(JOURNEYS,{
       await me.c.kill();await p.wait(5000);await me.c.start();
       const r=await me.answer(asked,'yes','pay');
       await me.until('market_status',{},()=>once(me.said,/^Payment sent/),{what:'the receipt',timeout:900_000});
-      return row(async(said,ok)=>({answer:wordsOf(r),ok:ok&&r.ok&&events('TaskResultAccepted')===1&&once(said,/^Payment sent/)===1&&await spent()===-2&&me.asked(2)&&[...me.questions.values()].every(q=>q.told===1)}));
+      return row(async(said,ok)=>({answer:wordsOf(r),ok:ok&&r.ok&&events('TaskResultAccepted')===1&&once(said,PAID)===1&&await spent()===-2&&me.asked(2)&&[...me.questions.values()].every(q=>q.told===1)}));
     }
     await me.pay(order);
-    return row(async(said,ok)=>({delivered_said:once(said,/was delivered\. Read it/),rounds:events('TaskResultSubmitted'),worker:(await money(p,worker.address)).usdc,
-      ok:ok&&events('TaskResultAccepted')===1&&once(said,/^Payment sent/)===1&&await spent()===-2&&me.asked(how==='changes'?3:2)}));
+    return row(async(said,ok)=>{
+      // "Show me the receipt for the lighthouse." The same payment, final by now.
+      const again=wordsOf(await bot.tool('market_wallet',{action:'receipt',which:'lighthouse'})),link=said.join('\n').match(/^Transaction: .+$/m)?.[0];
+      return {delivered_said:once(said,/was delivered\. Read it/),rounds:events('TaskResultSubmitted'),worker:(await money(p,worker.address)).usdc,receipt:again,
+        ok:ok&&events('TaskResultAccepted')===1&&once(said,PAID)===1&&me.atOnce&&/^Receipt for ".+"\nPaid: 2\.00 USDC\nTo the seller: 1\.90 USDC\nAgenC fee \(5%\): 0\.10 USDC\nNetwork fee: .+ SOL\nStatus: final on Solana\n/.test(again)&&again.includes(link)&&await spent()===-2&&me.asked(how==='changes'?3:2)};
+    });
   },
   /** A service between two people who only write: offered after a yes, found and ordered from another computer after a yes, done, paid, taken off for good. */
   async C3(p){
@@ -393,7 +408,8 @@ Object.assign(JOURNEYS,{
     // One transaction for each sum.
     const signed=(bench.chain.byKey.get(me.address)??[]).filter(r=>r.err===null&&r.open.m.staticAccounts[0]===me.address).length;
     return {...row,signed,between,end,'SOL for the network':gone(0.1,end.sol),...rest,said:me.said,trouble:me.bot.trouble,payments:s.data?.paid?.length,
-      ok:rest.fine&&!no.ok&&/somebody on the marketplace wrote/.test(row.stranger)&&row.whole&&!early.ok&&declined.data?.state==='declined'&&row.after_no.usdc===0&&all.every(r=>r.ok)&&between.usdc===5&&between.sol===0.01&&end.usdc===5&&signed===all.length&&lost.usdc===0&&lost.sol===0};
+      ok:rest.fine&&!no.ok&&/somebody on the marketplace wrote/.test(row.stranger)&&row.whole&&!early.ok&&declined.data?.state==='declined'&&row.after_no.usdc===0&&all.every(r=>r.ok)&&between.usdc===5&&between.sol===0.01&&end.usdc===5&&signed===all.length&&lost.usdc===0&&lost.sol===0&&
+        once(me.said,/^Receipt for "Money out to .+"\nSent: [^]*\nTransaction: \[Solana transaction\]\(https:/)===all.length};
   },
   /**
    * Grok deletes the computer while an order is out. The person has the file and its code from the chat, attaches the file to
@@ -442,7 +458,7 @@ Object.assign(JOURNEYS,{
     await me.pay(order);
     const s=await me.talk('market_status'),n=counted(p,old.address),end=await money(p,old.address),rest=chatOnly(p,[me,old]);
     return {posted:n.TaskCreated??0,claimed:1,paid:n.TaskResultAccepted??0,receipts:once(bot.said,/^Payment sent/),spent:gone(end.usdc,before.usdc),orders:data.orders.length,wrong_code:wordsOf(wrong),back:wordsOf(back),limits:s.data?.limits?.state,...rest,said:bot.said,trouble:bot.trouble,
-      ok:rest.fine&&!wrong.ok&&back.ok&&shown.data.address===old.address&&n.TaskCreated===1&&n.TaskResultAccepted===1&&once(bot.said,/^Payment sent/)===1&&gone(end.usdc,before.usdc)===-2&&data.orders.length===1&&s.data?.limits?.state!=='on'};
+      ok:rest.fine&&!wrong.ok&&back.ok&&shown.data.address===old.address&&n.TaskCreated===1&&n.TaskResultAccepted===1&&once(bot.said,PAID)===1&&me.atOnce&&gone(end.usdc,before.usdc)===-2&&data.orders.length===1&&s.data?.limits?.state!=='on'};
   },
   /**
    * An older preview with a wallet and its passphrase gets this version while its chat is open. `how` names that version, its

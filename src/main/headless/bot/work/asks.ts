@@ -229,7 +229,11 @@ export function workAsks(keeperOf: (ctx: BotContext) => Keeper): AskHandler<neve
     decline: async () => ({ state: "declined", outcome: "The turn-down stands. The buyer gets the money back when the time to dispute is over." }),
     async settle(ctx, ask) {
       const { job } = await ctx.reader.call("jobs.get", { jobId: walletJob(ctx, ask.subject) });
-      if (job.status !== "in_review" || job.turnDown?.disputed) return { state: "done", outcome: "The turn-down is disputed." };
+      if (job.status !== "in_review" || job.turnDown?.disputed) {
+        // The notes have it in the same moment, and not only at the next look.
+        await ctx.alone("work", () => keeperOf(ctx).saw(ctx, job));
+        return { state: "done", outcome: "The turn-down is disputed." };
+      }
       const { publication } = await ctx.reader.call("jobs.reviewRecord", { jobId: walletJob(ctx, ask.subject) });
       return publication?.notSent || !publication ? { state: "failed", outcome: "The dispute was not sent." } : null;
     },
@@ -249,13 +253,18 @@ export function workAsks(keeperOf: (ctx: BotContext) => Keeper): AskHandler<neve
         fingerprint: print("accept_turn_down", ask.subject) };
     },
     async approve(ctx, ask, quote, run) {
-      await ctx.alone("work", () => run("jobs.acceptTurnDown", { jobId: walletJob(ctx, ask.subject), id: quote.quoteId, waiveDispute: true }));
+      await ctx.alone("work", async () => {
+        await run("jobs.acceptTurnDown", { jobId: walletJob(ctx, ask.subject), id: quote.quoteId, waiveDispute: true });
+        keeperOf(ctx).accepted(ctx, ask.data.job);
+      });
       return { state: "done", outcome: "The turn-down is accepted. The buyer gets the money back." };
     },
     decline: nothing,
     async settle(ctx, ask) {
       const { job } = await ctx.reader.call("jobs.get", { jobId: walletJob(ctx, ask.subject) });
-      return job.status === "in_review" ? null : { state: "done", outcome: "The turn-down is accepted." };
+      if (job.status === "in_review") return null;
+      await ctx.alone("work", async () => keeperOf(ctx).accepted(ctx, ask.data.job));
+      return { state: "done", outcome: "The turn-down is accepted." };
     },
   };
 

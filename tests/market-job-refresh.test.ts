@@ -399,9 +399,9 @@ it("keeps the previous receipt and backs off when the list fails", async () => {
   await emit();
   await advance(2_000);
   expect(reads).toEqual({ buying: 2, working: 2, overview: 1 });
-  // The server asks for 15 minutes between reads. A held card tries sooner, then later each time. Events change nothing.
+  // The server asks for 15 minutes between reads. A held card tries sooner, then later each time, up to two minutes. Events change nothing.
   const waits: number[] = [];
-  for (let second = 0; second < 630; second++) {
+  for (let second = 0; second < 390; second++) {
     const before = reads.buying;
     if (second % 20 === 0) await emit();
     await advance(1_000);
@@ -409,9 +409,58 @@ it("keeps the previous receipt and backs off when the list fails", async () => {
     waits.push((Date.now() - last) / 1_000);
     last = Date.now();
   }
-  expect(waits).toEqual([20, 40, 80, 160, 320]);
+  expect(waits).toEqual([20, 40, 80, 120, 120]);
   expect(row()).toContain("Paid to the provider.");
   expect(reads).toEqual({ buying: 7, working: 7, overview: 6 });
+});
+
+it("keeps to the server's pace after failures while it asks for one", async () => {
+  const { reads, state, emit } = await show({ ...deliveredJob(), status: "paid", canApprove: false, statusText: "Paid to the provider." }, { refreshesSlower: true });
+  state.fail = true;
+  await emit();
+  const waits: number[] = [];
+  let last = Date.now();
+  for (let second = 0; second < 700; second++) {
+    const before = reads.buying;
+    await advance(1_000);
+    if (reads.buying === before) continue;
+    waits.push(Math.round((Date.now() - last) / 1_000));
+    last = Date.now();
+  }
+  // The lists once more for the held card, then all of it, later each time.
+  expect(waits.slice(2)).toEqual([40, 80, 160, 320]);
+});
+
+it("reads at once when the computer's network is back, and at most two minutes later in any case", async () => {
+  const { reads, state, shown } = await show(deliveredJob(), { refreshSeconds: { marketPanel: 20, settingsOverview: 20 } });
+  expect(shown.trouble).toBeNull();
+  state.fail = true;
+  state.offline = true;
+  await run(10 * 60_000);
+  expect(shown.trouble).not.toBeNull();
+  expect(held()).toEqual([true]);
+  // The network is back, and the computer says so.
+  state.fail = false;
+  state.offline = false;
+  const before = reads.overview;
+  await act(async () => { dom.window.dispatchEvent(new MiniEvent("online")); });
+  await run(250);
+  expect(reads.overview).toBe(before + 1);
+  expect(shown.trouble).toBeNull();
+  expect(held()).toEqual([false]);
+  // Nobody hears of it when only the server was away.
+  state.fail = true;
+  state.offline = true;
+  await run(20 * 60_000);
+  state.fail = false;
+  state.offline = false;
+  await run(121_000);
+  expect(shown.trouble).toBeNull();
+  // With everything there the event asks for nothing.
+  const settled = reads.overview;
+  await act(async () => { dom.window.dispatchEvent(new MiniEvent("online")); });
+  await run(250);
+  expect(reads.overview).toBe(settled);
 });
 
 it("backs off a failed covered read, then accepts the next event without a wake", async () => {

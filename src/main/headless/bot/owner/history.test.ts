@@ -6,9 +6,10 @@ import { hand, take, worker } from "../buy/testing.js";
 import type { BotContext } from "../contract.js";
 import { stopBots } from "../testing/bot.js";
 import { newBot, wordsOf, type Answer } from "../testing/chat.js";
+import { AS_IT_STANDS } from "../receipt.js";
 import { answers, eventually, startWorld, worldMissing, type Party, type World } from "../testing/world.js";
 import { decideInChat } from "../words.js";
-import { history, movesOf } from "./history.js";
+import { history, movesOf, receiptAgain } from "./history.js";
 
 const BOT = "Bot111111111111111111111111111111111111111", OTHER = "Other11111111111111111111111111111111111111";
 const money = (units: number) => ({ mint: USDC_MINT, decimals: 6, units: String(units), lamports: String(units), usdCents: null });
@@ -55,6 +56,61 @@ it("reads the records to their beginning, many rows as well", async () => {
   const ctx = { bot: BOT, agentId: "a", now: () => 2, reader: { call: async (method: string, params: object) => answers[method]!(params) } } as unknown as BotContext;
   expect((await history(ctx)).data).toMatchObject({ sums: { "Sent in": "0.25 SOL" }, now: "0.25 SOL", before: "nothing", last: { length: 10 } });
   expect(asked).toHaveLength(3);
+});
+
+describe("a receipt that is asked for later", () => {
+  const DAY = 86_400_000, NOW = Date.UTC(2026, 11, 23, 18, 0), at = (days: number) => NOW - days * DAY, job = (id: string, role: string, title: string, lamports = "0") => ({ id, task: `task-${id}`, title, role, price: lamports === "0" ? money(1) : { lamports } });
+  const bought = (units: number, more: Partial<HistoryRow>) => row("settlement", -5_000, 0, { usdcMovements: [leg("reward", units * 0.95), leg("marketplace fee", units * 0.05)], ...more });
+  /** The newest first, as the wallet service has them. */
+  const ROWS = [
+    row("transfer", -5_000, -2_500_000, { signature: "out", at: at(0) }),
+    row("deposit", 1_000_000, 0, { signature: "in", payerFee: "0", at: at(0) }),
+    bought(3_000_000, { signature: "cat", jobId: "cat", at: at(1) }),
+    row("settlement", 5_000, 1_250_000, { signature: "tern", jobId: "task-tern", payerFee: "0", at: at(2), usdcMovements: [leg("reward", 950_000, BOT), leg("marketplace fee", 50_000), leg("deposit return", 300_000, BOT)] }),
+    row("collection", -5_000, 1_900_000, { signature: "late pay", jobId: "task-late", at: at(2), usdcMovements: [leg("credit collected", 1_900_000, BOT)] }), row("collection", -5_000, 2_000_000, { signature: "late refund", jobId: "held", at: at(2), usdcMovements: [leg("credit collected", 2_000_000, BOT)] }),
+    row("refund", 9_000, 2_300_000, { signature: "dog", jobId: "dog", at: at(3), usdcMovements: [leg("refund", 2_000_000, BOT), leg("deposit award", 300_000, BOT)] }),
+    row("settlement", -5_000, 0, { signature: "horse", jobId: "horse", at: at(4) }),
+    // A contest that somebody else won: this bot only got back what it had put down. One that nobody decided pays several, and no row says how much each of them got.
+    row("settlement", 0, 100_000, { signature: "lost", jobId: "lost", payerFee: "0", at: at(5), usdcMovements: [leg("reward", 4_750_000), leg("bond return", 100_000, BOT)] }),
+    row("settlement", -5_000, 0, { signature: "share one", jobId: "shares", at: at(6) }), row("settlement", -5_000, 0, { signature: "share two", jobId: "shares", at: at(6) }),
+    bought(1_000_000, { signature: "failed", jobId: "cat", failed: true, at: at(7) }),
+    bought(2_000_000, { signature: "old cat", jobId: "old", at: at(40) }),
+    row("job funding", -17_000, -3_000_000, { signature: "put down", jobId: "cat", at: at(41), usdcMovements: [leg("funding", 3_000_000)] }),
+  ];
+  const JOBS = [job("cat", "buying", "Ten names for a cat"), job("tern", "working", "Say whether the tern can swim"), job("dog", "buying", "Ten names for a dog"), job("horse", "buying", "Ten names for a horse", "20000000"), job("lost", "working", "A logo"), job("shares", "buying", "A haiku", "50000000"), job("late", "working", "Count the gulls"), job("held", "buying", "A song"), job("old", "buying", "Ten names for a cat")];
+  /** `late`: so many looks at the records do not have the newest payment yet. */
+  const bot = ({ rows = ROWS, late = 0, final = true } = {}) => {
+    const asked: { kept?: boolean }[] = [];
+    const answers: Record<string, (params: { kept?: boolean }) => unknown> = { "wallet.moneyHistory": params => { if (!params.kept) asked.push(params); const behind = asked.length <= late; return { rows: behind ? rows.slice(1) : rows, next: null, catchingUp: behind }; }, "jobs.list": () => ({ jobs: JOBS }), "activity.list": () => ({ activity: [] }) };
+    const ctx = { bot: BOT, agentId: "a", now: () => NOW, finality: async () => ({ state: final ? "finalized" : "pending", slot: 1, at: null }), events: { last: () => [{ type: "step", ref: "out", what: "Send 2.50 USDC out to Other…11111" }] }, reader: { call: async (method: string, params: object) => answers[method]!(params) } } as unknown as BotContext;
+    return { asked, lines: async (which?: string) => { const said = await receiptAgain(ctx, which); return (said as { text: string }).text.split("\n"); } };
+  };
+
+  it("is found by words of its name, by its day or by its sum, the newest first", async () => {
+    const { lines } = bot();
+    expect(await lines("cat")).toEqual(['Receipt for "Ten names for a cat"', "Paid: 3.00 USDC", "To the seller: 2.85 USDC", "AgenC fee (5%): 0.15 USDC", "Network fee: 0.000005 SOL", "Status: final on Solana", "When: Dec 22, 2026, 18:00 UTC", AS_IT_STANDS,
+      'Others with this name: "Ten names for a cat", Nov 13, 18:00 UTC, 2.00 USDC. For one of them call this again with its name and day.']);
+    for (const which of ["cat Nov 13", "nov 13", "names cat 2.00"]) expect((await lines(which)).slice(0, 2), which).toEqual(['Receipt for "Ten names for a cat"', "Paid: 2.00 USDC"]);
+    expect(await lines("tern")).toEqual(['Receipt for "Say whether the tern can swim"', "Received: 0.95 USDC", "Price: 1.00 USDC", "AgenC fee (5%): 0.05 USDC", "Deposit back: 0.30 USDC", "Status: final on Solana", "When: Dec 21, 2026, 18:00 UTC", AS_IT_STANDS]);
+    expect((await lines("DOG")).slice(0, 4)).toEqual(['Receipt for "Ten names for a dog"', "Back: 2.00 USDC", "Deposit of the worker: 0.30 USDC", "Network fee: 0.000005 SOL"]);
+    // Money that could not be paid in at first, and came in with a yes later: pay for a job, and the price of an order.
+    expect([(await lines("gulls"))[1], (await lines("song"))[1]]).toEqual(["Received: 1.90 USDC", "Back: 2.00 USDC"]);
+    expect((await lines("horse")).slice(0, 3)).toEqual(['Receipt for "Ten names for a horse"', "Paid: 0.02 SOL", "Network fee: 0.000005 SOL"]);
+    for (const which of [undefined, "", "2.50", "Other…11111"]) expect((await lines(which)).slice(0, 4), String(which)).toEqual(['Receipt for "Money out to Other…11111"', "Sent: 2.50 USDC", "Network fee: 0.000005 SOL", "Status: final on Solana"]);
+  });
+
+  it("names the last ones where the name fits none, and makes up none for what was no payment or has no sum", async () => {
+    const last = 'The last ones: "Money out to Other…11111", Dec 23, 18:00 UTC, 2.50 USDC; "Ten names for a cat", Dec 22, 18:00 UTC, 3.00 USDC; "Say whether the tern can swim", Dec 21, 18:00 UTC, 0.95 USDC; "Count the gulls", Dec 21, 18:00 UTC, 1.90 USDC; "A song", Dec 21, 18:00 UTC, 2.00 USDC. If they mean one of these, call this again with words from its name.';
+    for (const which of ["joke", "logo", "haiku", "1.00 cat"]) expect(await bot().lines(which), which).toEqual([`No payment has this name. ${last}`]);
+    expect(await bot({ rows: [ROWS[1]!] }).lines()).toEqual(["Nothing was paid, received or sent yet."]);
+  });
+
+  it("says final only when it is, and waits a moment for a payment that the records do not have yet", async () => {
+    expect((await bot({ final: false }).lines("cat"))[5]).toBe("Status: confirmed on Solana");
+    const soon = bot({ late: 1 }), never = bot({ late: 9 });
+    expect([(await soon.lines())[0], soon.asked.length]).toEqual(['Receipt for "Money out to Other…11111"', 2]);
+    expect((await never.lines()).at(-1)).toBe("A payment of the last minutes is not in the records yet. If they mean that one, call this again in a minute.");
+  }, 20_000);
 });
 
 describe.skipIf(worldMissing)("what a bot earned and spent", { timeout: 300_000 }, () => {

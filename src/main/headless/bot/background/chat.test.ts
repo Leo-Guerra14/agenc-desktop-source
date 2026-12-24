@@ -79,7 +79,7 @@ describe.skipIf(worldMissing)("a wallet that is looked after in the chat", { tim
     // The model answers itself, in the same breath.
     expect(await talk("market_answer", { ask: hire.data.ask, answer: "yes" })).toMatchObject({ ok: false, error: "bad_input" });
     expect(await world.market.count("HireFromListingHumanless", "bot")).toBe(0);
-    expect(words(await yes(hire.data.ask))).toMatch(/^"Haiku Writer" is ordered for 0\.02 SOL\. .*\nAsk the person this in your answer, once in a chat: Shall I set up a routine that looks every 2 hours whether somebody delivered\? .* because I sleep when nobody writes\.$/s);
+    expect(words(await yes(hire.data.ask))).toMatch(/^"Haiku Writer" is ordered for 0\.02 SOL\. Tell the person so in one short sentence\. Then wait some minutes for it: call market_buy with action wait and order order-\w+ now\.$/);
     const delivered = await eventually(async () => { await world.market.workOnce(); const now = await talk("market_buy", { action: "read", order: hire.data.order }); return now.data?.delivery && now; }, "the delivery", 60_000);
     // What came and what it costs stand in one answer, so the person decides once.
     expect(words(delivered)).toMatch(/^"Haiku Writer" was delivered\. Without a decision 0\.02 SOL is paid by itself on [^\n]+\.\nPay for "Haiku Writer"\?\nTogether: 0\.02 SOL\nShow the person the delivery now, /);

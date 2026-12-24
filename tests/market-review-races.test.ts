@@ -219,6 +219,38 @@ it.each([true, false])("holds Approve while the file read is pending, then respe
   }
 });
 
+// Every delivery that waits stands open. When one is paid, the next one moves up to where the pointer still rests.
+it("takes no yes for the next delivery in the moment the list moves", async () => {
+  const { MarketJobs } = await import("../src/renderer/src/components/market/MarketJobs.js");
+  const first = { ...deliveredJob(), id: "first" }, second = { ...deliveredJob(), id: "second" }, paid: string[] = [];
+  dom.window.agenc = { timeline: true, marketCall: async (method: string, params: { jobId: string }) => {
+    if (method === "jobs.approve") { paid.push(params.jobId); return { ok: true, result: null }; }
+    if (method !== "jobs.reviewRecord") return { ok: true, result: null };
+    const quote = { id: "quote", submissionCount: 1, deliveryHash: first.result!.hash, actions: ["reject"], fee: first.price, canPay: true };
+    return { ok: true, result: { quote, termsAvailable: true, entries: [], historyAvailable: true, draft: null } };
+  } };
+  const clock = vi.spyOn(performance, "now");
+  const draw = (at: number, ...buying: JobView[]) => {
+    clock.mockReturnValue(at);
+    return act(async () => root.render(createElement(MarketJobs, {
+      data: { overview: { agents: [] }, buying, working: [] } as never,
+      role: "buying", onRole() {}, focusJobId: null, onFocused() {}, onFindSomeone() {}, refresh() {},
+    })));
+  };
+  const pay = async (at: number) => {
+    clock.mockReturnValue(at);
+    const button = dom.document.querySelectorAll("button").find(b => b.textContent.startsWith("Approve and pay"))!;
+    await act(async () => { button.dispatchEvent(new MiniEvent("click")); });
+    return [...paid];
+  };
+  await draw(10_000, first, second);
+  expect(await pay(10_001)).toEqual(["first"]);
+  await draw(12_000, { ...first, status: "paid", canApprove: false, canRefund: false }, second);
+  expect(await pay(12_699)).toEqual(["first"]);
+  expect(dom.document.body.textContent).toContain("Ready in a moment");
+  expect(await pay(12_700)).toEqual(["first", "second"]);
+});
+
 async function reviewCosts() {
   const { MarketJobs } = await import("../src/renderer/src/components/market/MarketJobs.js");
   const job = { ...deliveredJob(), id: "costs" };

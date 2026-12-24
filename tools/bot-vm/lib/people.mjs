@@ -30,6 +30,7 @@ export async function walletCode(bench){
       export {buildJobSpec} from './services.js';
       export {AgencWallet,requestTitle} from './wallet.js';
       export {outputAgreementCriterion} from './client/job-exchange.js';
+      export {deliveryFileType,withFiles} from './client/delivery-files.js';
       export {saveState,emptyState} from ${JSON.stringify(join(worker,'state.ts'))};
     `},bundle:true,platform:'node',format:'esm',target:'node24',outfile:now,external:['litesvm','@napi-rs/keyring'],logLevel:'error',
     banner:{js:"import {createRequire as makeRequire} from 'node:module';const require=makeRequire(import.meta.url);"}}).then(()=>renameSync(now,out));
@@ -85,21 +86,33 @@ export class People{
     await market.sendActivation(this.rpc,buyer,{task,jobSpecHash:hash,jobSpecUri:`${STORE}/job-specs/${hex}.json`},{moderator:this.c.moderator.address,moderatorIsAttestor:false});
     return {task,specHash:hex,deadline,payload,buyer};
   }
+  /** What a step of a worker needs beside the rest when the job pays in USDC. */
+  async usdcOf(action,worker,task){
+    const {token,market}=this.code;
+    return token.taskMint(await market.readTask(this.rpc,task))?token.workerMetas(action,task,worker.address):[];
+  }
   /** Take a job as an outside worker. */
   async claim(worker,agent,{task,specHash}){
     const {token}=this.code;
     await this.rpc.clientFor(worker).send([token.prefix(await this.sdk.facade.claimTaskWithJobSpec({task,worker:agent,authority:worker,jobSpecHash:Uint8Array.from(Buffer.from(specHash,'hex'))}),
-      await token.workerMetas('claim',task,worker.address))]);
+      await this.usdcOf('claim',worker,task))]);
   }
-  /** Deliver a text as an outside worker. */
-  async deliver(worker,agent,{task},text){
-    const {token}=this.code,bytes=Buffer.from(text),hash=createHash('sha256').update(bytes).digest();
-    this.bench.market.files.set('/artifacts/'+hash.toString('hex'),bytes);
+  /** Deliver a text as an outside worker, with files by their names. */
+  async deliver(worker,agent,{task},text,files={}){
+    const {token,withFiles,deliveryFileType}=this.code;
+    const store=body=>{const bytes=Buffer.from(body),hash=createHash('sha256').update(bytes).digest();this.bench.market.files.set('/artifacts/'+hash.toString('hex'),bytes);return {hash,bytes:bytes.length};};
+    const {hash}=store(withFiles(text,Object.entries(files).map(([name,body])=>{const {hash,bytes}=store(body);return {name,type:deliveryFileType(name),bytes,sha256:hash.toString('hex')};}),STORE+'/artifacts/'));
     const pointer=Buffer.alloc(64);
     pointer.write('ag://a/'+hash.toString('base64url'));
     await this.rpc.clientFor(worker).send([token.prefix(await this.sdk.facade.submitTaskResult({task,worker:agent,authority:worker,proofHash:Uint8Array.from(hash),resultData:Uint8Array.from(pointer)}),
-      await token.workerMetas('submit',task,worker.address))]);
+      await this.usdcOf('submit',worker,task))]);
     return hash.toString('hex');
+  }
+  /** Nobody decided about a delivery in time. The worker's side brings the pay home, as the worker of an AgenC wallet does. */
+  async settle(worker,agent,{task},buyer){
+    const {treasury}=await this.code.market.readProtocolConfig(this.rpc);
+    await this.rpc.clientFor(worker).send([await this.sdk.facade.autoAcceptTaskResult({task,worker:agent,treasury,creator:buyer,workerAuthority:worker.address,authority:worker,
+      rewardToken:{mint:USDC,readAccount:address=>this.rpc.readAccountInfo(address)}})]);
   }
   /** Accept a delivery as the buyer: the held price goes to the worker. */
   async accept(buyer,{task},agent){

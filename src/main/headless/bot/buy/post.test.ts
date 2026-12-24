@@ -88,9 +88,9 @@ describe.skipIf(worldMissing)("a posted job", { timeout: 120_000 }, () => {
     const bot = await startBot(world, home, [module]);
     await bot.ask("limits.set", { limits: buyLimits(world.now()), secret: home.secret });
     const placed = await bot.tool("market_buy", HAIKU);
-    expect(placed).toMatchObject({ ok: true, data: { state: "placed" }, text: expect.stringMatching(/\n.*Shall I set up a routine that looks every 2 hours whether somebody delivered\? /) });
+    expect(placed).toMatchObject({ ok: true, data: { state: "placed" }, text: expect.stringContaining(` Then wait some minutes for it: call market_buy with action wait and order ${placed.data.order} now.`) });
     // Whoever asks for it later reads how it stands, and nothing more.
-    expect(await bot.tool("market_buy", { action: "read", order: placed.data.order })).toMatchObject({ ok: true, text: expect.not.stringContaining("routine") });
+    expect(await bot.tool("market_buy", { action: "read", order: placed.data.order })).toMatchObject({ ok: true, text: expect.not.stringMatching(/routine|action wait/) });
     expect((await bot.ask("status")).orders).toMatchObject([{ order: placed.data.order, out: true }]);
     expect(await world.market.usdc(home.config.bot)).toBe(6_000_000n);
     const above = await bot.tool("market_buy", { ...HAIKU, reward_usdc: "4.00" });

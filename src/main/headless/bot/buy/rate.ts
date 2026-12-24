@@ -6,8 +6,8 @@ import { nothingSent } from "../background/asks.js";
 import { BotFailure, type AskEnd, type AskHandler, type BotContext, type ToolAnswer } from "../contract.js";
 import { amountOf, shortSol, words as amountText } from "../money.js";
 import { asked, inChat, plain, quoted } from "../words.js";
-import { digestOf, failure, FOR_A_DECISION, pageOf, type Desk } from "./desk.js";
-import { ENDED, type Order } from "./orders.js";
+import { failure, FOR_A_DECISION, pageOf, type Desk } from "./desk.js";
+import { digestOf, ENDED, isContest, type Order } from "./orders.js";
 
 export interface RateAsk { order: string; stars: number; words: string }
 
@@ -25,6 +25,7 @@ export async function rate(desk: Desk, id: string, stars: number | undefined, sa
   if (id.startsWith("job-")) throw new BotFailure("bad_input", "This bot did that job itself, and only its buyer can rate it.");
   const order = await desk.look(id), title = titleOf(order), words = plain(said, 2_000).replace(/\s+/g, " ");
   if (order.state !== "paid") throw new BotFailure("bad_input", `${title} ${ENDED.has(order.state) ? "was never paid" : "is not paid yet"}, and only paid work can be rated.`);
+  if (isContest(order)) throw new BotFailure("bad_input", `${title} was a contest, and the marketplace takes no stars for one.`);
   // The marketplace's program counts stars only where its own fee came in SOL.
   if (order.wish.kind === "hire" && order.wish.price.asset !== "SOL") throw new BotFailure("bad_input", `${title} was paid in USDC, and the marketplace takes stars only for services paid in SOL.`);
   if (stars === undefined) throw new BotFailure("bad_input", "Say how many stars, 1 to 5, as the person named them.", "now");

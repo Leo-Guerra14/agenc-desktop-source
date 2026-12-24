@@ -6,8 +6,6 @@ import type { BotContext } from "./contract.js";
 import { inChat } from "./words.js";
 
 const DAY_MS = 86_400_000;
-/** The answers of one turn may all carry the question. */
-const TURN_MS = 10 * 60_000;
 
 /**
  * The app may give a run the conversation of the chat in which the routine was made, and nobody hears it end. The calls of
@@ -32,7 +30,6 @@ function untilOf(ctx: BotContext, session: string): number {
   const last = Math.floor(ctx.now() / 60_000) + WORK_MS / 60_000 + 1;
   return runs.get(nameOf(ctx, session)) ?? (Array.from({ length: WORK_MS / 60_000 + 1 }, (_, back) => last - back).find(end => ctx.events.has(`routine_goes:${session}:${end}`)) ?? 0) * 60_000;
 }
-let asked = { chat: "", at: 0 };
 const nameOf = (ctx: BotContext, session: string) => `${ctx.paths.home} ${session}`;
 /** Today or yesterday. */
 const lately = (ctx: BotContext, what: string) => [0, 1].some(ago => ctx.events.has(`${what}:${Math.floor(ctx.now() / DAY_MS) - ago}`));
@@ -45,10 +42,10 @@ export function routineRuns(ctx: BotContext, session: string): void {
   goes(ctx, session, ctx.now() + QUIET_MS);
   note(ctx, "routine_ran");
 }
-/** A run got an answer. A job that it was given just now is work until it is handed in or given back. */
-export function runGoesOn(ctx: BotContext, session: string, { state, job, round }: Record<string, unknown> = {}): void {
+/** A run got an answer. A job that it was given just now is work until it is handed in or given back. `begun`: when it called. A call that takes long, such as one that waits for a command, is no pause of the run. */
+export function runGoesOn(ctx: BotContext, session: string, { state, job, round }: Record<string, unknown> = {}, begun = ctx.now()): void {
   const until = untilOf(ctx, session), now = ctx.now();
-  if (now >= until) return;
+  if (begun >= until) return;
   const name = `${nameOf(ctx, session)} ${String(job)} ${String(round)}`, since = given.get(name) ?? now;
   if (state === "yours") given.set(name, since);
   goes(ctx, session, state === "yours" && now - since <= WORK_MS ? now + WORK_MS : state === "sent" || state === "given_back" ? now + QUIET_MS : Math.max(until, now + QUIET_MS));
@@ -76,13 +73,11 @@ export function routineAgreed(ctx: BotContext, every: string): string {
 }
 
 /**
- * The last line of an answer after which something goes on without the person, or nothing: the question comes once, not in
- * a run and not where a routine ran lately. `turn`: this answer belongs to the turn in which the thing began.
+ * The last line of an answer after which something goes on without the person, or nothing: the question comes once for each bot,
+ * and never again after a no. Not in a run, and not where a routine ran lately.
  */
-export function offerRoutine(ctx: BotContext, session: string, looks: "whether somebody delivered" | "whether it is paid", turn = true): string {
-  const chat = nameOf(ctx, session), again = turn && asked.chat === chat && ctx.now() - asked.at < TURN_MS;
-  if (runs.has(chat) || lately(ctx, "routine_ran") || (lately(ctx, "routine_offered") && !again)) return "";
-  if (!again) asked = { chat, at: ctx.now() };
+export function offerRoutine(ctx: BotContext, session: string): string {
+  if (runs.has(nameOf(ctx, session)) || lately(ctx, "routine_ran") || ctx.events.last("run", 10_000).some(event => event.what === "routine_offered")) return "";
   note(ctx, "routine_offered");
-  return `\nAsk the person this in your answer, once in a chat: Shall I set up a routine that looks every 2 hours ${looks}? Without one nobody hears of anything, because ${inChat() ? "I sleep" : "this computer sleeps"} when nobody writes.`;
+  return `\nAsk the person this in your answer: ${inChat() ? "I sleep" : "This computer sleeps"} when nobody writes, so shall I set up a routine that looks every 2 hours and tells you what is new?`;
 }

@@ -746,6 +746,23 @@ describe("in the chat, where one wish is one question", () => {
     expect((await tool({}, "market_status")).ok).toBe(true);
   });
 
+  it("hears nothing against its yes while that is still being carried out", async () => {
+    const id = askId(await sells({ action: "offer", ...TEA })), OPPOSITE = /only while (?:a bot waits|you wait)/;
+    // The terms are there and the service is on offer already. That it stays there during a sleep comes last.
+    wallet.state.stop = { step: "earn.keepOnOffer on", how: "held" };
+    const yes = answers(id);
+    await vi.waitFor(() => expect(wallet.state.stop).toBeNull());
+    live();
+    await background.tick();
+    const meanwhile = await tool({}, "market_status");
+    expect([...(meanwhile.notices ?? []).map(({ text }) => text), meanwhile.text].join("\n")).toContain('The service "Tea Lines" for 2.00 USDC is on offer for the first time.');
+    expect(JSON.stringify([meanwhile.notices, meanwhile.text, (await tool({ action: "list" })).text])).not.toMatch(OPPOSITE);
+    wallet.state.letGo();
+    const said = await yes as { text: string; notices?: { text: string }[] };
+    expect(said.text).toContain(STAYS);
+    expect(JSON.stringify(said)).not.toMatch(OPPOSITE);
+  });
+
   it("asks for everything at once, and one yes does all of it", async () => {
     const question = await sells({ action: "offer", ...TEA }), id = askId(question);
     expect(question.text).toBe([

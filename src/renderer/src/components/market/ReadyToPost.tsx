@@ -6,7 +6,7 @@ import type { PurchaseCheck, SavedForm } from "./marketDraftStore.js";
 import type { QuotePress } from "./panelQuote.js";
 import { addPost, checkPost, editPost, keepPost, postAll, readPosts, removePost, takePosted, type PreparedPost, type SavedPosts } from "./postList.js";
 import { paymentLabel } from "./parts.js";
-import { costText, rewardText, solText, totals } from "./postListQuote.js";
+import { costText, recordOnce, rewardText, solText, totals } from "./postListQuote.js";
 import { deadlineMs } from "./localDeadline.js";
 import { whenWords } from "./plainWords.js";
 import "./readyToPost.css";
@@ -77,7 +77,9 @@ export function usePostList(scope: string, shown: boolean, journal: { epoch: num
     setTaken(0);
     if (!running.current) void clear();
   }, [scope, shown]);
-  const run = async (work: (current: () => boolean) => Promise<string>, status = "") => {
+  // `posts`: this may have posted something. Otherwise nothing is waited for after the work: the next request's form has just
+  // opened, and its text can take the focus only when the list is no longer busy.
+  const run = async (work: (current: () => boolean) => Promise<string>, status = "", posts = false) => {
     if (!shown || resting() || !ready || running.current) return;
     const active = generation.current;
     const current = () => active === generation.current && !resting();
@@ -88,7 +90,7 @@ export function usePostList(scope: string, shown: boolean, journal: { epoch: num
       await journal.beforePurchase();
       setMessage(current() ? await work(current) : "");
       // Left meanwhile? Then the line waits for the next time Hire is opened, and so do the rows.
-      if (current()) await clear();
+      if (posts && current()) await clear();
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Check the list again.");
       try { setSnapshot(await readPosts(scope)); }
@@ -128,11 +130,11 @@ export function usePostList(scope: string, shown: boolean, journal: { epoch: num
       publish(updated);
       refresh();
       return approved ? updated.rows.find(row => row.revision === snapshot.pending?.revision)?.problem ?? "" : "The request was not approved.";
-    }, "Checking the result."),
+    }, "Checking the result.", true),
     post: () => run(async current => {
       try { return await postAll(scope, snapshot, current, publish, setMessage); }
       finally { refresh(); }
-    }, "Checking prices and balance."),
+    }, "Checking prices and balance.", true),
   };
 }
 
@@ -159,7 +161,7 @@ export function ReadyToPost({ list, disabled, connectionPaused, canEdit }: {
   const { rows, pending, posting, message } = list;
   const waiting = rows.filter(row => !row.posted && row.revision !== pending?.revision);
   const count = waiting.length;
-  const total = totals(waiting);
+  const total = totals(waiting), record = recordOnce(waiting);
   const locked = disabled || list.busy || !list.ready;
   const blocked = locked || connectionPaused;
   const amount = total.usdCents === undefined ? null : costText(total);
@@ -214,6 +216,8 @@ export function ReadyToPost({ list, disabled, connectionPaused, canEdit }: {
         <summary>Details</summary>
         <p>{solText(total.sol)} in total. {solText(total.back)} of it comes back later.</p>
       </details>}
+      {record > 0n && <p className="market-muted">{count === 1 ? `The total includes ${solText(record)} for your marketplace record. You pay it the first time only.`
+        : `Each total includes ${solText(record)} for your marketplace record. Only the first request pays it.`}</p>}
     </> : <p className="market-muted">Edit each request without a total to get a new price.</p>)}
     <p role="status" aria-live="polite" aria-atomic="true">{note}</p>
     {!canEdit && count > 0 && <p className="market-muted">Add or cancel the open request before editing another.</p>}

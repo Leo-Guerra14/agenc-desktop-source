@@ -8,7 +8,7 @@ import { measureInLook } from "./helpers/look-page";
 /** Where the pay button stands: before a choice, while the cost is read, with the cost, with other stars, and without any again. */
 interface Places { readonly at: number[][]; readonly under: boolean }
 interface Shot { readonly pressed: string | null; readonly costShown: boolean; readonly approve: Record<string, unknown> | null }
-type Result = { readonly places: Places } & Record<"direct" | "reopened" | "decisionPutAway" | "newDelivery" | "lateQuote" | "costNotReviewed" | "expired" | "changedScore" | "requoted", Shot>
+type Result = { readonly places: Places; readonly usdc: Shot & { readonly stars: boolean } } & Record<"direct" | "reopened" | "decisionPutAway" | "newDelivery" | "lateQuote" | "costNotReviewed" | "expired" | "changedScore" | "requoted", Shot>
   & { readonly files: { readonly chosenBefore: string; readonly chosenAfter: string; readonly sent: { files: unknown[]; note: string } | null };
       readonly filesKept: { readonly sent: { files: Array<{ name: string }> } | null } };
 
@@ -33,7 +33,7 @@ beforeAll(async () => {
         document.getElementById("root").innerHTML = "<div></div>";
         const state = { approve: null, review: null, quoteId: "review_q", updatedAt: 1, hash: "ab".repeat(32), releaseRating: null, ratingMs: options.ratingMs ?? 120000 };
         const job = () => ({ id: "job_1", kind: "hire", role: "buying", status: "delivered", statusText: "Delivered.", title: "Editing", agentId: "a1",
-          task: "Task1111111111111111111111111111111", price: usd(500), request: "Edit this.", acceptance: [], rating: null, ratingCost: usd(40),
+          task: "Task1111111111111111111111111111111", price: options.usdc ? { ...usd(500), mint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", decimals: 6, units: "5000000", lamports: "5000000" } : usd(500), request: "Edit this.", acceptance: [], rating: null, ratingCost: usd(40),
           canApprove: true, canRefund: false, canAskChanges: true, canRate: false, canDispute: false, approvalInMarket: true,
           autoApproveAt: null, autoRefundAt: null, reviewEndsAt: null, updatedAt: state.updatedAt, createdAt: 1, error: null, turnDown: null,
           result: { text: "Done.", uri: null, hash: state.hash, verified: true, files: [], textTruncated: false } });
@@ -55,7 +55,7 @@ beforeAll(async () => {
         const draw = () => flushSync(() => root.render(<MarketJobs data={{ overview: { capabilities: ["money-operations"], agents: [{ id: "a1", name: "Agent" }] },
           approvals: [], buying: [job()], working: [], activity: [] }} role="buying" onRole={() => {}} focusJobId={null} onFocused={() => {}} onFindSomeone={() => {}} refresh={() => {}} />));
         draw();
-        await wait(() => button("5 stars") && payable());
+        await wait(() => (options.usdc || button("5 stars")) && payable());
         // A scenario that cannot finish (a wait that never comes true) reports itself; the others still run.
         let out;
         try { out = await steps(state, draw); }
@@ -83,6 +83,8 @@ beforeAll(async () => {
       const out = {};
       // Control: the card shows five stars and their cost, and the approval pays for exactly that quote.
       out.direct = await scenario(async state => { await reviewStars(); return pay(state); });
+      // A price in USDC: no stars beside the button, for the marketplace would refuse them.
+      out.usdc = await scenario(async state => ({ stars: !!document.querySelector('[aria-label="Rating with payment"]') || !!button("5 stars"), ...await pay(state) }), { usdc: true });
       out.reopened = await scenario(async state => { await reviewStars(); await reopen(); return pay(state); });
       out.decisionPutAway = await scenario(async state => {
         await reviewStars();
@@ -202,6 +204,10 @@ beforeAll(async () => {
 }, 120000);
 
 const plain = { jobId: "job_1", quoteId: "review_q" };
+
+it("offers no stars for a service paid in USDC", () => {
+  expect(result.usdc).toEqual({ stars: false, pressed: null, costShown: false, approve: plain });
+});
 
 it("pays for the stars and the rating quote the card shows", () => {
   expect(result.direct).toEqual({ pressed: "5 stars", costShown: true, approve: { ...plain, rating: 5, ratingQuoteId: "rating_q_5" } });

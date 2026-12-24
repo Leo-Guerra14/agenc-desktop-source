@@ -217,6 +217,29 @@ describe("the first page", () => {
     await pages;
   });
 
+  it("offers four kinds of work, and none that needs a login somewhere else", async () => {
+    const pages = start(app);
+    await seat.see("Limits: off");
+    await seat.choose("2");
+    await seat.see("You could allow this:");
+    await seat.choose("1");
+    await seat.see("Kinds: 2 of 4");
+    await seat.choose("5");
+    await seat.see("[x] answers in words");
+    expect(seat.prose).toMatch(/1 \[x\] answers in words 2 \[ \] answers with files 3 \[ \] contests, where only one is paid 4 \[x\] orders for its own services > B Back/);
+    expect(seat.prose).not.toMatch(/pull request/i);
+    await seat.choose("2");
+    await seat.see("[x] answers with files");
+    await seat.choose("b");
+    await seat.see("Kinds: 3 of 4");
+    await seat.choose("b");
+    await seat.see("Kinds: answers in words, answers with files, orders for its own services");
+    await seat.choose("b");
+    await seat.see("Limits: off");
+    await seat.choose("q");
+    await pages;
+  });
+
   it("shows new limits in the bar in the same moment as the word Saved, and none of them once they are off", async () => {
     /** Every page as it was drawn, from its first letter on. */
     const drawn: string[] = [];
